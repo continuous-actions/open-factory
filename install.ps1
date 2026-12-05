@@ -174,6 +174,8 @@ $e * {
         ((($k.hooks[$ev] // []) | map(select(.hooks[0].command == $x.hooks[0].command and .matcher != null)) | first) // null) as $kk
         | if $kk != null and $x.matcher != null
           then ($x.matcher | split("|")) as $a | ($kk.matcher | split("|")) as $b | .matcher = (($a + ($b - $a)) | join("|"))
+               # and any hook fields the kit added since (e.g. onFailure), without overriding values you already set
+               | .hooks |= map(if .command == $kk.hooks[0].command then (($kk.hooks[0] | del(.type, .command)) + .) else . end)
           else . end)) as $w
     # append a kit entry unless an entry with the same matcher already runs the same command (a decoy entry with
     # another matcher that merely lists the command does not count)

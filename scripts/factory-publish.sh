@@ -45,7 +45,13 @@ git -c "http.extraheader=AUTHORIZATION: basic ${auth}" push "$url" "${c}:refs/he
 body=$(mktemp); printf 'Closes #%s\n\n' "$N" > "$body"
 # shellcheck disable=SC2016 # literal backticks for markdown
 if [ "${AGENT_RESULT:-success}" != success ]; then printf '**Partial run: the agent job ended as `%s`. Review carefully.**\n\n' "$AGENT_RESULT" >> "$body"; fi
-if [ -s "$ART/question.md" ]; then printf '**Question from the agent:**\n\n' >> "$body"; { safe_text "$ART/question.md" || printf '(withheld: it looked like it contained a secret)'; } >> "$body"; printf '\n\n' >> "$body"; fi
+if [ -s "$ART/question.md" ]; then
+  {
+    printf '**Question from the agent:**\n\n'
+    safe_text "$ART/question.md" || printf '(withheld: it looked like it contained a secret)'
+    printf '\n\n'
+  } >> "$body"
+fi
 if [ -f "$ART/pr-body.md" ]; then safe_text "$ART/pr-body.md" >> "$body" || printf '(PR description withheld: it looked like it contained a secret.)\n' >> "$body"; fi
 "$GH" pr create --draft --repo "$REPO" --base "$BASE" --head "factory/issue-${N}" --title "Factory: resolve #${N}" --body-file "$body" \
   || fail_comment "Branch factory/issue-${N} was pushed but opening the PR failed (is 'Allow GitHub Actions to create and approve pull requests' enabled?)."

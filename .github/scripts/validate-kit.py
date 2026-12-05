@@ -10,7 +10,7 @@ def fm(path):
         if ":" in line:
             k, v = line.split(":", 1); d[k.strip()] = v.strip()
     return d
-root = pathlib.Path(".")
+root = pathlib.Path(__file__).resolve().parents[2]
 settings = json.loads((root/".claude/settings.json").read_text())
 for a in sorted(root.glob(".claude/agents/*.md")):
     d = fm(a)
@@ -18,8 +18,10 @@ for a in sorted(root.glob(".claude/agents/*.md")):
     if not d.get("description"): errs.append(f"{a}: missing description")
     if d.get("model") and d["model"] not in ("opus","sonnet","haiku","inherit") and not d["model"].startswith("claude-"):
         errs.append(f"{a}: unknown model {d['model']}")
-    if re.search(r"\b(Edit|Write|MultiEdit)\b", d.get("tools","")) and re.search(r"review|audit|research", a.stem):
-        errs.append(f"{a}: reviewer/auditor/researcher agents must be read-only")
+    if re.search(r"read-only|independent|review|audit|research", a.stem + " " + d.get("description", ""), re.I):
+        tools = d.get("tools", "")
+        if not tools: errs.append(f"{a}: read-only agent must declare tools (omitting inherits Edit/Write)")
+        elif re.search(r"\b(Edit|Write|MultiEdit|NotebookEdit)\b", tools): errs.append(f"{a}: read-only agent must not have write tools")
 for s in sorted(root.glob(".claude/skills/*/SKILL.md")):
     d = fm(s)
     if d.get("name") != s.parent.name: errs.append(f"{s}: name must equal directory")
@@ -30,7 +32,7 @@ cmds = [h["command"] for ev in settings.get("hooks", {}).values() for g in ev fo
 for c in cmds:
     for ref in re.findall(r"\.claude/hooks/[\w.-]+\.sh", c):
         if not (root/ref).is_file(): errs.append(f"settings.json references missing {ref}")
-hooks = {str(p) for p in root.glob(".claude/hooks/*.sh")}
+hooks = {str(p.relative_to(root)) for p in root.glob(".claude/hooks/*.sh")}
 used = {ref for c in cmds for ref in re.findall(r"\.claude/hooks/[\w.-]+\.sh", c)}
 for h in sorted(hooks - used): errs.append(f"{h} is not wired in settings.json")
 if "Read(./.env)" not in settings.get("permissions", {}).get("deny", []): errs.append("settings.json must deny reading .env")

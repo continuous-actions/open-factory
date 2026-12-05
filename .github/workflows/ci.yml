@@ -8,6 +8,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # actions/checkout cannot fetch by SHA in this SHA-256 repository, so fetch by ref name.
       - name: Checkout
@@ -47,7 +48,20 @@ jobs:
           bash install.sh "$w" >/dev/null
           test -z "$(find "$w" -name '*.factory-new')" || { echo "reinstall not idempotent"; exit 1; }
           # hooks work from the installed copy
-          echo '{"tool_input":{"file_path":"'"$w"'/.env"}}' | CLAUDE_PROJECT_DIR="$w" bash "$w/.claude/hooks/secret-guard.sh" && { echo ".env not blocked"; exit 1; } || test $? -eq 2
+          set +e
+          echo '{"tool_input":{"file_path":"'"$w"'/.env"}}' | CLAUDE_PROJECT_DIR="$w" bash "$w/.claude/hooks/secret-guard.sh" >/dev/null 2>&1
+          rc=$?
+          set -e
+          [ "$rc" -eq 2 ] || { echo ".env not blocked (rc=$rc)"; exit 1; }
           cargo metadata --manifest-path "$w/Cargo.toml" --no-deps --format-version 1 >/dev/null
-          cd "$w" && cargo fmt --all -- --check
+          cd "$w"
+          cargo fmt --all -- --check
+          # fmt hook needs a git repo to find changed files
+          git init -q .
           echo '{}' | CLAUDE_PROJECT_DIR="$w" bash .claude/hooks/fmt-check.sh
+          printf 'fn   bad( ){ }\n' > crates/core/src/lib.rs
+          set +e
+          echo '{}' | CLAUDE_PROJECT_DIR="$w" bash .claude/hooks/fmt-check.sh >/dev/null 2>&1
+          rc=$?
+          set -e
+          [ "$rc" -eq 2 ] || { echo "fmt hook did not flag unformatted code (rc=$rc)"; exit 1; }

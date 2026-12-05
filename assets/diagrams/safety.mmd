@@ -1,7 +1,7 @@
 flowchart TB
     CAP["⏱️ Whole run is capped on time and spend<br/>(you set this per run)"]:::you
     CAP --- W["🤖 Agent works"]:::lead
-    W --> G1["🚧 Guards block secrets and<br/>crash-prone code<br/>(Claude Code only today)"]:::check
+    W --> G1["🚧 Guards block secrets and<br/>crash-prone code<br/>(enforced on Claude Code;<br/>other tools unverified live)"]:::check
     G1 --> G2["🧪 CI must pass<br/>(your repo setting)"]:::check
     G2 --> G3["🕵️ Independent review"]:::review
     G3 --> G4["🔐 Protected main branch<br/>(your repo setting)"]:::done

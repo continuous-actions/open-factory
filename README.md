@@ -103,7 +103,7 @@ Open Factory packages these parts as files in your repo. CI, branch protection a
 |---|---|
 | Contract | `AGENTS.md`: a short statement of autonomy, workflow and commands (Claude Code and Gemini CLI import it) |
 | Stations | Skills in `.agents/skills/`: `understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review` (manual), `land-pr` (manual) |
-| Specialists | Eight subagents; Claude Code gets per-agent models, effort and tool limits; Gemini CLI and Copilot get tool lists; Codex gets effort only |
+| Specialists | Eight subagents; Claude Code gets per-agent models, effort and tool limits; Gemini CLI and Copilot get tool lists, Cursor `readonly`; Codex gets effort only |
 | Quality gates | Independent read-only reviewers and a CI-gated, manual `land-pr` merge |
 | Guard rails | Hooks and deny rules for secrets, production panics and formatting (enforced on Claude Code only today) |
 | Limits | Per-agent turn limits in the kit; you add run caps (`--max-turns`, `--max-budget-usd`) and branch protection (see [unattended runs](docs/unattended.md)) |
@@ -116,11 +116,11 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes | yes | enforced (hooks and deny rules) |
 | Codex | yes | yes | yes | none from the kit | advisory |
-| Cursor | yes | yes | no | yes | advisory |
+| Cursor | yes | yes | yes | yes | advisory |
 | Gemini CLI | yes | yes | yes | no | advisory |
 | Copilot | yes | yes | yes | yes | advisory |
 
-"Advisory" means the rule is written in the instructions and agents are told to follow it, but nothing blocks a break. Read-only reviewer roles are limited by tool lists on Claude Code, and (per the docs, unverified at runtime) on Gemini CLI and Copilot; on Codex and Cursor they rely on the prompt. Tool details come from each tool's docs as of Dec 2026; Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI. See [adapters/README.md](adapters/README.md).
+"Advisory" means the rule is written in the instructions and agents are told to follow it, but nothing blocks a break. Read-only reviewer roles are limited by tool lists on Claude Code, and (per the docs, unverified at runtime) on Gemini CLI, Copilot and Cursor (`readonly`); on Codex they rely on the prompt. Tool details come from each tool's docs as of Dec 2026; Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI. See [adapters/README.md](adapters/README.md).
 
 <sub>All diagrams are generated from the text files in [`assets/diagrams/`](assets/diagrams/); re-render with `assets/diagrams/render.sh`.</sub>
 

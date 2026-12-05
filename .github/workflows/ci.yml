@@ -8,6 +8,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # actions/checkout cannot fetch by SHA in this SHA-256 repository, so fetch by ref name.
       - name: Checkout
@@ -25,3 +26,43 @@ jobs:
       - run: shellcheck install.sh .claude/hooks/*.sh tests/run.sh tests/hooks/run.sh
       - run: bash tests/run.sh
       - run: bash tests/hooks/run.sh
+      - name: Validate JSON, agent and skill frontmatter, hook references
+        run: python3 -I .github/scripts/validate-kit.py
+      - name: Install into a temp Rust workspace and verify
+        run: |
+          set -euo pipefail
+          w=$(mktemp -d)/ws; mkdir -p "$w/crates/core/src"
+          printf '[workspace]\nresolver = "2"\nmembers = ["crates/core"]\n' > "$w/Cargo.toml"
+          printf '[package]\nname = "core"\nversion = "0.1.0"\nedition = "2021"\n' > "$w/crates/core/Cargo.toml"
+          printf 'pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n' > "$w/crates/core/src/lib.rs"
+          bash install.sh "$w"
+          (cd .claude && find agents skills hooks rules -type f 2>/dev/null | sort) > /tmp/kit.txt
+          while read -r f; do
+            case "$f" in rules/*) continue;; esac
+            test -f "$w/.claude/$f" || { echo "missing $f in target"; exit 1; }
+          done < /tmp/kit.txt
+          for f in CLAUDE.md .claude/settings.json; do test -f "$w/$f"; done
+          jq -e . "$w/.claude/settings.json" >/dev/null
+          for h in "$w"/.claude/hooks/*.sh; do test -x "$h" || { echo "$h not executable"; exit 1; }; done
+          grep -qxF .claude/settings.local.json "$w/.gitignore"
+          # idempotent: second run must not create .factory-new files
+          bash install.sh "$w" >/dev/null
+          test -z "$(find "$w" -name '*.factory-new')" || { echo "reinstall not idempotent"; exit 1; }
+          # hooks work from the installed copy
+          set +e
+          echo '{"tool_input":{"file_path":"'"$w"'/.env"}}' | CLAUDE_PROJECT_DIR="$w" bash "$w/.claude/hooks/secret-guard.sh" >/dev/null 2>&1
+          rc=$?
+          set -e
+          [ "$rc" -eq 2 ] || { echo ".env not blocked (rc=$rc)"; exit 1; }
+          cargo metadata --manifest-path "$w/Cargo.toml" --no-deps --format-version 1 >/dev/null
+          cd "$w"
+          cargo fmt --all -- --check
+          # fmt hook needs a git repo to find changed files
+          git init -q .
+          echo '{}' | CLAUDE_PROJECT_DIR="$w" bash .claude/hooks/fmt-check.sh
+          printf 'fn   bad( ){ }\n' > crates/core/src/lib.rs
+          set +e
+          echo '{}' | CLAUDE_PROJECT_DIR="$w" bash .claude/hooks/fmt-check.sh >/dev/null 2>&1
+          rc=$?
+          set -e
+          [ "$rc" -eq 2 ] || { echo "fmt hook did not flag unformatted code (rc=$rc)"; exit 1; }

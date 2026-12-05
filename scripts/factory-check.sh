@@ -59,6 +59,7 @@ if [ -n "$maxallow" ] && [ "$markers" -gt "$maxallow" ]; then echo "FAIL: $marke
 if [ -f Cargo.toml ] && command -v cargo >/dev/null && [ -n "$rs" ]; then
   echo "== cargo fmt"; cargo fmt --all -- --check >&2 || fail=1
   if [ "$quick" = 0 ]; then echo "== cargo clippy"; cargo clippy --workspace --all-targets -- -D warnings >&2 || fail=1; fi
-else echo "== cargo checks skipped (no Cargo.toml, no cargo, or no Rust files)"; fi
+elif [ -f Cargo.toml ] && [ -n "$rs" ]; then echo "FAIL: Cargo.toml present but cargo is not installed, so fmt and clippy did not run" >&2; fail=1
+else echo "== cargo checks skipped (no Cargo.toml or no Rust files)"; fi
 [ "$fail" = 0 ] && echo "factory-check: ok" || echo "factory-check: FAILED" >&2
 exit "$fail"

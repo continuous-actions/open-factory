@@ -95,7 +95,7 @@ function Install-Contract([string]$rel, [string]$style) {
   }
   if (Test-SameContent (Join-Path $src 'AGENTS.md') $f) { return }
   $text = [System.IO.File]::ReadAllText($f)
-  if ($text.TrimEnd("`n") -ceq '@AGENTS.md') { return }
+  if ($text.TrimEnd("`r", "`n") -ceq '@AGENTS.md') { return }
   if ($style -eq 'import') {
     foreach ($l in ($text -split "`n")) { if ($l -ceq '@.agents/open-factory.md') { return } }
     Add-Line $f '@.agents/open-factory.md'

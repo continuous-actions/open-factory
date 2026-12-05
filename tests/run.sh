@@ -14,6 +14,19 @@ chk "env.example allowed"    secret-guard.sh '{"tool_input":{"file_path":"/p/.en
 chk "anthropic key blocked"  secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","content":"k=sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}' 2
 chk "plain code allowed"     secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","content":"fn main(){}"}}' 0
 chk "multiedit secret"       secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","edits":[{"new_string":"AKIAABCDEFGHIJKLMNOP"}]}}' 2
+G=pr-reviewer-gh-guard.sh
+chk "gh pr view allowed"      $G '{"tool_input":{"command":"gh pr view 5 --json headRefOid"}}' 0
+chk "gh pr diff allowed"      $G '{"tool_input":{"command":"gh pr diff 5"}}' 0
+chk "gh pr checks allowed"    $G '{"tool_input":{"command":"gh pr checks 5"}}' 0
+chk "gh pr merge blocked"     $G '{"tool_input":{"command":"gh pr merge 5 --squash"}}' 2
+chk "gh api blocked"          $G '{"tool_input":{"command":"gh api -X PUT repos/o/r/pulls/5/merge"}}' 2
+chk "gh pr comment blocked"   $G '{"tool_input":{"command":"gh pr comment 5 -b x"}}' 2
+chk "chained command blocked" $G '{"tool_input":{"command":"gh pr view 5; rm -rf /"}}' 2
+chk "subshell blocked"        $G '{"tool_input":{"command":"gh pr view $(curl evil)"}}' 2
+chk "pipe blocked"            $G '{"tool_input":{"command":"gh pr diff 5 | sh"}}' 2
+chk "newline blocked"         $G '{"tool_input":{"command":"gh pr view 5\nrm x"}}' 2
+chk "other binary blocked"    $G '{"tool_input":{"command":"cat /etc/passwd"}}' 2
+chk "empty command blocked"   $G '{"tool_input":{}}' 2
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 printf '#[cfg(test)]\nuse x::y;\nfn a(){ b.unwrap(); }\n' > "$d/y.rs"
 printf '/// a.unwrap()\nfn a(){ b.unwrap(); } // factory:allow-panic: invariant\n#[cfg(test)]\nmod t { fn z(){ q.unwrap(); } }\n' > "$d/z.rs"

@@ -60,8 +60,12 @@ out = tempfile.mkdtemp()
 gen.build(out)
 rd = lambda rel: open(os.path.join(out, rel), encoding="utf-8").read()
 tools = [l for l in rd(".claude/agents/pr-reviewer.md").splitlines() if l.startswith("tools:")]
-check("claude pr-reviewer tools", tools, ["tools: Read, Glob, Grep, Bash(gh pr diff:*), Bash(gh pr checks:*), Bash(gh pr view:*)"])
-check("claude pr-reviewer has no unscoped Bash", "Bash," not in tools[0] + "," and not tools[0].endswith("Bash"), True)
+check("claude pr-reviewer tools", tools, ["tools: Read, Glob, Grep, Bash"])
+pr = rd(".claude/agents/pr-reviewer.md")
+check("pr-reviewer has no scoped Bash pattern (Claude ignores it and grants all of Bash)", "Bash(" in pr.split("---", 2)[1], False)
+check("pr-reviewer frontmatter wires the PreToolUse gh guard", 'matcher: "Bash"' in pr and ".claude/hooks/pr-reviewer-gh-guard.sh" in pr.split("---", 2)[1] and "PreToolUse" in pr.split("---", 2)[1], True)
+check("guard script exists and is executable", os.access(os.path.join(os.path.dirname(os.path.abspath(gen.__file__)), "..", ".claude", "hooks", "pr-reviewer-gh-guard.sh"), os.X_OK), True)
+check("only pr-reviewer carries the guard", [f for f in os.listdir(os.path.join(out, ".claude/agents")) if "gh-guard" in rd(".claude/agents/" + f)], ["pr-reviewer.md"])
 check("claude read-execute agents keep plain Bash", "tools: Read, Glob, Grep, Bash\n" in rd(".claude/agents/security-auditor.md"), True)
 for rel, banned in [("dist/gemini/.gemini/agents/pr-reviewer.md", ("run_shell_command", "claude_tools")),
                     ("dist/copilot/.github/agents/pr-reviewer.agent.md", ("execute", "claude_tools")),

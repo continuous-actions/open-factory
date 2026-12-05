@@ -41,6 +41,8 @@ if grep -q 'Unattended (headless' AGENTS.md && grep -q 'finish as blocked' AGENT
 for s in land-pr address-review; do
   if grep -q '^disable-model-invocation: true' ".agents/skills/$s/SKILL.md"; then echo "ok   $s is manual-only"; else echo "FAIL $s lost disable-model-invocation"; fail=1; fi
 done
+# land-pr must never check a PR head out in place (a fork PR would replace the guard scripts) and must stop on PRs that touch guard files
+if grep -q 'Never check out a PR head in the session' .agents/skills/land-pr/SKILL.md && grep -q 'isCrossRepository' .agents/skills/land-pr/SKILL.md && grep -q 'name-only' .agents/skills/land-pr/SKILL.md && grep -q 'git worktree add' .agents/skills/land-pr/SKILL.md && ! grep -q 'gh pr checkout' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr guard-file and fork rules"; else echo "FAIL land-pr lost its no-in-place-checkout / guard-file rules"; fail=1; fi
 # executable bits (git mode must be 100755 so ./install.sh works after clone)
 for f in install.sh .claude/hooks/*.sh; do
   if [ "$(git ls-files -s "$f" | cut -c1-6)" = 100755 ] || [ ! -d .git ]; then echo "ok   exec $f"; else echo "FAIL exec bit $f"; fail=1; fi

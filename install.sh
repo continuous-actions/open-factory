@@ -105,6 +105,8 @@ copy AGENTS.md .agents/open-factory.md
 link_contract AGENTS.md pointer
 copy_tree .agents ".agents/"
 copy_tree rules-src "rules-src/"
+copy scripts/factory-check.sh scripts/factory-check.sh   # tool-neutral gate for CI and pre-commit
+chmod +x "$dst/scripts/factory-check.sh" 2>/dev/null || true
 
 if has claude; then
   copy CLAUDE.md CLAUDE.md

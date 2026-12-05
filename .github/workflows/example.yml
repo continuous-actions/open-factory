@@ -29,6 +29,8 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "${GITHUB_SHA}" || { echo "ref moved since event; re-run"; exit 1; }
           git checkout --detach FETCH_HEAD
       - run: rustup target add wasm32-unknown-unknown
+      - name: Tool-neutral gate (panic scan with reasons, fmt, clippy)
+        run: bash ../../scripts/factory-check.sh --all
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace

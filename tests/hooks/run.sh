@@ -146,6 +146,14 @@ for p in /h/.ssh/id_rsa /h/.ssh/id_ed25519 /h/.aws/credentials /h/.netrc ; do
 done
 t "backslash id_rsa blocked" $S '{"tool_input":{"file_path":"C:\\h\\.ssh\\id_rsa"}}' 2 "off-limits"
 t "allow id_rsa.pub" $S "$(fp /h/.ssh/id_rsa.pub)" 0
+mkfx multi_mod_tail.rs '#[cfg(test)]\nmod t {\n    fn f() {}\n} fn p() { x.unwrap(); }\n'
+t "code on the closing brace line of a test mod is scanned" $P "$(rj "$FX/multi_mod_tail.rs")" 2 "multi_mod_tail.rs:4"
+mkdir -p "$tmp/rel/proj" "$tmp/rel/other/src"; cp "$FX/unwrap.rs" "$tmp/rel/other/src/lib.rs"
+err=$(cd "$tmp/rel/proj" && printf '%s' "$(rj ../other/src/lib.rs)" | CLAUDE_PROJECT_DIR="$tmp/rel/proj" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 2 ]; then ok "leading .. relative path still scanned"; else bad "leading .. relative path" "rc=$rc"; fi
+mkdir -p "$tmp/sl/awsreal"; printf 'x' > "$tmp/sl/awsreal/credentials"; mkdir -p "$tmp/sl2/.aws"; printf 'x' > "$tmp/sl2/.aws/credentials"; ln -sfn "$tmp/sl2/.aws" "$tmp/sl/awsl"
+t "symlinked directory to .aws blocked" $S "$(fp "$tmp/sl/awsl/credentials")" 2 "off-limits"
+t "ya29 identifier prefix not a token" $S "$(c "x = foo_ya29.$(printf 'a%.0s' $(seq 45))")" 0
 # lexer / scope behaviour (review findings)
 mkfx cfg_testing.rs '#[cfg(testing)]\nmod t { fn p() { x.unwrap(); } }\n'
 t "cfg(testing) is not a test cfg" $P "$(rj "$FX/cfg_testing.rs")" 2 "cfg_testing.rs:2"

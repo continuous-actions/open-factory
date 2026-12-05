@@ -44,9 +44,11 @@ The short contract (Claude Code and Gemini CLI import it from `CLAUDE.md` and `G
 ## Workflow (skills)
 | Skill | Purpose |
 |---|---|
-| `understand-plan` | Read repo docs, manifests and CI; delegate broad exploration; write acceptance criteria and a plan with file ownership |
-| `implement-verify` | Implement, parallelize only independent units, run fmt, clippy, tests and the wasm check; report anything not run as UNVERIFIED |
+| `understand-plan` | Read-only orientation of repo docs, manifests and CI; delegate broad exploration; acceptance criteria, edge cases and error states, a pseudocode plan with file ownership |
+| `implement-verify` | Implement (test-first where behavior is clear), parallelize only independent units, run fmt, clippy, tests and the wasm check; report anything not run as UNVERIFIED |
 | `audit-deliver` | Spawn independent read-only reviewers, validate findings, fix real ones, write the report |
+| `debug-incident` | Diagnose from a stack trace, log or screenshot: reproduce, fix the root cause, add a regression test |
+| `address-review` | Triage and fix review comments on your own PR, push and reply. **Manual only on Claude Code** (`disable-model-invocation: true`) |
 | `land-pr` | Merge your own PR after green CI and a `pr-reviewer` approval. **Manual only on Claude Code** (`disable-model-invocation: true`); on other tools this is a written instruction, not enforced |
 
 For small tasks the agent collapses the steps.

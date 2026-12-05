@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stop: when Rust files changed, require `cargo fmt --check` to pass (exit 2 returns stderr to Claude).
 # Opt in to slower checks: OPEN_FACTORY_STOP_CHECKS="clippy test" (space separated).
-command -v jq >/dev/null || exit 0
+command -v jq >/dev/null || { echo "open-factory hook: jq is missing, so the Stop-time fmt check did not run" >&2; exit 0; }
 in=$(cat)
 # On a retry (stop_hook_active) keep enforcing the cheap, auto-fixable fmt check so Claude cannot
 # finish with unformatted code. To bound the loop, a retry only blocks on a real formatting diff

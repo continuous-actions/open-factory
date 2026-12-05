@@ -11,7 +11,7 @@ Open Factory is tool-neutral. Edit the sources, then run `python3 -I adapters/ge
 
 Frontmatter in `agents-src/` and `rules-src/` is read by a small strict stdlib-only parser (the generator runs as `python3 -I`, no PyYAML). It accepts plain, single- and double-quoted scalars with trailing `# comments`, CRLF, `|` and `>` block scalars (`-` chomping; trailing newlines dropped), plain scalars continued on indented lines, and `- item` lists. Anything else (flow `[a, b]`, nested mappings, anchors, multi-line quoted scalars, duplicate keys, tabs, `: ` in an unquoted value, `|+`, indent digits) stops the generator with `file:line: reason` rather than guessing. Tests: `python3 -I tests/generate_test.py`.
 
-Hand-kept pieces (not generated): `.claude/settings.json`, `.claude/hooks/`, `.claude-plugin/`, `adapters/hooks/<tool>/` (per-tool hook configs, installed by `install.sh`) and `.agents/hooks/factory-guard.sh` (shared wrapper).
+Hand-kept pieces (not generated): `.claude/settings.json`, `.claude/hooks/`, `.claude-plugin/`, `adapters/hooks/<tool>/` (per-tool hook configs, installed by `install.sh` and `install.ps1`) and `.agents/hooks/factory-guard.sh` (shared wrapper).
 
 ## Hook guards for other tools
 `.agents/hooks/factory-guard.sh <codex|cursor|gemini|copilot> <secret|panic|fmt>` normalizes each tool's payload and block protocol, then runs the same scripts Claude Code uses (`.claude/hooks/secret-guard.sh`, `rust-panic-check.sh`, `fmt-check.sh`). The installer copies those scripts next to the wrapper in `.agents/hooks/` and each tool's config from `adapters/hooks/<tool>/`. Tests: `bash tests/hooks/run.sh` (wrapper section).

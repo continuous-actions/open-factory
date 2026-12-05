@@ -30,7 +30,6 @@ IFS=, read -r -a tool_list <<< "$tools"
 for t in "${tool_list[@]}"; do
   case "$t" in claude|codex|cursor|gemini|copilot) ;; *) echo "unknown tool: $t (use claude,codex,cursor,gemini,copilot,all,auto)" >&2; exit 1;; esac
 done
-real="$(cd "$dst" && pwd -P)"
 # Never write through a symlink that leads outside the target: a cloned repo could plant one (for example
 # .claude/settings.json.factory-backup -> ~/.bashrc). A symlink that stays inside the target is fine.
 resolve() { # canonical path with symlinks followed; readlink -f is missing on macOS before 12.3
@@ -40,6 +39,7 @@ resolve() { # canonical path with symlinks followed; readlink -f is missing on m
   if [ -d "$1" ] && [ ! -L "$1" ]; then (cd "$1" && pwd -P); return; fi
   return 1
 }
+real="$(resolve "$dst")" || real="$(cd "$dst" && pwd -P)"   # same resolver as safe_write, so both agree (Git Bash: readlink -f and pwd -P differ)
 safe_write() { # target-relative path; true when its nearest existing ancestor (or itself) resolves inside the target
   local p="$dst/$1" r
   while [ ! -e "$p" ] && [ ! -L "$p" ]; do p="$(dirname "$p")"; done

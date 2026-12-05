@@ -26,7 +26,7 @@ CODEX_NOTE = {
     "read-execute": "\n\nStay read-only: run commands only to inspect or verify; do not edit files.",
     "full": "",
 }
-CODEX_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
+CODEX_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh"}
 
 
 def scalar(v):

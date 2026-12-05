@@ -29,6 +29,10 @@ g="$d/gi"; mkdir -p "$g"; printf '.env' > "$g/.gitignore"; bash install.sh "$g" 
 if [ "$(sed -n 1p "$g/.gitignore")" = ".env" ] && grep -qxF '.claude/settings.local.json' "$g/.gitignore"; then echo "ok   gitignore newline"; else echo "FAIL gitignore newline"; fail=1; fi
 # example workspace must not drift from the kit's agents
 if diff -r .claude/agents examples/task-board/.claude/agents >/dev/null 2>&1 || [ ! -d examples/task-board ]; then echo "ok   example agents match kit"; else echo "FAIL example agents drifted from .claude/agents"; fail=1; fi
+# side-effect skills must stay manual-only
+for s in land-pr address-review; do
+  if grep -q '^disable-model-invocation: true' ".agents/skills/$s/SKILL.md"; then echo "ok   $s is manual-only"; else echo "FAIL $s lost disable-model-invocation"; fail=1; fi
+done
 # executable bits (git mode must be 100755 so ./install.sh works after clone)
 for f in install.sh .claude/hooks/*.sh; do
   if [ "$(git ls-files -s "$f" | cut -c1-6)" = 100755 ] || [ ! -d .git ]; then echo "ok   exec $f"; else echo "FAIL exec bit $f"; fail=1; fi
@@ -68,6 +72,16 @@ sys.exit(bad)
 PY
   then echo "ok   strict yaml frontmatter"; else echo "FAIL strict yaml frontmatter"; fail=1; fi
 else echo "skip strict yaml (no PyYAML)"; fi
+# brownfield: existing contract files and settings are kept, linked and merged, never lost
+b="$d/brown"; mkdir -p "$b/.claude"; printf 'my rules\n' > "$b/CLAUDE.md"; printf 'my agents' > "$b/AGENTS.md"
+printf '{"permissions":{"deny":["Read(./secrets/**)"]},"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo hi"}]}]}}' > "$b/.claude/settings.json"
+bash install.sh --tool claude "$b" >/dev/null 2>&1; bash install.sh --tool claude "$b" >/dev/null 2>&1
+if [ "$(sed -n 1p "$b/CLAUDE.md")" = "my rules" ] && grep -qxF '@.agents/open-factory.md' "$b/CLAUDE.md" && [ "$(grep -c '^@.agents/open-factory.md' "$b/CLAUDE.md")" = 1 ] \
+  && grep -q 'open-factory:start' "$b/AGENTS.md" && [ -f "$b/.agents/open-factory.md" ] && [ ! -e "$b/CLAUDE.md.factory-new" ] \
+  && jq -e '(.permissions.deny | index("Read(./secrets/**)")) and (.permissions.deny | index("Read(./.env)")) and ([.hooks.PreToolUse[].hooks[].command] | any(. == "echo hi")) and ([.hooks.PreToolUse[].hooks[].command] | any(test("secret-guard")))' "$b/.claude/settings.json" >/dev/null \
+  && [ "$(jq '.hooks.PreToolUse | length' "$b/.claude/settings.json")" = 2 ]; then echo "ok   brownfield install"; else echo "FAIL brownfield install"; fail=1; fi
+bj="$d/badjson"; mkdir -p "$bj/.claude"; echo '{bad' > "$bj/.claude/settings.json"
+if bash install.sh --tool claude "$bj" 2>&1 | grep -q 'NOT active' && [ "$(cat "$bj/.claude/settings.json")" = '{bad' ]; then echo "ok   invalid settings warns loudly"; else echo "FAIL invalid settings warning"; fail=1; fi
 # multi-tool install
 m="$d/multi"; mkdir -p "$m"
 if bash install.sh --tool codex,cursor,gemini,copilot "$m" >/dev/null 2>&1 && [ -f "$m/AGENTS.md" ] && [ -f "$m/.agents/skills/land-pr/SKILL.md" ] && [ -f "$m/.codex/agents/pr-reviewer.toml" ] && [ -f "$m/.cursor/rules/rust.mdc" ] && [ -f "$m/GEMINI.md" ] && [ -f "$m/.github/agents/pr-reviewer.agent.md" ] && [ ! -e "$m/.claude" ]; then echo "ok   multi-tool install"; else echo "FAIL multi-tool install"; fail=1; fi
@@ -78,7 +92,7 @@ if bash install.sh "$t" >/dev/null 2>&1 && [ -x "$t/.claude/hooks/secret-guard.s
 if [ -f "$t/.claude/rules/rust.md" ] && [ -f "$t/.claude/rules/wasm-core.md" ]; then echo "ok   rules installed"; else echo "FAIL rules installed"; fail=1; fi
 chk "stop hook: active flag"  fmt-check.sh '{"stop_hook_active":true}' 0
 chk "stop hook: no Cargo.toml" fmt-check.sh '{}' 0
-echo custom > "$t/CLAUDE.md"; bash install.sh "$t" >/dev/null 2>&1
-if [ "$(cat "$t/CLAUDE.md")" = custom ] && [ -f "$t/CLAUDE.md.factory-new" ]; then echo "ok   no clobber"; else echo "FAIL no clobber"; fail=1; fi
+echo custom > "$t/.claude/rules/rust.md"; bash install.sh "$t" >/dev/null 2>&1
+if [ "$(cat "$t/.claude/rules/rust.md")" = custom ] && [ -f "$t/.claude/rules/rust.md.factory-new" ]; then echo "ok   no clobber"; else echo "FAIL no clobber"; fail=1; fi
 if jq -e . .claude/settings.json >/dev/null; then echo "ok   settings json"; else echo "FAIL settings json"; fail=1; fi
 exit $fail

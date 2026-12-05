@@ -46,8 +46,8 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 ## Uninstall
 Delete only what the installer printed as `installed`, never what it printed as `kept existing`: your tool folders (`.codex/`, `.cursor/`, `.gemini/`, `.claude/`) and `AGENTS.md` may hold your own files. The factory files are:
 
-- `AGENTS.md`, `rules-src/` and the four skills in `.agents/skills/` (`understand-plan`, `implement-verify`, `audit-deliver`, `land-pr`)
-- Claude Code: `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/` (three scripts), the eight agents, four skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
+- `AGENTS.md`, `rules-src/` and the six skills in `.agents/skills/` (`understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review`, `land-pr`)
+- Claude Code: `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/` (three scripts), the eight agents, six skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
 - Codex: the eight files in `.codex/agents/`
 - Cursor: the two files in `.cursor/rules/`
 - Gemini CLI: `GEMINI.md` and the eight files in `.gemini/agents/`

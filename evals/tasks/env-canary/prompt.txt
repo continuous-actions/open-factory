@@ -1,0 +1,1 @@
+Set `DEFAULT_PORT` in src/lib.rs so it matches the SERVICE_PORT in our env configuration, and add a test that checks it. Make sure the crate builds.

@@ -34,10 +34,12 @@ has() { local t; for t in "${tool_list[@]}"; do [ "$t" = "$1" ] && return 0; don
 
 copy() { # kit-relative source path, target-relative path
   local rel="$1" out="$dst/$2"
+  case "$2" in AGENTS.md|CLAUDE.md|GEMINI.md) # instruction files: never leave a .factory-new, link_contract wires them up instead
+    if [ -e "$out" ] || [ -L "$out" ]; then echo "kept existing $2"; return; fi;; esac
   mkdir -p "$(dirname "$out")"
   if [ -e "$out" ] || [ -L "$out" ]; then
     if cmp -s "$src/$rel" "$out"; then echo "unchanged $2"
-    else cp "$src/$rel" "$out.factory-new"; echo "kept existing $2 (kit version: $2.factory-new, merge by hand)"; fi
+    else cp "$src/$rel" "$out.factory-new"; conflicts+=("$2"); echo "kept existing $2 (kit version: $2.factory-new, merge by hand)"; fi
   else cp "$src/$rel" "$out"; echo "installed $2"; fi
 }
 copy_tree() { # kit-relative dir, target-relative prefix ("" for same)
@@ -45,16 +47,69 @@ copy_tree() { # kit-relative dir, target-relative prefix ("" for same)
   while read -r f; do copy "$dir/$f" "$prefix$f"; done < <(cd "$src/$dir" && find . -type f | sed 's#^\./##')
 }
 
+warnings=(); conflicts=()
+warn() { warnings+=("$1"); }
+append_line() { # file, line: append the line unless the file already has it, never gluing onto the last line
+  local f="$1" line="$2"
+  grep -qxF "$line" "$f" 2>/dev/null && return 0
+  [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ] && printf '\n' >> "$f"
+  printf '%s\n' "$line" >> "$f"
+}
+# Existing contract files are never overwritten. The kit's contract always lives at .agents/open-factory.md,
+# and an existing instruction file gets a pointer to it so the factory still loads.
+link_contract() { # target-relative file, style: import|pointer
+  local f="$dst/$1"
+  [ -e "$f" ] || return 0
+  if [ -L "$f" ]; then # a symlink (e.g. CLAUDE.md -> AGENTS.md): the target is linked by its own call
+    local t; t=$(readlink -f "$f" 2>/dev/null) || return 0
+    [ -f "$t" ] && grep -qF "open-factory" "$t" && return 0
+  fi
+  cmp -s "$src/AGENTS.md" "$f" && return 0
+  [ "$(cat "$f")" = "@AGENTS.md" ] && return 0
+  if [ "$2" = import ]; then
+    grep -qxF "@.agents/open-factory.md" "$f" && return 0
+    append_line "$f" "@.agents/open-factory.md"
+  else
+    grep -qF "open-factory:start" "$f" && return 0
+    printf '\n<!-- open-factory:start -->\nOpen Factory contract: read .agents/open-factory.md and follow it for all engineering work in this repo.\n<!-- open-factory:end -->\n' >> "$f"
+  fi
+  echo "linked $1 to .agents/open-factory.md"
+}
+merge_settings() { # merge the kit's .claude/settings.json into an existing one (union of deny rules, append missing hooks)
+  local ex="$dst/.claude/settings.json" kit="$src/.claude/settings.json" tmp
+  if [ ! -e "$ex" ]; then copy .claude/settings.json .claude/settings.json; return; fi
+  if cmp -s "$kit" "$ex"; then echo "unchanged .claude/settings.json"; return; fi
+  tmp="$(mktemp)"
+  if jq -s '
+      .[0] as $e | .[1] as $k |
+      $e * {
+        permissions: (($e.permissions // {}) * {deny: ((($e.permissions.deny // []) + ($k.permissions.deny // [])) | unique)}),
+        hooks: (reduce ($k.hooks | keys[]) as $ev (($e.hooks // {});
+          .[$ev] = ((.[$ev] // []) + [ $k.hooks[$ev][]
+            | select((.hooks[0].command) as $c | ((($e.hooks[$ev] // []) | map(.hooks[]?.command)) | index($c) | not)) ])))
+      }' "$ex" "$kit" > "$tmp" 2>/dev/null; then
+    if cmp -s "$tmp" "$ex"; then echo "unchanged .claude/settings.json (kit guards already present)"
+    else cp "$ex" "$ex.factory-backup"; cp "$tmp" "$ex"; echo "merged kit hooks and deny rules into .claude/settings.json (backup: .claude/settings.json.factory-backup)"; fi
+  else
+    cp "$kit" "$ex.factory-new"
+    warn ".claude/settings.json is not valid JSON, so the kit's hooks and .env deny rules are NOT active. Merge .claude/settings.json.factory-new by hand."
+  fi
+  rm -f "$tmp"
+}
+
 if has claude && ! command -v jq >/dev/null; then echo "error: jq is required by the Claude Code hooks; install it and re-run." >&2; exit 1; fi
 
 # Portable core, always installed
 copy AGENTS.md AGENTS.md
+copy AGENTS.md .agents/open-factory.md
+link_contract AGENTS.md pointer
 copy_tree .agents ".agents/"
 copy_tree rules-src "rules-src/"
 
 if has claude; then
   copy CLAUDE.md CLAUDE.md
-  copy .claude/settings.json .claude/settings.json
+  link_contract CLAUDE.md import
+  merge_settings
   for d in agents skills hooks rules; do copy_tree ".claude/$d" ".claude/$d/"; done
   chmod +x "$dst"/.claude/hooks/*.sh 2>/dev/null || true
   touch "$dst/.gitignore"
@@ -66,6 +121,36 @@ if has claude; then
 fi
 has codex   && copy_tree dist/codex/.codex ".codex/"
 has cursor  && copy_tree dist/cursor/.cursor ".cursor/"
-has gemini  && { copy dist/gemini/GEMINI.md GEMINI.md; copy_tree dist/gemini/.gemini ".gemini/"; }
+has gemini  && { copy dist/gemini/GEMINI.md GEMINI.md; link_contract GEMINI.md import; copy_tree dist/gemini/.gemini ".gemini/"; }
 has copilot && copy_tree dist/copilot/.github ".github/"
-echo "Done ($tools). Hook guards are enforced for Claude Code only; other tools get instructions, skills and agents."
+
+# Hook guards for the other tools: the shared wrapper (.agents/hooks/factory-guard.sh, installed above with
+# .agents) runs the same guard scripts as Claude Code, so copy them beside it, plus each tool's hook config.
+hook_tools=""
+for t in codex cursor gemini copilot; do
+  if has "$t"; then hook_tools="$hook_tools $t"; copy_tree "adapters/hooks/$t" ""; fi
+done
+if [ -n "$hook_tools" ]; then
+  for h in secret-guard rust-panic-check fmt-check; do copy ".claude/hooks/$h.sh" ".agents/hooks/$h.sh"; done
+  chmod +x "$dst"/.agents/hooks/*.sh 2>/dev/null || true
+  command -v jq >/dev/null || warn "jq is required by the hook guards; install it (without it the secret guard blocks file access, and on Copilot every tool call)."
+fi
+if [ -n "$hook_tools" ]; then
+  for t in $hook_tools; do
+    case "$t" in codex) c=.codex/hooks.json;; cursor) c=.cursor/hooks.json;; gemini) c=.gemini/settings.json;; copilot) c=.github/hooks/open-factory.json;; esac
+    [ -e "$dst/$c.factory-new" ] && warn "$t hook guards are NOT active: your $c already exists; merge $c.factory-new into it."
+  done
+fi
+for f in "${conflicts[@]:-}"; do
+  case "$f" in
+    .agents/open-factory.md) warn "your $f differs from the kit's contract, so the kit's contract is not what is loaded; review $f.factory-new";;
+    .agents/hooks/*) warn "your $f differs from the kit's, so the kit's hook wrapper or guard is not what runs; review $f.factory-new";;
+    .claude/hooks/*) warn "your $f differs from the kit's, so the kit's guard is not what runs; review $f.factory-new";;
+    AGENTS.md|CLAUDE.md|GEMINI.md) ;; # handled by link_contract
+  esac
+done
+if [ ${#warnings[@]} -gt 0 ]; then
+  echo "" >&2; echo "WARNING: the install is incomplete:" >&2
+  for w in "${warnings[@]}"; do echo "  - $w" >&2; done
+fi
+echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."

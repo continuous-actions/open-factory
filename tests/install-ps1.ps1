@@ -83,7 +83,7 @@ Check 'unknown tool rejected' ((Run (NewDir) 'bogus') -eq 1)
 
 $w7 = Join-Path (NewDir) 'br[ack]et'; New-Item -ItemType Directory $w7 | Out-Null
 Check 'bracket path' ((Run $w7 'claude') -eq 0 -and (Test-Path -LiteralPath (Join-Path $w7 'CLAUDE.md')))
-Check 'comma list' ((Run (NewDir) 'claude,agents') -eq 0)
+Check 'comma list' ((Run (NewDir) 'claude,codex') -eq 0)
 
 # refuses the kit itself and missing dirs
 Check 'refuses kit dir' ((Run $kit) -eq 1)

@@ -240,6 +240,7 @@ Install-Contract 'AGENTS.md' 'pointer'
 if ($sel | Where-Object { $_ -ne 'claude' }) { Copy-Tree '.agents' '.agents' }
 if (($sel -contains 'codex') -or ($sel -contains 'gemini')) { Copy-Tree 'rules-src' 'rules-src' }
 Copy-Kit 'scripts\factory-check.sh' 'scripts\factory-check.sh'
+Copy-Kit 'scripts\pr-guard-paths.sh' 'scripts\pr-guard-paths.sh'
 if ($useClaude) {
   Copy-Kit 'CLAUDE.md' 'CLAUDE.md'
   Install-Contract 'CLAUDE.md' 'import'
@@ -284,7 +285,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
   $ErrorActionPreference = $prevEap
 }
 if ($inGit) {
-  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', 'rules-src', '.gitignore') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
+  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', 'rules-src', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', '.gitignore') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
   Write-Host "Next: commit the kit on its own (cd $dst && git add $($kitPaths -join ' ') && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 } else {
   Write-Host "Next: start your tool in $dst and describe an outcome."

@@ -93,7 +93,21 @@ check("list at column 0 with comment and plain item", m["paths"], "a/**\nb/*.rs"
 m, _ = parse("---\npaths: # note\n  - x\n---\nB\n")
 check("list after key comment", m["paths"], "x")
 
+m, _ = parse("---\nname: a\ndescription: a#b\tx#y # z\n---\nB\n")
+check("hash only after space/tab starts a comment", m["description"], "a#b\tx#y")
+m, _ = parse("---\nname: a\ndescription: x\t# tab comment\n---\nB\n")
+check("tab before hash is a comment", m["description"], "x")
+m, _ = parse("---\nname: a\ndescription: >\n\n  a\n  b\n---\nB\n")
+check("folded block keeps leading blank line", m["description"], "\na b")
+m, _ = parse("---\nname: a\ndescription:\n\n  a\n---\nB\n")
+check("plain scalar ignores leading blank", m["description"], "a")
+
 # unsupported input fails with file and line
+fails("mis-indented list item", "---\npaths:\n  - a\n    - b\n---\nB\n", ":4:", "mis-indented")
+fails("list items at differing indent", "---\npaths:\n- a\n  - b\n---\nB\n", ":4:", "mis-indented")
+fails("lone surrogate", '---\nname: a\ndescription: "\\ud800"\n---\nB\n', ":3:", "surrogate")
+for ch in ",]}":
+    fails("plain value starting with " + ch, f"---\nname: a\ndescription: {ch}x\n---\nB\n", ":3:", "unsupported")
 fails("flow sequence", "---\nname: a\npaths: [a, b]\n---\nB\n", ":3:", "unsupported")
 fails("plain value with colon-space", "---\nname: a\ndescription: use this: always\n---\nB\n", ":3:", "': '")
 fails("multi-line double quote", '---\nname: a\ndescription: "starts here\n  and ends there"\n---\nB\n', ":3:", "quoted")
@@ -114,8 +128,27 @@ fails("comment inside multi-line plain", "---\nname: a\ndescription: x\n  # c\n 
 fails("no opening fence", "name: a\n---\nB\n", ":1:", "start")
 fails("no closing fence", "---\nname: a\nB\n", ":1:", "not closed")
 
-# generated agent prompts say what each tool enforces
 import re as _re
+# a rule without `paths` is a file:line error, not a KeyError
+_real = gen.ROOT
+_tmp = tempfile.mkdtemp()
+_sh0 = __import__("shutil")
+_sh0.copytree(_real, _tmp, dirs_exist_ok=True, ignore=_sh0.ignore_patterns(".git", "dist"))
+_rules = os.path.join(_tmp, "rules-src")
+_f = sorted(os.listdir(_rules))[0]
+open(os.path.join(_rules, _f), "w").write("---\nname: x\n---\nBody\n")
+_old = gen.ROOT
+gen.ROOT = _tmp
+try:
+    gen.build(tempfile.mkdtemp())
+    check("rule without paths", "no error", "FrontmatterError")
+except gen.FrontmatterError as e:
+    check("rule without paths", bool(_re.search(r"\.md:1: .*paths", str(e))), True)
+finally:
+    gen.ROOT = _old
+    _sh0.rmtree(_tmp, ignore_errors=True)
+
+# generated agent prompts say what each tool enforces
 out = tempfile.mkdtemp()
 gen.build(out)
 rd = lambda rel: open(os.path.join(out, rel), encoding="utf-8").read()

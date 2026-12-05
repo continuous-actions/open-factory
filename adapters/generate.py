@@ -76,7 +76,7 @@ class FrontmatterError(ValueError):
 #   key: | or >       block scalar: indented lines, literal or folded; `-` chomping accepted; trailing newlines
 #                     are always dropped (these are metadata strings); `+` and indent digits are rejected
 #   key:              followed by "- item" lines, each a one-line scalar; stored newline-joined
-# Rejected loudly: flow collections ([..], {..}), nested mappings, anchors/tags, multi-line quoted scalars,
+# Rejected loudly: plain values starting with , ] }; mis-indented list items; lone surrogates; flow collections ([..], {..}), nested mappings, anchors/tags, multi-line quoted scalars,
 # duplicate keys, tab indentation, a plain value containing ': ', text after a closing quote.
 _KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:[ \t]+(.*))?$")
 _BLOCK = re.compile(r"^([|>])(-?)[ \t]*(?:#.*)?$")
@@ -88,8 +88,8 @@ def _fail(path, lineno, msg):
 
 
 def _plain(path, lineno, v):
-    v = re.sub(r"(^|\s)#.*$", "", v).strip()
-    if v[:1] in ("[", "{", "&", "*", "!", "%", "@", "`", "?", "|", ">", "#") or (v[:1] == "-" and v[1:2] in ("", " ")):
+    v = re.sub(r"(^|[ \t])#.*$", "", v).strip()
+    if v[:1] in ("[", "{", "&", "*", "!", "%", "@", "`", "?", "|", ">", "#", ",", "]", "}") or (v[:1] == "-" and v[1:2] in ("", " ")):
         _fail(path, lineno, f"unsupported YAML value {v!r} (quote it, or use a block scalar)")
     if ": " in v or v.endswith(":"):
         _fail(path, lineno, f"plain value {v!r} contains ': ' (quote it)")
@@ -106,6 +106,11 @@ def scalar(path, lineno, v):
             _fail(path, lineno, f"bad or unterminated double-quoted scalar (multi-line quoted scalars are unsupported): {e}")
         if not _TAIL.match(v[end:]):
             _fail(path, lineno, f"unexpected text after quoted scalar: {v[end:].strip()!r}")
+        if isinstance(val, str):
+            try:
+                val.encode("utf-8")
+            except UnicodeEncodeError:
+                _fail(path, lineno, "double-quoted scalar contains a lone surrogate escape")
         return val
     if v.startswith("'"):
         m = re.match(r"^'((?:[^']|'')*)'", v)
@@ -124,7 +129,7 @@ def _fold(texts):
         if not t:
             nl += 1
             continue
-        out = (out + ("\n" * nl if nl else " ") + t) if out else t
+        out = (out + ("\n" * nl if nl else " ") + t) if out else "\n" * nl + t
         nl = 0
     return out
 
@@ -160,6 +165,8 @@ def _split_frontmatter(path, s):
 def _plain_lines(path, lines):
     """Multi-line plain scalar; a comment line inside it is an error rather than silently dropped."""
     texts = []
+    while lines and not lines[0][1]:
+        lines = lines[1:]
     for n, t in lines:
         if t.startswith("#"):
             _fail(path, n, "comment line inside a multi-line plain scalar is unsupported")
@@ -203,7 +210,10 @@ def split(path):
                 meta[key] = ""
             elif items[0][1].startswith("- "):
                 vals = []
+                ind = {n: len(l) - len(l.lstrip(" ")) for n, l in rest}
                 for n, t in items:
+                    if ind[n] != ind[items[0][0]]:
+                        _fail(path, n, "mis-indented list item (all items must share one indent)")
                     if not t.startswith("- "):
                         _fail(path, n, "list items cannot be mixed with other text")
                     if re.match(r"^[A-Za-z_][\w-]*:(\s|$)", t[2:]):
@@ -278,6 +288,8 @@ def build(out):
     for fn in sorted(os.listdir(src("rules-src"))):
         meta, body = split(src("rules-src", fn))
         base = fn[:-3]
+        if not meta.get("paths"):
+            raise FrontmatterError(f"{src('rules-src', fn)}:1: rule is missing a non-empty 'paths' key")
         globs = meta["paths"].split("\n")
         write(out, f".claude/rules/{fn}", open(src("rules-src", fn), encoding="utf-8").read())
         write(out, f"dist/cursor/.cursor/rules/{base}.mdc",

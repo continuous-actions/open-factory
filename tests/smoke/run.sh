@@ -100,7 +100,8 @@ python3 -I - "$w" <<'P' && ok "installed hook commands run and block .env" || ba
 import json, os, subprocess, sys, pathlib
 w = pathlib.Path(sys.argv[1])
 def run(cmd, payload, env_extra=None):
-    env = dict(os.environ, **(env_extra or {})); env.pop("CLAUDE_PROJECT_DIR", None); env.pop("GEMINI_PROJECT_DIR", None)
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "GEMINI_PROJECT_DIR")}
+    env.update(env_extra or {})
     r = subprocess.run(["bash", "-c", cmd], input=json.dumps(payload), capture_output=True, text=True, cwd=w, env=env, timeout=60)
     return r.returncode, r.stdout + r.stderr
 def first(cfg, event):

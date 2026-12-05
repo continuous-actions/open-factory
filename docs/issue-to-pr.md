@@ -2,6 +2,12 @@
 
 Label an issue `factory` and Claude Code works it and a separate job opens a **draft** pull request. Nobody has to type `claude -p`. Nothing is merged.
 
+## What you need
+- An Anthropic API key, stored as the repository secret `ANTHROPIC_API_KEY`.
+- The Claude GitHub App installed on the repository (`claude-code-action`'s standard setup; this workflow passes the workflow token, so check whether your setup still asks for it).
+- The Actions setting "Allow GitHub Actions to create and approve pull requests" turned on.
+- A person with write access to apply the label. PRs opened with the workflow token do not start your CI on their own (see below).
+
 ## Set up
 1. Copy `.github/workflows/factory.yml` into your repository (`install.sh` does not install it).
 2. Enable Settings, Actions, General, "Allow GitHub Actions to create and approve pull requests" (off by default; without it the draft PR cannot be opened). Add a repository secret `ANTHROPIC_API_KEY` and a label `factory`.

@@ -47,3 +47,12 @@ Install with `--tool all`, then inspect with no login or key (Claude Code valida
 | Cursor, Copilot | No offline CLI. Checked against documented schemas only: Cursor reads `.cursor/agents/*.md` (`name`, `description`, `model`, `readonly`) and `.agents/skills`; Copilot reads `.github/agents/*.agent.md` (`description` required, `tools`) and skills in `.github/skills`, `.claude/skills` and `.agents/skills`. UNVERIFIED at runtime |
 
 Codex agent roles are not listed by any offline command; their loading is confirmed from the binary's parser messages and the documented format, not a live spawn.
+
+### Hook configs (checked Dec 2026)
+| Tool | Evidence | Result |
+|---|---|---|
+| Codex | JSON schemas embedded in the 0.174.0 binary: `PreToolUse`/`PostToolUse`/`Stop` inputs carry `cwd`, `tool_name`, `tool_input`, `stop_hook_active`; PreToolUse output has `permissionDecision` | Config and wrapper match. Not run inside a live Codex session |
+| Gemini CLI | 0.72.0 bundle defines `BeforeTool`, `AfterTool`, `AfterAgent`, `GEMINI_PROJECT_DIR`, tools `write_file`, `replace`, `read_file`, `read_many_files`, `stop_hook_active`; hook timeouts are in ms | Matches. `tests/smoke/run.sh` asserts each configured event exists in the bundle |
+| Cursor | Official hooks reference (cursor.com/docs/hooks, now served from the Grok Build docs): matcher types `Shell`, `Read`, `Write`, `Grep`, `Delete`, `Task`, `MCP:<name>`; `afterFileEdit` matches `Write`; `beforeReadFile` payload is `file_path` and `content`; stop payload has `loop_count`; outputs `permission`, `user_message`, `agent_message`, `additional_context`, `followup_message` | Output fields match. `Edit` and `StrReplace` in our matcher are not documented names (harmless extras; `Write` is the documented edit tool). `tool_input` keys for `Write` are undocumented, so the guard accepts several spellings. UNVERIFIED at runtime |
+| Copilot | Docs only | UNVERIFIED |
+The smoke test also runs every installed hook command with payloads shaped like the above and requires exit 2 for `.env` and exit 0 for a normal file.

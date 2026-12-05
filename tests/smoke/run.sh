@@ -49,6 +49,7 @@ if command -v gemini >/dev/null; then
   [ "$n" -eq "$skills" ] && ok "gemini discovers $skills skills" || { bad "gemini discovers $n of $skills skills"; echo "$out"; }
   bundle="$(dirname "$(readlink -f "$(command -v gemini)")")/../bundle"
   [ -d "$bundle" ] || bundle="$(npm root -g)/@google/gemini-cli/bundle"
+  export GEMINI_BUNDLE="$bundle"
   res=$(node "$kit/tests/smoke/gemini-agents.mjs" "$bundle" "$w/.gemini/agents" 2>&1 | tail -1)
   echo "$res" | python3 -I -c "import sys,json; d=json.loads(sys.stdin.read()); sys.exit(1 if d['errors'] or len(d['agents'])!=$roles else 0)" \
     && ok "gemini loads $roles agents" || bad "gemini agent load: $res"
@@ -84,5 +85,45 @@ for f in (w/".cursor/rules").glob("*.mdc"):
     m = fm(f); assert {"description","globs","alwaysApply"} <= set(m), f
 for f in (w/".github/instructions").glob("*.instructions.md"):
     assert "applyTo" in fm(f), f
+P
+
+# Hook configs: event and tool names come from each tool's own schema (Codex: JSON schemas in its binary;
+# Gemini: constants in its bundle). Here we execute the installed hook commands with payloads of that shape.
+# Cursor and Copilot payload shapes are docs only. A guard must deny .env access and allow a normal file.
+python3 -I - "$w" <<'P' && ok "installed hook commands run and block .env" || bad "hook command smoke"
+import json, os, subprocess, sys, pathlib
+w = pathlib.Path(sys.argv[1])
+def run(cmd, payload, env_extra=None):
+    env = dict(os.environ, **(env_extra or {})); env.pop("CLAUDE_PROJECT_DIR", None)
+    r = subprocess.run(["bash", "-c", cmd], input=json.dumps(payload), capture_output=True, text=True, cwd=w, env=env, timeout=60)
+    return r.returncode, r.stdout + r.stderr
+def first(cfg, event):
+    h = cfg["hooks"][event][0]
+    h = h["hooks"][0] if "hooks" in h else h
+    return h.get("command") or h["bash"]
+secret, ok_file = str(w/".env"), str(w/"src.rs")
+codex = json.loads((w/".codex/hooks.json").read_text())
+gem = json.loads((w/".gemini/settings.json").read_text())
+cur = json.loads((w/".cursor/hooks.json").read_text())
+cop = json.loads((w/".github/hooks/open-factory.json").read_text())
+base = {"cwd": str(w), "session_id": "s"}
+cases = [
+  ("codex", first(codex, "PreToolUse"), {**base, "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": secret, "content": "x"}}, {}),
+  ("gemini", first(gem, "BeforeTool"), {**base, "hook_event_name": "BeforeTool", "tool_name": "read_file", "tool_input": {"file_path": secret}}, {"GEMINI_PROJECT_DIR": str(w)}),
+  ("cursor", first(cur, "preToolUse"), {**base, "hook_event_name": "preToolUse", "tool_name": "Read", "tool_input": {"file_path": secret}}, {}),
+  ("copilot", first(cop, "preToolUse"), {**base, "toolName": "edit", "toolArgs": json.dumps({"path": secret, "new_str": "x"})}, {}),
+]
+for name, cmd, payload, env in cases:
+    rc, out = run(cmd, payload, env)
+    assert rc == 2, (name, "did not block .env", rc, out)
+    ok_payload = json.loads(json.dumps(payload).replace(secret, ok_file))
+    rc, out = run(cmd, ok_payload, env)
+    assert rc == 0, (name, "blocked a normal file", rc, out)
+# event names the tools actually define
+gb = pathlib.Path(os.environ.get("GEMINI_BUNDLE", ""))
+if gb.is_dir():
+    text = "".join(f.read_text(errors="ignore") for f in gb.glob("chunk-*.js"))
+    for ev in gem["hooks"]:
+        assert f'"{ev}"' in text, f"gemini has no hook event {ev}"
 P
 exit $fail

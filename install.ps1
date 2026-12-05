@@ -11,7 +11,7 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$Target = '.',
+  [Parameter(Position = 0)][string]$Target = '.',
   # claude,codex,cursor,gemini,copilot | all | auto (default; falls back to claude). Mirrors install.sh --tool.
   [string[]]$Tool = @('auto'),
   # Opt in to the issue-to-PR workflow (.github/workflows/factory.yml + scripts/factory-publish.sh). Off by default.

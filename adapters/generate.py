@@ -265,9 +265,14 @@ def build(out):
         check_agent(src("agents-src", fn), meta)
         n, d = meta["name"], meta["description"]
         tools = CLAUDE_TOOLS[meta["access"]]
+        if meta.get("claude_tools"):  # optional extra Claude Code tools (names only; pair Bash with claude_bash_guard); Claude Code only, other tools stay on `access`
+            tools = ", ".join([tools, meta["claude_tools"]]) if tools else None
+        guard = meta.get("claude_bash_guard")  # frontmatter PreToolUse hook; `tools:` cannot scope Bash arguments
+        hooks = (f'hooks:\n  PreToolUse:\n    - matcher: "Bash"\n      hooks:\n        - type: command\n'
+                 f'          command: "\\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/{guard}"\n') if guard else ""
         write(out, f".claude/agents/{fn}",
               f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n" + (f"tools: {tools}\n" if tools else "") +
-              f"model: {CLAUDE_TIER[meta['tier']]}\neffort: {meta['effort']}\nmaxTurns: {meta['max_turns']}\n---\n{body}")
+              f"model: {CLAUDE_TIER[meta['tier']]}\neffort: {meta['effort']}\nmaxTurns: {meta['max_turns']}\n{hooks}---\n{body}")
         assert "'''" not in body
         write(out, f"dist/codex/.codex/agents/{n}.toml",
               f'name = "{n}"\ndescription = {json.dumps(d, ensure_ascii=False)}\n'

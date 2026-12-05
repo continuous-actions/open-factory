@@ -34,8 +34,31 @@ for c in cmds:
         if not (root/ref).is_file(): errs.append(f"settings.json references missing {ref}")
 hooks = {str(p.relative_to(root)) for p in root.glob(".claude/hooks/*.sh")}
 used = {ref for c in cmds for ref in re.findall(r"\.claude/hooks/[\w.-]+\.sh", c)}
-for h in sorted(hooks - used): errs.append(f"{h} is not wired in settings.json")
+# agent-scoped hooks are wired in an agent's own frontmatter instead
+agent_text = "".join(a.read_text() for a in root.glob(".claude/agents/*.md"))
+for h in sorted(hooks - used):
+    if h not in agent_text: errs.append(f"{h} is not wired in settings.json or an agent's frontmatter")
 if "Read(./.env)" not in settings.get("permissions", {}).get("deny", []): errs.append("settings.json must deny reading .env")
+# unattended-run settings fragment: valid JSON, sandboxed, and it must not loosen the kit's permissions
+frag_path = root/"docs/examples/unattended-settings.json"
+try:
+    frag = json.loads(frag_path.read_text())
+except Exception as e:
+    frag = None; errs.append(f"{frag_path.name}: not valid JSON ({e})")
+if frag is not None:
+    sb = frag.get("sandbox", {})
+    for k, want in (("enabled", True), ("failIfUnavailable", True), ("allowUnsandboxedCommands", False), ("autoAllowBashIfSandboxed", False)):
+        if sb.get(k) is not want: errs.append(f"{frag_path.name}: sandbox.{k} must be {str(want).lower()}")
+    if not sb.get("network", {}).get("allowedDomains"): errs.append(f"{frag_path.name}: needs a sandbox.network.allowedDomains allowlist")
+    if sb.get("network", {}).get("strictAllowlist") is not True: errs.append(f"{frag_path.name}: sandbox.network.strictAllowlist must be true")
+    perms = frag.get("permissions", {})
+    for k in ("allow", "ask"):
+        if perms.get(k): errs.append(f"{frag_path.name}: must not add permissions.{k}")
+    if perms.get("defaultMode") or frag.get("hooks") or frag.get("disableAllHooks"):
+        errs.append(f"{frag_path.name}: must not set defaultMode, hooks or disableAllHooks")
+    if "deny" in perms:
+        missing = set(settings.get("permissions", {}).get("deny", [])) - set(perms["deny"])
+        if missing: errs.append(f"{frag_path.name}: permissions.deny drops {sorted(missing)[:3]}")
 # Claude Code plugin: manifest, namespaced skills, contract skill, hooks
 pj = json.loads((root/".claude-plugin/plugin.json").read_text())
 mk = json.loads((root/".claude-plugin/marketplace.json").read_text())

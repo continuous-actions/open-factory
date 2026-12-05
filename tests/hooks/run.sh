@@ -446,7 +446,21 @@ w "codex: apply_patch with a secret blocked"      codex secret "$(cj apply_patch
 w "codex: removing a secret line is allowed"      codex secret "$(cj apply_patch "$patch_removed_secret")" 0
 w "codex: clean apply_patch allowed"              codex secret "$(cj apply_patch "$patch_ok")" 0
 w "codex: Write .env blocked"                     codex secret "$(cj Write '{"file_path":"/p/.env","content":"x"}')" 2 "" "\.env"
-w "codex: Bash command ignored by file guard"     codex secret "$(cj Bash '{"command":"cat .env"}')" 0
+w "codex: Bash cat .env blocked"                  codex secret "$(cj Bash '{"command":"cat .env"}')" 2 "" "\.env"
+w "codex: harmless Bash command allowed"          codex secret "$(cj Bash '{"command":"git status"}')" 0
+w "codex: Bash heredoc mentioning patch markers is judged as a command" codex secret "$(cj Bash "$(jq -Rn --arg s $'cat <<EOF\n*** Add File: x\nEOF' '{command:$s}')")" 0
+w "codex: array-form Bash command is scanned" codex secret "$(cj Bash '{"command":["bash","-lc","cat .env"]}')" 2 "" "\.env"
+w "copilot: write_bash input is scanned" copilot secret '{"toolName":"write_bash","toolArgs":{"sessionId":"1","input":"cat .env\n"}}' 2 '"permissionDecision":"deny"'
+w "copilot: powershell CRLF command is scanned" copilot secret "$(jq -n --arg c $'cat .env\r\n' '{toolName:"powershell",toolArgs:{command:$c}}')" 2 '"permissionDecision":"deny"'
+w "codex: cargo test credentials is allowed" codex secret "$(cj Bash '{"command":"cargo test credentials"}')" 0
+w "cursor: negated .env glob (exclude) is allowed" cursor secret '{"hook_event_name":"preToolUse","tool_name":"Grep","tool_input":{"pattern":"x","glob":"!**/.env*"}}' 0 '"permission":"allow"'
+w "cursor: Grep pattern .env with a .rs glob is allowed" cursor secret '{"hook_event_name":"preToolUse","tool_name":"Grep","tool_input":{"pattern":"\\.env","glob":"*.rs"}}' 0 '"permission":"allow"'
+w "gemini: glob tool pattern .env* blocked" gemini secret '{"tool_name":"glob","tool_input":{"pattern":"**/.env*"}}' 2 "" "\.env"
+w "gemini: read_many_files exclude .env is allowed" gemini secret '{"tool_name":"read_many_files","tool_input":{"include":["src/**"],"exclude":[".env"]}}' 0
+w "copilot: bash cat .env denied"                 copilot secret '{"toolName":"bash","toolArgs":"{\"command\":\"cat .env\"}"}' 2 '"permissionDecision":"deny"' "\.env"
+w "cursor: Shell source .env denied"              cursor secret "$(printf '{"hook_event_name":"preToolUse","tool_name":"Shell","tool_input":{"command":"source .env"}}')" 2 '"permission":"deny"'
+w "cursor: Grep with a .env glob denied"          cursor secret "$(printf '{"hook_event_name":"preToolUse","tool_name":"Grep","tool_input":{"pattern":"x","glob":".env*"}}')" 2 '"permission":"deny"'
+w "cursor: Grep for the word credentials is not blocked" cursor secret "$(printf '{"hook_event_name":"preToolUse","tool_name":"Grep","tool_input":{"pattern":"credentials","glob":"*.rs"}}')" 0 '"permission":"allow"'
 w "codex: allow emits nothing on stdout"          codex secret "$(cj apply_patch "$patch_ok")" 0 '^$'
 w "codex: PostToolUse flags unwrap in patched .rs" codex panic "$(printf '{"hook_event_name":"PostToolUse","cwd":"%s","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\\n*** Update File: src/lib.rs\\n*** End Patch"}}' "$wp")" 2 "" "lib.rs"
 w "codex: PostToolUse clean .rs passes"           codex panic "$(printf '{"hook_event_name":"PostToolUse","cwd":"%s","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\\n*** Update File: src/ok.rs\\n*** End Patch"}}' "$wp")" 0
@@ -459,6 +473,8 @@ gt "gemini: replace with secret blocked" secret "{\"hook_event_name\":\"BeforeTo
 gt "gemini: read_file normal allowed" secret '{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"file_path":"/p/a.rs"}}' 0
 gt "gemini: read_file absolute_path .env blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"absolute_path":"/p/.env"}}' 2 '\.env'
 gt "gemini: read_many_files paths[] with .env blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"read_many_files","tool_input":{"paths":["a.rs",".env"]}}' 2 '\.env'
+gt "gemini: run_shell_command cat .env blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"run_shell_command","tool_input":{"command":"cat .env"}}' 2 '\.env'
+gt "gemini: read_many_files include .env* blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"read_many_files","tool_input":{"include":[".env*"]}}' 2 'glob|\.env'
 gt "gemini: AfterTool flags unwrap" panic "{\"hook_event_name\":\"AfterTool\",\"tool_name\":\"write_file\",\"tool_input\":{\"file_path\":\"$wp/src/lib.rs\"}}" 2 'lib.rs'
 gt "gemini: AfterAgent no Rust changes passes" fmt '{"hook_event_name":"AfterAgent","stop_hook_active":false}' 0
 # Cursor: preToolUse / beforeReadFile need an explicit allow object (failClosed); postToolUse/stop feed back as JSON

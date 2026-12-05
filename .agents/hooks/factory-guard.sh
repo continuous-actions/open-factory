@@ -53,8 +53,9 @@ records() { # <with_content: 1|0>
     (.tool_input // .toolArgs // .tool_args // (if .file_path then {file_path: .file_path} else {} end)) as $a0
     | ($a0 | if type == "string" then (. as $s | try fromjson catch {command: $s}) else . end) as $a1
     | (if ($a1 | type) == "object" then $a1 else {command: ($a1 | tostring)} end) as $a
-    | ($a.command // $a.input // $a.patch // "" | if type == "array" then join("\n") else tostring end) as $cmd
-    | if ($cmd | test("\\*\\*\\* *(Add|Update|Delete) File:")) then
+    | ($a.command // $a.cmd // $a.input // $a.patch // "" | if type == "array" then join("\n") else tostring end) as $cmd
+    | ((.tool_name // .toolName // "") | test("bash|shell"; "i")) as $isshell
+    | if ((($isshell | not) and ($cmd | test("\\*\\*\\* *(Add|Update|Delete) File:")))) then
         ([$cmd | split("\n")[] | rtrimstr("\r") | capture("^\\s*\\*\\*\\* *(Add|Update|Delete) File: *(?<p>.+?)\\s*$").p?,
                                   (rtrimstr("\r") | capture("^\\s*\\*\\*\\* *Move to: *(?<p>.+?)\\s*$").p?)] | map(select(. != null))) as $ps
         | if ($ps | length) == 0 then error("apply_patch without parsable paths") else . end
@@ -65,7 +66,10 @@ records() { # <with_content: 1|0>
         | ([$a.content, $a.contents, $a.file_text, $a.insert_text, $a.text, $a.new_string, $a.new_str, $a.new_source, $a.code_edit, ($a.edits[]? | objects | (.new_string, .newText))]
            | map(select(type == "string")) | join("\n")) as $body
         | if ($ps | length) == 0 and ((.tool_name // .toolName // "") | test("apply_patch")) then error("apply_patch payload without a recognizable patch") else . end
-        | (if ($ps | length) == 0 and $body != "" then [""] else $ps end)[] | {tool_input: ({file_path: (if . == "" then "" else abs end)} + (if $wc == 1 then {content: $body} else {} end))}
+        | ([(if $isshell then $cmd else empty end), $a.glob, $a.dir_path, (if ((.tool_name // .toolName // "") | test("^glob$"; "i")) then $a.pattern else empty end), ($a.include | if type == "array" then .[] else . end), ($a.paths[]?)]
+           | map(select(type == "string" and . != "" and (startswith("!") | not))) | join(" ") | gsub("\\r"; " ")) as $words
+        | ((if ($ps | length) == 0 and $body != "" then [""] else $ps end)[] | {tool_input: ({file_path: (if . == "" then "" else abs end)} + (if $wc == 1 then {content: $body} else {} end))}),
+          (if $words != "" then {tool_input: {command: $words}} else empty end)
       end'
 }
 

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Scout, the dependency scout agent (done)" data-state="done">
+<title>Scout, the dependency scout agent (done): Quick fact-finder, back before you blink</title>
+<style>
+.of-s-working,.of-s-done,.of-s-blocked,.of-orbit{display:none}
+svg[data-state=working] .of-s-idle,svg[data-state=done] .of-s-idle,svg[data-state=blocked] .of-s-idle{display:none}
+svg[data-state=working] .of-s-working,svg[data-state=done] .of-s-done,svg[data-state=blocked] .of-s-blocked{display:inline}
+svg[data-state=working] .of-orbit{display:inline}
+.of-halo,.of-orbit{transform-origin:64px 64px}
+.of-spin{transform-origin:108px 22px}
+svg[data-state=blocked] .of-halo{stroke:#ef4444;stroke-opacity:.7}
+svg[data-state=done] .of-halo{stroke:#22c55e;stroke-opacity:.7}
+@media (prefers-reduced-motion:no-preference){
+.of-halo{animation:of-breathe 3s ease-in-out infinite}
+.of-body{animation:of-bob 3s ease-in-out infinite;transform-origin:64px 118px}
+.of-eyes{animation:of-blink 5s infinite;transform-origin:64px 68px}
+svg[data-state=working] .of-halo{animation-duration:1s}
+svg[data-state=working] .of-spin{animation:of-spin 1.2s linear infinite}
+svg[data-state=working] .of-orbit{animation:of-spin 3s linear infinite}
+svg[data-state=blocked] .of-halo{animation:none}
+svg[data-state=blocked] .of-body{animation:of-shake .6s ease-in-out infinite}
+svg[data-state=done] .of-body{animation:of-hop 1.2s ease-in-out infinite}}
+@keyframes of-breathe{50%{transform:scale(1.04);stroke-opacity:.6}}
+@keyframes of-bob{50%{transform:scale(1.02,.98)}}
+@keyframes of-blink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.1)}}
+@keyframes of-spin{to{transform:rotate(360deg)}}
+@keyframes of-shake{25%{transform:translateX(-2px)}75%{transform:translateX(2px)}}
+@keyframes of-hop{40%{transform:translateY(-6px) scale(.97,1.04)}70%{transform:translateY(0) scale(1.04,.96)}}
+</style>
+<defs><linearGradient id="g-dependency-scout" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0891b2"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>
+<filter id="g-dependency-scout-blur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="7"/></filter></defs>
+<circle class="of-halo" cx="64" cy="64" r="57" fill="none" stroke="url(#g-dependency-scout)" stroke-width="5" stroke-opacity=".45"/>
+<circle cx="64" cy="76" r="40" fill="url(#g-dependency-scout)" opacity=".5" filter="url(#g-dependency-scout-blur)"/>
+<g class="of-body"><path d="M64 28C96 26 112 50 110 76C108 102 88 116 64 116C38 116 18 102 18 76C18 50 34 30 64 28Z" fill="url(#g-dependency-scout)" transform="translate(64 76) scale(.9) translate(-64 -76)"/><ellipse cx="44" cy="46" rx="14" ry="7" fill="#fff" fill-opacity=".3" transform="rotate(-25 44 46)" filter="url(#g-dependency-scout-blur)"/><g class="of-s-idle"><g class="of-eyes"><circle cx="46" cy="68" r="11" fill="#fff"/><circle cx="46" cy="68" r="5.5" fill="#1c1633"/><circle cx="48" cy="66" r="1.8" fill="#fff"/><circle cx="82" cy="68" r="11" fill="#fff"/><circle cx="82" cy="68" r="5.5" fill="#1c1633"/><circle cx="84" cy="66" r="1.8" fill="#fff"/></g><path d="M52 86Q64 98 76 86" fill="none" stroke="#1c1633" stroke-width="4" stroke-linecap="round"/></g><g class="of-s-working"><g class="of-eyes"><circle cx="46" cy="68" r="11" fill="#fff"/><circle cx="49" cy="65" r="5.5" fill="#1c1633"/><circle cx="51" cy="63" r="1.8" fill="#fff"/><circle cx="82" cy="68" r="11" fill="#fff"/><circle cx="85" cy="65" r="5.5" fill="#1c1633"/><circle cx="87" cy="63" r="1.8" fill="#fff"/></g><ellipse cx="64" cy="91" rx="5" ry="4" fill="#1c1633"/><g class="of-badge"><circle cx="108" cy="22" r="15" fill="#fbbf24" stroke="#fff" stroke-width="3"/><g class="of-spin"><path d="M108 14A8 8 0 1 1 100.5 25" fill="none" stroke="#1c1633" stroke-width="4" stroke-linecap="round"/></g></g><g class="of-orbit"><circle cx="64" cy="7" r="5" fill="#fff" stroke="url(#g-dependency-scout)" stroke-width="2.5"/><circle cx="113" cy="92" r="5" fill="#fff" stroke="url(#g-dependency-scout)" stroke-width="2.5"/><circle cx="15" cy="92" r="5" fill="#fff" stroke="url(#g-dependency-scout)" stroke-width="2.5"/></g></g><g class="of-s-done"><g class="of-eyes"><g fill="none" stroke="#1c1633" stroke-width="4.5" stroke-linecap="round"><path d="M38 72Q46 60 54 72"/><path d="M74 72Q82 60 90 72"/></g></g><path d="M50 84Q64 106 78 84Z" fill="#1c1633"/><path d="M57 94Q64 90 71 94Q64 99 57 94Z" fill="#ff6b8b"/><g class="of-badge"><circle cx="108" cy="22" r="15" fill="#22c55e" stroke="#fff" stroke-width="3"/><path d="M101 22l5 5 9-10" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></g><g><circle cx="12" cy="28" r="4.5" fill="#fde047"/><circle cx="22" cy="12" r="4" fill="#f472b6"/><circle cx="118" cy="66" r="4" fill="#60a5fa"/><path d="M8 60l5 5M13 60l-5 5" stroke="#fb923c" stroke-width="2.5" stroke-linecap="round"/></g></g><g class="of-s-blocked"><g class="of-eyes"><circle cx="46" cy="68" r="11" fill="#fff"/><circle cx="46" cy="71" r="4.5" fill="#1c1633"/><circle cx="48" cy="69" r="1.8" fill="#fff"/><circle cx="82" cy="68" r="11" fill="#fff"/><circle cx="82" cy="71" r="4.5" fill="#1c1633"/><circle cx="84" cy="69" r="1.8" fill="#fff"/><g stroke="#1c1633" stroke-width="3.5" stroke-linecap="round"><path d="M35 60L54 52"/><path d="M93 60L74 52"/></g></g><path d="M52 94q4-5 8 0t8 0t8 0" fill="none" stroke="#1c1633" stroke-width="3.5" stroke-linecap="round"/><g class="of-badge"><circle cx="108" cy="22" r="15" fill="#ef4444" stroke="#fff" stroke-width="3"/><path d="M108 14V24" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/><circle cx="108" cy="30" r="2.2" fill="#fff"/></g><path d="M31 46q-7 10 0 15q7-5 0-15z" fill="#7dd3fc" stroke="#fff" stroke-width="1.5"/></g><path d="M30 50L64 4L98 50Z" fill="#1c1633"/><path d="M24 50H104" stroke="#1c1633" stroke-width="7" stroke-linecap="round"/><circle cx="64" cy="8" r="4" fill="#fde047"/><g fill="#1c1633"><rect x="38" y="106" width="20" height="12" rx="6"/><rect x="70" y="106" width="20" height="12" rx="6"/></g></g>
+</svg>

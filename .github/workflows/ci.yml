@@ -39,7 +39,7 @@ jobs:
           printf 'pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n' > "$w/crates/core/src/lib.rs"
           bash install.sh --tool claude "$w"
           (cd .claude && find agents skills hooks rules -type f 2>/dev/null | sort) > /tmp/kit.txt
-          test -f "$w/AGENTS.md" && test -f "$w/.agents/skills/land-pr/SKILL.md"
+          test -f "$w/AGENTS.md" && test ! -e "$w/.agents" && test ! -e "$w/rules-src"
           while read -r f; do
             test -f "$w/.claude/$f" || { echo "missing $f in target"; exit 1; }
           done < /tmp/kit.txt

@@ -185,7 +185,8 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: first stop blocks on parse error" "$tmp/c1" 2
   chkf "fmt: retry does not block forever on parse error" "$tmp/c1" 0 "" '{"stop_hook_active":true}'
   printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
-  chkf "fmt: stop_hook_active=true skips slow checks" "$tmp/c1" 0 "" '{"stop_hook_active":true}' OPEN_FACTORY_STOP_CHECKS=test
+  chkf "fmt: stop_hook_active=true re-runs tests so a fix is verified" "$tmp/c1" 2 "cargo test" '{"stop_hook_active":true}' OPEN_FACTORY_STOP_CHECKS=test
+  rm -f "$tmp"/open-factory-stop-*
   rm "$tmp/c1/src/lib.rs"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/main.rs"
   mkdir -p "$tmp/c1/src/bin"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/bin/new.rs"; printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
   chkf "fmt: untracked unformatted .rs blocks" "$tmp/c1" 2 "cargo fmt --check"
@@ -207,6 +208,23 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   printf 'fn main() {}\n\n#[test]\nfn fails() {\n    assert_eq!(1, 2);\n}\n' > "$tmp/c5/src/main.rs"
   chkf "fmt: STOP_CHECKS=test blocks on failing test" "$tmp/c5" 2 "cargo test" "" OPEN_FACTORY_STOP_CHECKS=test
   chkf "fmt: unknown STOP_CHECKS entry ignored" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=bogus
+  chkf "fmt: tests run by default and block on a failing test" "$tmp/c5" 2 "cargo test"
+  chkf "fmt: STOP_CHECKS=none opts out" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=none
+  chkf "fmt: empty STOP_CHECKS opts out" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=
+  rm -f "${TMPDIR:-/tmp}"/open-factory-stop-*
+  for _ in 1 2 3; do rf "$tmp/c5" '{"stop_hook_active":true}'; done
+  chkf "fmt: after 3 blocks a retry is let through" "$tmp/c5" 0 "" '{"stop_hook_active":true}'
+  rm -f "${TMPDIR:-/tmp}"/open-factory-stop-*
+  # a two-crate workspace: a failing test in an untouched crate must not block a change in the other
+  mkdir -p "$tmp/ws/a/src" "$tmp/ws/b/src"; ( cd "$tmp/ws" && git init -q . && git config user.email t@t && git config user.name t &&
+    printf '[workspace]\nmembers=["a","b"]\nresolver="2"\n' > Cargo.toml &&
+    printf '[package]\nname="a"\nversion="0.1.0"\nedition="2021"\n' > a/Cargo.toml && printf 'pub fn f() {}\n' > a/src/lib.rs &&
+    printf '[package]\nname="b"\nversion="0.1.0"\nedition="2021"\n' > b/Cargo.toml && printf 'pub fn g() {}\n\n#[test]\nfn bad() {\n    panic!();\n}\n' > b/src/lib.rs &&
+    git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+  printf 'pub fn f() {}\n\npub fn h() {}\n' > "$tmp/ws/a/src/lib.rs"
+  chkf "fmt: test run is scoped to the changed crate" "$tmp/ws" 0
+  printf 'pub fn g() {}\n\n#[test]\nfn bad() {\n    panic!();\n}\n\npub fn k() {}\n' > "$tmp/ws/b/src/lib.rs"
+  chkf "fmt: a failing test in the changed crate blocks" "$tmp/ws" 2 "cargo test"
   mkdir -p "$tmp/sp ace dir"; mk "$tmp/sp ace dir/p"; printf 'fn   m( ){ }\n' > "$tmp/sp ace dir/p/src/main.rs"
   chkf "fmt: project path with spaces" "$tmp/sp ace dir/p" 2 "cargo fmt --check"
 else echo "skip  fmt-check cargo cases (cargo/rustfmt/git not available)"; fi

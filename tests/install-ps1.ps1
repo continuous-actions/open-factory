@@ -15,8 +15,8 @@ function Run($t, $tool = 'all') {
 $w = NewDir
 & $inst $w -Tool claude *>&1 | Out-Null
 Check 'AGENTS.md installed' (Test-Path (Join-Path $w 'AGENTS.md'))
-Check '.agents skills installed' (Test-Path (Join-Path $w '.agents\skills\understand-plan\SKILL.md'))
-Check 'rules-src installed' (Test-Path (Join-Path $w 'rules-src\rust.md'))
+Check 'claude only: skills only under .claude' ((Test-Path (Join-Path $w '.claude\skills\understand-plan\SKILL.md')) -and -not (Test-Path (Join-Path $w '.agents')))
+Check 'claude only: no rules-src' (-not (Test-Path (Join-Path $w 'rules-src')))
 Check 'claude only: no .codex' (-not (Test-Path (Join-Path $w '.codex')))
 Check 'CLAUDE.md installed' (Test-Path (Join-Path $w 'CLAUDE.md'))
 Check 'settings.json installed' (Test-Path (Join-Path $w '.claude\settings.json'))

@@ -100,7 +100,7 @@ python3 -I - "$w" <<'P' && ok "installed hook commands run and block .env" || ba
 import json, os, subprocess, sys, pathlib
 w = pathlib.Path(sys.argv[1])
 def run(cmd, payload, env_extra=None):
-    env = dict(os.environ, **(env_extra or {})); env.pop("CLAUDE_PROJECT_DIR", None)
+    env = dict(os.environ, **(env_extra or {})); env.pop("CLAUDE_PROJECT_DIR", None); env.pop("GEMINI_PROJECT_DIR", None)
     r = subprocess.run(["bash", "-c", cmd], input=json.dumps(payload), capture_output=True, text=True, cwd=w, env=env, timeout=60)
     return r.returncode, r.stdout + r.stderr
 def first(cfg, event):
@@ -144,8 +144,8 @@ for tool, cfg in (("codex", codex), ("gemini", gem), ("cursor", cur), ("copilot"
         n += 1
 print(f"ran {n} hook commands")
 # event names the tools actually define
-gb = pathlib.Path(os.environ.get("GEMINI_BUNDLE", ""))
-if gb.is_dir():
+gb = pathlib.Path(os.environ["GEMINI_BUNDLE"]) if os.environ.get("GEMINI_BUNDLE") else None
+if gb and gb.is_dir():
     text = "".join(f.read_text(errors="ignore") for f in gb.glob("chunk-*.js"))
     for ev in gem["hooks"]:
         assert f'"{ev}"' in text, f"gemini has no hook event {ev}"

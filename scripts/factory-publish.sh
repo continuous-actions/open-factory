@@ -40,6 +40,7 @@ auth=$(printf 'x-access-token:%s' "${GH_TOKEN:-}" | base64 | tr -d '\n')
 git -c "http.extraheader=AUTHORIZATION: basic ${auth}" push "$url" "refs/heads/factory-result:refs/heads/factory/issue-${N}" \
   || fail_comment "Pushing factory/issue-${N} failed (does the branch already exist? delete it and re-label)."
 body=$(mktemp); printf 'Closes #%s\n\n' "$N" > "$body"
+# shellcheck disable=SC2016 # literal backticks for markdown
 if [ "${AGENT_RESULT:-success}" != success ]; then printf '**Partial run: the agent job ended as `%s`. Review carefully.**\n\n' "$AGENT_RESULT" >> "$body"; fi
 if [ -s "$ART/question.md" ]; then printf '**Question from the agent:**\n\n' >> "$body"; safe_text "$ART/question.md" >> "$body" || true; printf '\n\n' >> "$body"; fi
 if [ -f "$ART/pr-body.md" ]; then safe_text "$ART/pr-body.md" >> "$body" || printf '(PR description withheld: it looked like it contained a secret.)\n' >> "$body"; fi

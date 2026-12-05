@@ -36,6 +36,10 @@ First release. Open Factory is a plug-and-play autonomous software factory kit f
 - Codex `xhigh` effort, manual-only `land-pr` for Codex, and a CI check that generated adapters parse (#48).
 - The `fmt-check` Stop hook runs `cargo test` by default, scoped to the changed crates and the workspace crates that depend on them. It has a 300 s cap, blocks once with guidance on a timeout, stops blocking after 3 blocks, and can be turned off with `OPEN_FACTORY_STOP_CHECKS=none` (#59, #62).
 
+- Unattended runs: an explicit headless contract in `AGENTS.md` and the skills (#72); a sandbox settings example with network allowlist and write limits (#74); `land-pr` CI approval guidance (separate approver identity, two-ruleset bypass, merge queue as a merge method only) and a `pr-reviewer` limited to `gh pr view|diff|checks` by a frontmatter hook on Claude Code (#78).
+- Claude Code plugin: a model-invocable `open-factory:contract` skill carries the engineering contract, and plugin skills are namespaced with `open-factory:` (#75).
+- Generator: a strict stdlib frontmatter parser with file:line errors, and per-tool "Tool limits." wording in generated prompts (#77). Run evidence and size-scaled review depth (#71); docs refresh and use-with notes (#70).
+
 ### Changed
 - Dogfood fixes: the wasm check applies only to wasm-targeting repos, delivery without a GitHub remote is defined, there is a no-subagent fallback, pushing a feature branch and opening a draft PR are pre-authorized, and `install.sh` prints the next step (#56).
 - One source per install: Claude-only installs get `.claude/skills` and `.claude/rules` only; other tools get `.agents/skills`, and Codex and Gemini also get `rules-src` (#59).
@@ -44,6 +48,8 @@ First release. Open Factory is a plug-and-play autonomous software factory kit f
 ### Security
 - The `.env` rule and the secret-guard message no longer invite a bypass: the user handles `.env` themselves (#55).
 - Deny rules cover nested `.env`, `.env.*` and `.envrc`; the secret guard also checks Grep paths and protects its own files (#38). (Superseded in the next release: the deny rules now name the real secret files so `.env.example` stays readable.)
+
+- Security audit fixes (#66): the installer refuses to write through symlinks that leave the target, settings merges ignore decoy matchers and warn on `disableAllHooks`, the Stop-hook block counter lives in an owner-only directory, hook command quoting is hardened, and the Grep `glob` argument is checked for secret files. The multi-tool hook wrapper also guards shell commands and globs (#67), and hooks fail closed (#73).
 
 ### Fixed
 - Hooks are diff-aware: `rust-panic-check` and `fmt-check` only flag lines changed since HEAD (`OPEN_FACTORY_FULL_SCAN=1` restores whole-file checks) (#24).

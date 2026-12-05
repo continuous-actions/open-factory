@@ -28,6 +28,13 @@ jobs:
           git -c core.autocrlf=true checkout --detach FETCH_HEAD
       - name: Ensure jq
         run: command -v jq >/dev/null || choco install jq -y --no-progress
+      - name: Lint install.ps1 (PSScriptAnalyzer)
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { Install-Module PSScriptAnalyzer -Scope CurrentUser -Force }
+          $r = @('install.ps1', 'tests/install-ps1.ps1') | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Severity Warning, Error -ExcludeRule PSAvoidUsingWriteHost }
+          $r | Format-Table RuleName, Severity, ScriptName, Line, Message -AutoSize -Wrap
+          if ($r) { exit 1 }
       - name: Test install.ps1 (Windows PowerShell 5.1)
         shell: powershell
         run: ./tests/install-ps1.ps1
@@ -44,3 +51,37 @@ jobs:
           rc=$?
           set -e
           [ "$rc" -eq 2 ] || { echo ".env not blocked (rc=$rc)"; exit 1; }
+  parity:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        ps: [pwsh, powershell]
+        fixtures:
+          - "empty existing detected contracts"
+          - "atagents linked settings kitsettings"
+          - "arrayjson badjson hookconf modhooks gitignore"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          auth=$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "${REF}"
+          test "$(git rev-parse FETCH_HEAD)" = "${GITHUB_SHA}" || { echo "ref moved since event; re-run"; exit 1; }
+          git -c core.autocrlf=true checkout --detach FETCH_HEAD
+      - name: Ensure jq
+        run: command -v jq >/dev/null || choco install jq -y --no-progress
+      - name: Parity - install.sh and install.ps1 (${{ matrix.ps }}) produce identical trees
+        env:
+          PARITY_SHELLS: ${{ matrix.ps }}
+          PARITY_FIXTURES: ${{ matrix.fixtures }}
+        run: bash tests/parity.sh

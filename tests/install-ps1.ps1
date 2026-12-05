@@ -20,14 +20,14 @@ Check 'claude only: no rules-src' (-not (Test-Path (Join-Path $w 'rules-src')))
 Check 'claude only: no .codex' (-not (Test-Path (Join-Path $w '.codex')))
 Check 'CLAUDE.md installed' (Test-Path (Join-Path $w 'CLAUDE.md'))
 Check 'settings.json installed' (Test-Path (Join-Path $w '.claude\settings.json'))
-$bad = 0
+$script:bad = 0
 foreach ($d in 'agents', 'skills', 'hooks', 'rules') {
   Get-ChildItem (Join-Path $kit ".claude\$d") -Recurse -File | ForEach-Object {
     $rel = $_.FullName.Substring($kit.Length + 1)
-    if (-not (Test-Path (Join-Path $w $rel))) { Write-Host "missing $rel"; $bad = 1 }
+    if (-not (Test-Path (Join-Path $w $rel))) { Write-Host "missing $rel"; $script:bad = 1 }
   }
 }
-Check 'all agents/skills/hooks/rules copied' ($bad -eq 0)
+Check 'all agents/skills/hooks/rules copied' ($script:bad -eq 0)
 Check 'rules copied' (Test-Path (Join-Path $w '.claude\rules\rust.md'))
 Check 'settings.json valid JSON' ($null -ne (Get-Content (Join-Path $w '.claude\settings.json') -Raw | ConvertFrom-Json))
 Check 'gitignore entry' ((Get-Content (Join-Path $w '.gitignore')) -contains '.claude/settings.local.json')
@@ -42,12 +42,64 @@ Check 'installed hooks have LF endings' (@(Get-ChildItem (Join-Path $w '.claude\
 Check 'reinstall creates no .factory-new' (@(Get-ChildItem $w -Recurse -Force -Filter '*.factory-new').Count -eq 0)
 Check 'gitignore entry not duplicated' (@((Get-Content (Join-Path $w '.gitignore')) | Where-Object { $_ -eq '.claude/settings.local.json' }).Count -eq 1)
 
-# never overwrites
+# never overwrites; instruction files get a pointer instead of a .factory-new
 $w2 = NewDir
 Set-Content (Join-Path $w2 'CLAUDE.md') 'mine' -NoNewline
+New-Item -ItemType Directory (Join-Path $w2 '.claude\agents') -Force | Out-Null
+Set-Content (Join-Path $w2 '.claude\agents\rust-specialist.md') 'custom' -NoNewline
 & $inst $w2 -Tool claude *>&1 | Out-Null
-Check 'existing file kept' ((Get-Content (Join-Path $w2 'CLAUDE.md') -Raw) -eq 'mine')
-Check 'kit version beside it' (Test-Path (Join-Path $w2 'CLAUDE.md.factory-new'))
+Check 'existing CLAUDE.md kept' ((Get-Content (Join-Path $w2 'CLAUDE.md') -Raw).StartsWith('mine'))
+Check 'CLAUDE.md imports contract' ((Get-Content (Join-Path $w2 'CLAUDE.md') -Raw).Contains('@.agents/open-factory.md'))
+Check 'no CLAUDE.md.factory-new' (-not (Test-Path (Join-Path $w2 'CLAUDE.md.factory-new')))
+Check 'existing agent kept' ((Get-Content (Join-Path $w2 '.claude\agents\rust-specialist.md') -Raw) -eq 'custom')
+Check 'kit agent beside it' (Test-Path (Join-Path $w2 '.claude\agents\rust-specialist.md.factory-new'))
+& $inst $w2 -Tool claude *>&1 | Out-Null
+Check 'contract import not duplicated' (([regex]::Matches((Get-Content (Join-Path $w2 'CLAUDE.md') -Raw), '@\.agents/open-factory\.md')).Count -eq 1)
+
+# existing settings.json: kit hooks merged in, backup kept, invalid JSON warns
+$w12 = NewDir
+New-Item -ItemType Directory (Join-Path $w12 '.claude') | Out-Null
+Set-Content (Join-Path $w12 '.claude\settings.json') '{"permissions":{"deny":["Bash(rm -rf /)"]}}' -NoNewline
+& $inst $w12 -Tool claude *>&1 | Out-Null
+$merged = Get-Content (Join-Path $w12 '.claude\settings.json') -Raw | ConvertFrom-Json
+Check 'settings merged keeps user deny rule' ($merged.permissions.deny -contains 'Bash(rm -rf /)')
+Check 'settings merged adds kit hooks' ($null -ne $merged.hooks.PreToolUse)
+Check 'settings backup written' (Test-Path (Join-Path $w12 '.claude\settings.json.factory-backup'))
+$w13 = NewDir
+New-Item -ItemType Directory (Join-Path $w13 '.claude') | Out-Null
+Set-Content (Join-Path $w13 '.claude\settings.json') '{ not json' -NoNewline
+& $inst $w13 -Tool claude *>&1 | Out-Null
+Check 'invalid settings.json: kit copy beside it' (Test-Path (Join-Path $w13 '.claude\settings.json.factory-new'))
+
+# symlinked CLAUDE.md -> AGENTS.md is left alone (skipped where symlinks are not permitted)
+$w15 = NewDir
+Set-Content (Join-Path $w15 'AGENTS.md') 'mine open-factory' -NoNewline
+$linked = $false
+try { New-Item -ItemType SymbolicLink -Path (Join-Path $w15 'CLAUDE.md') -Target 'AGENTS.md' -ErrorAction Stop | Out-Null; $linked = $true } catch { Write-Host 'skip symlink test (no symlink permission)' }
+if ($linked) {
+  & $inst $w15 -Tool claude *>&1 | Out-Null
+  $agentsText = Get-Content (Join-Path $w15 'AGENTS.md') -Raw
+  Check 'symlinked CLAUDE.md: no import line written through the link' (-not $agentsText.Contains('@.agents/open-factory.md'))
+  Check 'AGENTS.md got exactly one pointer block' (([regex]::Matches($agentsText, 'open-factory:start')).Count -eq 1)
+}
+
+# a symlink that leads outside the target is never written through
+$w16 = NewDir; $outside = NewDir
+$linked2 = $false
+try { New-Item -ItemType SymbolicLink -Path (Join-Path $w16 '.claude') -Target $outside -ErrorAction Stop | Out-Null; $linked2 = $true } catch { Write-Host 'skip outside-symlink test (no symlink permission)' }
+if ($linked2) {
+  & $inst $w16 -Tool claude *>&1 | Out-Null
+  Check 'nothing written through outside symlink' (@(Get-ChildItem $outside -Recurse -Force).Count -eq 0)
+  Check 'rest of the kit still installed' (Test-Path (Join-Path $w16 'AGENTS.md'))
+}
+
+# hook guards for non-claude tools
+$w14 = NewDir
+& $inst $w14 -Tool codex *>&1 | Out-Null
+Check 'codex gets .agents skills and rules-src' ((Test-Path (Join-Path $w14 '.agents\skills')) -and (Test-Path (Join-Path $w14 'rules-src')))
+Check 'codex hook wrapper installed' (Test-Path (Join-Path $w14 '.agents\hooks\factory-guard.sh'))
+Check 'codex guard scripts installed' (Test-Path (Join-Path $w14 '.agents\hooks\secret-guard.sh'))
+Check 'codex hooks.json installed' (Test-Path (Join-Path $w14 '.codex\hooks.json'))
 
 # .gitignore without trailing newline
 $w3 = NewDir

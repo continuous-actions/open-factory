@@ -10,9 +10,7 @@
 git clone https://github.com/continuous-actions/open-factory
 ./open-factory/install.sh /path/to/your/rust-project
 ```
-The installer copies `CLAUDE.md`, `.claude/settings.json` and the agents, skills and hooks into your project, and adds `.claude/settings.local.json` to `.gitignore`. Check that file afterwards: if it had no trailing newline, the entry can be glued to the last line. It never overwrites: if a file already exists and differs, the kit's version is written beside it as `<name>.factory-new` and you merge by hand. Re-running is safe.
-
-Note: as of this writing the installer does not copy `.claude/rules/` (the path-scoped Rust and WASM rules). Copy that folder from the kit by hand if you want them (see [How it works](how-it-works.md#rules)).
+The installer copies `CLAUDE.md`, `.claude/settings.json` and the agents, skills, hooks and rules into your project, and adds `.claude/settings.local.json` to `.gitignore`. It never overwrites: if a file already exists and differs, the kit's version is written beside it as `<name>.factory-new` and you merge by hand. Re-running is safe.
 
 ## First run
 ```bash

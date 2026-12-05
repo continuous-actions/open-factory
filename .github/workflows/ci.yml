@@ -38,7 +38,6 @@ jobs:
           bash install.sh "$w"
           (cd .claude && find agents skills hooks rules -type f 2>/dev/null | sort) > /tmp/kit.txt
           while read -r f; do
-            case "$f" in rules/*) continue;; esac
             test -f "$w/.claude/$f" || { echo "missing $f in target"; exit 1; }
           done < /tmp/kit.txt
           for f in CLAUDE.md .claude/settings.json; do test -f "$w/$f"; done

@@ -419,6 +419,8 @@ while IFS=$'\t' read -r ev matcher cmd; do
   case "$ev" in PreToolUse|PostToolUse|Stop) ok "wiring: $ev is a supported event";; *) bad "wiring: event $ev" "unsupported";; esac
 done < <(jq -r '.hooks | to_entries[] | .key as $e | .value[] | (.matcher // "-") as $m | .hooks[] | [$e,$m,.command] | @tsv' "$SJ")
 for h in "$H"/*.sh; do
+  # agent-scoped hooks are wired in the agent's own frontmatter, not settings.json
+  if grep -q "$(basename "$h")" "$ROOT"/.claude/agents/*.md 2>/dev/null; then ok "wiring: $(basename "$h") is wired in an agent's frontmatter"; continue; fi
   jq -e --arg n "$(basename "$h")" '[.. | .command? // empty] | any(contains($n))' "$SJ" >/dev/null && ok "wiring: $(basename "$h") is registered" || bad "wiring: $(basename "$h")" "script not referenced in settings.json"
 done
 jq -e '.hooks.PreToolUse[0].matcher | test("Read") and test("Edit") and test("Write") and test("MultiEdit") and test("NotebookEdit") and test("Grep") and test("Bash")' "$SJ" >/dev/null \

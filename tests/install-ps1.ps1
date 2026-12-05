@@ -20,14 +20,14 @@ Check 'rules-src installed' (Test-Path (Join-Path $w 'rules-src\rust.md'))
 Check 'claude only: no .codex' (-not (Test-Path (Join-Path $w '.codex')))
 Check 'CLAUDE.md installed' (Test-Path (Join-Path $w 'CLAUDE.md'))
 Check 'settings.json installed' (Test-Path (Join-Path $w '.claude\settings.json'))
-$bad = 0
+$script:bad = 0
 foreach ($d in 'agents', 'skills', 'hooks', 'rules') {
   Get-ChildItem (Join-Path $kit ".claude\$d") -Recurse -File | ForEach-Object {
     $rel = $_.FullName.Substring($kit.Length + 1)
-    if (-not (Test-Path (Join-Path $w $rel))) { Write-Host "missing $rel"; $bad = 1 }
+    if (-not (Test-Path (Join-Path $w $rel))) { Write-Host "missing $rel"; $script:bad = 1 }
   }
 }
-Check 'all agents/skills/hooks/rules copied' ($bad -eq 0)
+Check 'all agents/skills/hooks/rules copied' ($script:bad -eq 0)
 Check 'rules copied' (Test-Path (Join-Path $w '.claude\rules\rust.md'))
 Check 'settings.json valid JSON' ($null -ne (Get-Content (Join-Path $w '.claude\settings.json') -Raw | ConvertFrom-Json))
 Check 'gitignore entry' ((Get-Content (Join-Path $w '.gitignore')) -contains '.claude/settings.local.json')

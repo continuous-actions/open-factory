@@ -21,7 +21,7 @@ $dst = (Resolve-Path -LiteralPath $Target).ProviderPath
 $cmp = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
 function Resolve-Real([string]$p) { $i = Get-Item -LiteralPath $p -Force; if ($i.PSObject.Properties['Target'] -and $i.Target) { $t = @($i.Target)[0]; if (Test-Path -LiteralPath $t) { return (Resolve-Path -LiteralPath $t).ProviderPath } }; $p }
 if ((Resolve-Real $src).TrimEnd('\','/').Equals((Resolve-Real $dst).TrimEnd('\','/'), $cmp)) { [Console]::Error.WriteLine('Target is the kit itself; pass a project directory.'); exit 1 }
-function Test-SameBytes([string]$a, [string]$b) {
+function Test-SameContent([string]$a, [string]$b) {
   $ba = [System.IO.File]::ReadAllBytes($a); $bb = [System.IO.File]::ReadAllBytes($b)
   if ($ba.Length -ne $bb.Length) { return $false }
   for ($i = 0; $i -lt $ba.Length; $i++) { if ($ba[$i] -ne $bb[$i]) { return $false } }
@@ -35,7 +35,7 @@ function Copy-Kit([string]$rel, [string]$outRel) {
   if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
   $shown = $outRel -replace '\\', '/'
   if ($null -ne (Get-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue)) {
-    if ((Test-Path -LiteralPath $out -PathType Leaf) -and (Test-SameBytes $from $out)) { Write-Host "unchanged $shown" }
+    if ((Test-Path -LiteralPath $out -PathType Leaf) -and (Test-SameContent $from $out)) { Write-Host "unchanged $shown" }
     else {
       Copy-Item -LiteralPath $from -Destination "$out.factory-new" -Force
       Write-Host "kept existing $shown (kit version: $shown.factory-new, merge by hand)"

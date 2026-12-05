@@ -7,7 +7,7 @@ You do not need to read every line. Check these, in order.
 3. **Does the report list what was verified and what was marked UNVERIFIED?** Anything UNVERIFIED is a risk you are accepting. Ask for it to be checked if it matters.
 4. **Did an independent reviewer look at it, and what did they find?** The report should list findings accepted and rejected with reasons.
 5. **Is the change the size you expected?** Many unrelated files changed means scope crept. Ask why.
-6. **Does it touch anything sensitive?** Secrets, permissions, hooks, CI settings, dependencies, public APIs, data formats. Look at those files yourself or ask a developer: `.claude/settings.json`, `.claude/hooks/`, `.github/workflows/`, `Cargo.toml` and `Cargo.lock`, `AGENTS.md`.
+6. **Does it touch anything sensitive?** Secrets, permissions, hooks, CI settings, dependencies, public APIs, data formats. Look at those files yourself or ask a developer: `.claude/settings.json`, `.claude/hooks/`, `.agents/hooks/` and the other tools' hook configs, `.github/workflows/`, `Cargo.toml` and `Cargo.lock`, `AGENTS.md`.
 
 If all six are fine, approve. If unsure, ask in the agent session that made the PR (or in a PR comment, if your team has set up a GitHub agent integration such as claude-code-action) and expect an answer with evidence.
 

@@ -53,7 +53,7 @@ The Stop hook already runs the tests of the crates you changed (plus the crates 
 Clippy makes every stop slower, so add it for unattended runs, not interactive ones. To turn the test run off, set `OPEN_FACTORY_STOP_CHECKS` to `none`. A test run over `OPEN_FACTORY_STOP_TIMEOUT` seconds (default 300) blocks once with guidance to scope down, then lets the retry stop.
 
 ## Self-merge with land-pr
-On Claude Code, `land-pr` is never triggered by the model (on other tools the same rule is written instructions only). When you invoke it, it confirms green CI on the PR head, runs `pr-reviewer` (which did not author the change), fixes valid findings, re-confirms CI on the final commit and squash-merges pinned to that SHA so a moved head fails the merge. It never skips tests or bypasses checks. Use it only for work you have authorized to self-merge.
+On Claude Code, `land-pr` is never triggered by the model (on Codex a config setting does the same; on other tools the same rule is written instructions only). When you invoke it, it confirms green CI on the PR head, runs `pr-reviewer` (which did not author the change), fixes valid findings, re-confirms CI on the final commit and squash-merges pinned to that SHA so a moved head fails the merge. It never skips tests or bypasses checks. Use it only for work you have authorized to self-merge.
 
 ## Morning checklist
 - Read the PR description and the final report: what was verified, what is UNVERIFIED.

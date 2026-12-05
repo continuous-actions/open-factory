@@ -2,7 +2,7 @@
 
 ## Prerequisites
 - An AI coding tool: Claude Code, Codex, Cursor, Gemini CLI or Copilot.
-- `jq` if you install the Claude Code adapter (its hooks use it; the installer stops if it is missing).
+- `jq`: the hook guards on every tool and `scripts/factory-check.sh` need it. The installer stops without it for Claude Code and warns for the others (on Copilot, without `jq` every tool call is blocked).
 - A Rust project. `cargo` is needed for the verification commands, plus the `wasm32-unknown-unknown` target if you build for WASM (`rustup target add wasm32-unknown-unknown`).
 
 ## Install
@@ -24,11 +24,11 @@ Always installed: `AGENTS.md` and `scripts/factory-check.sh` (a tool-neutral gat
 
 For every tool except Claude Code the guard scripts and a wrapper are also copied into `.agents/hooks/` (`factory-guard.sh`, `secret-guard.sh`, `rust-panic-check.sh`, `fmt-check.sh`).
 
-**What the installer does with files you already have.** It never overwrites. If a file differs, the kit's version is written beside it as `<name>.factory-new` and you merge by hand. Exceptions: an existing `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` is kept and gets a pointer to the kit's contract, which is written to `.agents/open-factory.md`; an existing `.claude/settings.json` is merged (the kit's deny rules and hooks are added, and the original is saved as `.claude/settings.json.factory-backup`). If a hook config or settings file cannot be merged, the installer prints a WARNING that the guards are not active until you merge the `.factory-new` file. Re-running is safe. It finishes by printing the files to commit on their own.
+**What the installer does with files you already have.** It never overwrites. If a file differs, the kit's version is written beside it as `<name>.factory-new` and you merge by hand. Exceptions: an existing `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` is kept and gets a pointer to the kit's contract, which is written to `.agents/open-factory.md`; an existing `.claude/settings.json` is merged (the kit's deny rules and hooks are added, and the original is saved as `.claude/settings.json.factory-backup`). An existing `.claude/settings.json` is merged; any other tool's existing hook config is never merged: the kit's version is written as `.factory-new`, that tool's guards stay off, and the installer prints a WARNING. Re-running is safe. It finishes by printing the files to commit on their own.
 
 Hook guards: enforced on Claude Code; hook configs for Codex, Cursor and Gemini CLI, and a secret guard for Copilot, are installed too but have not been seen firing in a live session (see [How it works](how-it-works.md#tool-support)). The hook guards need `jq`.
 
-**Windows (PowerShell):** `git clone https://github.com/continuous-actions/open-factory`, then `powershell -ExecutionPolicy Bypass -File .\open-factory\install.ps1 C:\path\to\your\rust-project [-Tool claude,codex,cursor,gemini,copilot|all|auto]`. It behaves like `install.sh`. For the Claude tool you need `jq` (`winget install jqlang.jq`) and Git for Windows, because the hooks run through Git Bash.
+**Windows (PowerShell):** `git clone https://github.com/continuous-actions/open-factory`, then `powershell -ExecutionPolicy Bypass -File .\open-factory\install.ps1 C:\path\to\your\rust-project [-Tool claude,codex,cursor,gemini,copilot|all|auto]`. It does not yet do everything `install.sh` does: it does not install `scripts/factory-check.sh`, the hook configs and guards for the other tools, the settings merge or the contract pointer (an existing `AGENTS.md`, `CLAUDE.md` or `.claude/settings.json` is left alone and the kit's version is written as `*.factory-new`, so the contract, hooks and `.env` deny rules are inactive until you merge it), and it prints no warning summary. For the Claude tool you need `jq` (`winget install jqlang.jq`) and Git for Windows, because the hooks run through Git Bash.
 
 ## First run
 ```bash
@@ -40,7 +40,7 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 ## What you should see
 - Your tool reads `AGENTS.md` (Claude Code via `CLAUDE.md`, Gemini CLI via `GEMINI.md`), then typically works through the three skills in order: `understand-plan`, `implement-verify`, `audit-deliver`.
 - Read-only subagents (researcher, reviewers) are spawned for exploration and review.
-- On Claude Code: if it writes `unwrap()` in production code, the panic hook flags it right after the edit and it fixes the code. On finishing a turn with changed Rust files, `cargo fmt --check` runs and a failure is sent back to fix. Codex, Cursor and Gemini CLI have equivalent hooks that are unverified in live sessions.
+- On Claude Code: if it writes `unwrap()` in production code, the panic hook flags it right after the edit and it fixes the code. On finishing a turn with changed Rust files, `cargo fmt --check` runs and a failure is sent back to fix. Codex, Cursor and Gemini CLI have similar hooks that are unverified in live sessions (on Cursor the panic check reports as extra context instead of blocking). The end-of-turn hook runs `cargo test` on the crates you changed, not just formatting.
 - The final report lists checks as passed with evidence, or marked UNVERIFIED.
 
 ## Check it is installed
@@ -57,6 +57,7 @@ Delete only what the installer printed as `installed`, never what it printed as 
 - Cursor: the two files in `.cursor/rules/`, the eight files in `.cursor/agents/` and `.cursor/hooks.json`
 - Gemini CLI: `GEMINI.md`, the eight files in `.gemini/agents/` and `.gemini/settings.json`
 - Copilot: the eight `*.agent.md` files in `.github/agents/`, two `*.instructions.md` files in `.github/instructions/`, and `.github/hooks/open-factory.json`
+- The pointer the installer appended to an existing `AGENTS.md` (the `<!-- open-factory:start -->` block) or to `CLAUDE.md` / `GEMINI.md` (the `@.agents/open-factory.md` line)
 - A pre-commit hook, if you ran `scripts/factory-check.sh --install-hook`
 - Any `*.factory-new` and `*.factory-backup` files
 

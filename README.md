@@ -128,7 +128,7 @@ Hooks on the other tools run the same guard scripts through a small wrapper, but
 
 ### Built With
 
-* Markdown, Bash, Python 3 (the adapter generator) and [jq](https://jqlang.org/) (Claude Code hooks)
+* Markdown, Bash, Python 3 (the adapter generator) and [jq](https://jqlang.org/) (the hook guards)
 * Targets [![Rust][rust-badge]][rust-url] and WASM workspaces
 * [AGENTS.md](https://agents.md) and [Agent Skills](https://agentskills.io) formats, with generated adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot
 * GitHub Actions for CI
@@ -141,7 +141,7 @@ Hooks on the other tools run the same guard scripts through a small wrapper, but
 ### Prerequisites
 
 * An AI coding tool: Claude Code, Codex, Cursor, Gemini CLI or Copilot
-* `jq` if you install the Claude Code adapter (its hooks need it)
+* `jq` (the hook guards on every tool and `scripts/factory-check.sh` need it)
 * `git`, plus `cargo` for Rust verification, and the `wasm32-unknown-unknown` target if you build for WASM (`rustup target add wasm32-unknown-unknown`)
 * `gh` (optional), for opening pull requests and `land-pr`
 
@@ -162,7 +162,7 @@ Choose one method, not both: with both, the hooks fire twice.
    ```
 3. Start your tool in the project (for example `claude`) and ask for something.
 
-The plugin is Claude Code only and provides the agents, skills and hooks. For the contract (`AGENTS.md`/`CLAUDE.md`), path rules and the `.env` deny rules, use the installer or copy those files. With either method the hooks need `jq`.
+The plugin is Claude Code only and provides the agents, skills and hooks (not `scripts/factory-check.sh`). For the contract (`AGENTS.md`/`CLAUDE.md`), path rules and the `.env` deny rules, use the installer or copy those files. With either method the hooks need `jq`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -215,7 +215,7 @@ See the [open issues](https://github.com/continuous-actions/open-factory/issues)
 <!-- CONTRIBUTING -->
 ## Contributing
 
-Contributions are welcome. Fork the repo, create a branch, edit the sources (`AGENTS.md`, `.agents/skills`, `agents-src`, `rules-src`), run `python3 -I adapters/generate.py` (CI fails on stale generated files), run `bash tests/run.sh` and `bash tests/hooks/run.sh` (CI also runs shellcheck and `python3 -I .github/scripts/validate-kit.py`) and open a pull request. Keep the kit small: a new hook needs a rule that truly has no exceptions, and anything with side effects should be a manual skill.
+Contributions are welcome. Fork the repo, create a branch, edit the sources (`AGENTS.md`, `.agents/skills`, `agents-src`, `rules-src`), run `python3 -I adapters/generate.py` (CI fails on stale generated files), run `bash tests/run.sh` and `bash tests/hooks/run.sh` (CI also runs shellcheck, `python3 -I adapters/generate.py --check`, `validate-adapters.py` and `validate-kit.py`) and open a pull request. Keep the kit small: a new hook needs a rule that truly has no exceptions, and anything with side effects should be a manual skill.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

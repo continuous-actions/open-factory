@@ -10,7 +10,7 @@ Principle from Anthropic's best practices: write down only what the agent cannot
 | What | In your project, edit | In a kit fork, edit |
 |---|---|---|
 | Contract | `AGENTS.md` (not the generated `CLAUDE.md` / `GEMINI.md` imports) | `AGENTS.md` |
-| Skills | Claude Code: `.claude/skills/<name>/SKILL.md`. Other tools: `.agents/skills/<name>/SKILL.md`. (A Claude-only install has no `.agents/` folder; install both and edit both copies if you use both.) | `.agents/skills/` |
+| Skills | Claude Code: `.claude/skills/<name>/SKILL.md`. Other tools: `.agents/skills/<name>/SKILL.md`. (A Claude-only install has no `.agents/skills/` folder; install both and edit both copies if you use both.) | `.agents/skills/` |
 | Agents | the per-tool file: `.claude/agents/`, `.cursor/agents/`, `.codex/agents/`, `.gemini/agents/`, `.github/agents/` | `agents-src/` |
 | Path rules | `.claude/rules/<x>.md`, `.cursor/rules/<x>.mdc` (`globs:`), `.github/instructions/<x>.instructions.md` (`applyTo:`) | `rules-src/` |
 | Hooks and deny rules | `.claude/settings.json`, `.claude/hooks/` for Claude Code; `.agents/hooks/` and the tool's hook config for the others | `.claude/`, `.agents/hooks/` and `adapters/hooks/<tool>/`, hand-kept |
@@ -40,7 +40,7 @@ In a kit fork, add `agents-src/<name>.md` with this front matter, then regenerat
 Claude Code enforces `access` with a tool list; Gemini CLI and Copilot get a `tools:` list and Cursor gets `readonly: true` (all unverified at runtime). Codex has no per-agent tool list, so read-only roles there rely on the prompt. Mark reviewers and researchers `read-only`; implementers `full`, and tell them which files they own.
 
 ## Skills
-Add `<name>/SKILL.md` with a `description` that states when it applies. For anything with side effects (merging, deploying, publishing) set `disable-model-invocation: true`. That is honored on Claude Code, so only you can start it; on other tools treat it as a written instruction, not a guarantee.
+Add `<name>/SKILL.md` with a `description` that states when it applies. For anything with side effects (merging, deploying, publishing) set `disable-model-invocation: true`, and for Codex add `agents/openai.yaml` with `allow_implicit_invocation: false` (as `land-pr` does). That is honored on Claude Code, so only you can start it; on other tools treat it as a written instruction, not a guarantee.
 
 ## Hooks
 Hooks are verified on Claude Code only (the other tools' hook configs are listed in [How it works](how-it-works.md#tool-support)). Edit `.claude/settings.json`. Keep hooks fast and mechanical.
@@ -52,7 +52,7 @@ Hooks are verified on Claude Code only (the other tools' hook configs are listed
 `permissions.deny` is enforced by Claude Code. Add entries for paths or commands that must never run, for example `Bash(rm -rf *)` or `Read(./secrets/**)`. Check the current syntax in the [permissions docs](https://code.claude.com/docs/en/permissions).
 
 ## Non-Rust projects
-The workflow, agents and `land-pr` are language-neutral. Replace the Rust commands in `AGENTS.md` and the skills, delete `rust-panic-check.sh` and `fmt-check.sh` (and `scripts/factory-check.sh`, which needs the panic scanner) and their entries in `.claude/settings.json` (or rewrite them for your toolchain; a missing script fails on every edit) and drop the Rust rules.
+The workflow, agents and `land-pr` are language-neutral. Replace the Rust commands in `AGENTS.md` and the skills, delete `rust-panic-check.sh` and `fmt-check.sh` (and `scripts/factory-check.sh`, which needs the panic scanner), their entries in `.claude/settings.json`, and for the other tools their entries in `.codex/hooks.json`, `.cursor/hooks.json` and `.gemini/settings.json` plus the copies in `.agents/hooks/` (or rewrite them for your toolchain; a missing script blocks every edit and stop) and drop the Rust rules.
 
 ## Updating the kit
-Pull the kit repo and re-run `install.sh` on your project. The installer never overwrites, so every file that differs from the new kit version is kept (whether or not you edited it) and the kit's version appears as `*.factory-new` for you to diff and merge.
+Pull the kit repo and re-run `install.sh` on your project. The installer never overwrites, so every file that differs from the new kit version is kept (whether or not you edited it) and the kit's version appears as `*.factory-new` for you to diff and merge. Exceptions: contract files get a pointer to `.agents/open-factory.md` instead, and `.claude/settings.json` is merged (backup `.factory-backup`).

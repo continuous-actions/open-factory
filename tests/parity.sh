@@ -27,7 +27,7 @@ fixture() { # name dir
     gitignore) printf 'target\n.claude/settings.local.json\n' > "$d/.gitignore";;
   esac
 }
-tools=(claude codex cursor gemini copilot all auto claude,codex copilot,codex)
+tools=(claude codex cursor gemini copilot all auto "claude,codex" "copilot,codex")
 for ps in "${shells[@]}"; do
 for fx in empty existing detected contracts atagents linked settings kitsettings arrayjson badjson hookconf modhooks gitignore; do
   for tool in "${tools[@]}"; do

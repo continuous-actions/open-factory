@@ -123,4 +123,12 @@ chk "stop hook: no Cargo.toml" fmt-check.sh '{}' 0
 echo custom > "$t/.claude/rules/rust.md"; bash install.sh "$t" >/dev/null 2>&1
 if [ "$(cat "$t/.claude/rules/rust.md")" = custom ] && [ -f "$t/.claude/rules/rust.md.factory-new" ]; then echo "ok   no clobber"; else echo "FAIL no clobber"; fail=1; fi
 if jq -e . .claude/settings.json >/dev/null; then echo "ok   settings json"; else echo "FAIL settings json"; fail=1; fi
+# run-evidence doc: example record is valid JSON with the required keys; both audit-deliver copies cite it
+if python3 -I -c "
+import json,re
+r=json.loads(re.search(r'\`\`\`json\n(.*?)\`\`\`',open('docs/run-evidence.md').read(),re.S).group(1))
+assert {'goal','status','acceptance','checks','reviews','usage'}<=r.keys() and r['status'] in ('built','blocked')
+assert all(c['result'] in ('PASS','FAIL','UNVERIFIED','N/A') for c in r['checks'])
+" 2>/dev/null; then echo "ok   run-evidence example"; else echo "FAIL run-evidence example"; fail=1; fi
+for sk in .agents .claude; do if grep -q 'run-evidence.md' "$sk/skills/audit-deliver/SKILL.md"; then echo "ok   $sk audit-deliver cites run evidence"; else echo "FAIL $sk audit-deliver run evidence"; fail=1; fi; done
 exit $fail

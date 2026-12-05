@@ -28,6 +28,7 @@ First release. Open Factory is a plug-and-play autonomous software factory kit f
 
 - Hook guards for Codex, Cursor, Gemini CLI and Copilot through a shared wrapper, plus a tool-neutral `scripts/factory-check.sh` gate for CI and pre-commit (#51, #58).
 - An eval harness that measures kit uplift (#53).
+- Run evidence: `audit-deliver` writes `.factory/runs/*.json` and a PR "Run evidence" section; review depth scales with diff size and reports usage (#31, #32).
 - Runbooks (prompting, troubleshooting, reviewing a PR, overnight checklist) and a non-developer quickstart (#49, #55).
 - Skills: orientation, test-first, `debug-incident` and `address-review` (#45); examples synced with the kit and a drift guard (#57, #60).
 - The installer works in repos that already have `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` or `.claude/settings.json`: it merges settings, links the kit contract, warns loudly when it cannot, and is idempotent (#47).

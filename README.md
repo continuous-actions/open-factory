@@ -100,23 +100,23 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    W["Agent works"] --> G1["🚧 Guards block<br/>secrets and risky code"]
-    G1 --> G2["🧪 CI must pass"]
+    W["Agent works"] --> G1["🚧 Guards block secrets<br/>and flag risky code"]
+    G1 --> G2["🧪 CI must pass<br/>(your repo setting)"]
     G2 --> G3["🕵️ Independent review"]
-    G3 --> G4["🔐 Protected main branch:<br/>nothing lands without a gate"]
-    CAP["⏱️ Time and spend caps"] -.-> W
+    G3 --> G4["🔐 Protected main branch<br/>(your repo setting)"]
+    CAP["⏱️ Time and spend caps<br/>(you set them per run)"] -.-> W
 ```
 
-Open Factory is those parts, packaged as files in your repo:
+Open Factory packages these parts as files in your repo. CI, branch protection and run caps are settings you add yourself:
 
 | Factory part | In Open Factory |
 |---|---|
 | Contract | `CLAUDE.md`: a short statement of autonomy, workflow and commands |
 | Stations | Skills: `understand-plan`, `implement-verify`, `audit-deliver`, `land-pr` |
-| Specialists | Eight subagents with scoped tools, models and effort |
+| Specialists | Eight subagents with their own models and effort; reviewers are read-only |
 | Quality gates | Independent read-only reviewers and a CI-gated, manual `land-pr` merge |
 | Guard rails | Hooks and deny rules for secrets, production panics and formatting |
-| Limits | Turn and budget caps, branch protection (see [unattended runs](docs/unattended.md)) |
+| Limits | Per-agent turn limits in the kit; you add run caps (`--max-turns`, `--max-budget-usd`) and branch protection (see [unattended runs](docs/unattended.md)) |
 
 It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs/en/best-practices): judgment goes in prose, only zero-exception rules become hooks.
 
@@ -126,9 +126,9 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 
 ### Built With
 
-* [![Rust][rust-badge]][rust-url]
+* Markdown, Bash and [jq](https://jqlang.org/) for the kit itself
+* Targets [![Rust][rust-badge]][rust-url] and WASM workspaces
 * [Claude Code](https://code.claude.com/docs) subagents, skills, hooks and plugins
-* Bash and [jq](https://jqlang.org/) for the hooks and installer
 * GitHub Actions for CI
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -140,7 +140,8 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 
 * [Claude Code](https://code.claude.com/docs), installed and signed in
 * `jq` (the hooks and installer need it)
-* `git`, plus `cargo` and the `wasm32-unknown-unknown` target for Rust/WASM verification (`rustup target add wasm32-unknown-unknown`)
+* `git`, plus `cargo` for Rust verification, and the `wasm32-unknown-unknown` target if you build for WASM (`rustup target add wasm32-unknown-unknown`)
+* `gh` (optional), for opening pull requests and `land-pr`
 
 ### Installation
 
@@ -157,7 +158,9 @@ Choose one method, not both: with both, the hooks fire twice.
    /plugin marketplace add continuous-actions/open-factory
    /plugin install open-factory@open-factory
    ```
-3. Start your agent in the project and ask for something.
+3. Run `claude` in the project and ask for something.
+
+The plugin provides the agents, skills and hooks. For the contract (`CLAUDE.md`), path rules and the `.env` deny rules, use the installer or copy those files.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -198,14 +201,14 @@ See the [open issues](https://github.com/continuous-actions/open-factory/issues)
 <!-- CONTRIBUTING -->
 ## Contributing
 
-Contributions are welcome. Fork the repo, create a branch, make your change, run `bash tests/run.sh` and open a pull request. Keep the kit small: a new hook needs a rule that truly has no exceptions, and anything with side effects should be a manual skill.
+Contributions are welcome. Fork the repo, create a branch, make your change, run `bash tests/run.sh` and `bash tests/hooks/run.sh` (CI also runs shellcheck and `python3 -I .github/scripts/validate-kit.py`) and open a pull request. Keep the kit small: a new hook needs a rule that truly has no exceptions, and anything with side effects should be a manual skill.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- LICENSE -->
 ## License
 
-No license has been chosen yet, so all rights are reserved until one is added.
+No license has been chosen yet, so all rights are reserved until one is added. (The example workspace's `Cargo.toml` metadata is a placeholder.)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

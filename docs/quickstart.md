@@ -23,11 +23,11 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 - Claude reads `CLAUDE.md`, then typically works through the three skills in order: `understand-plan`, `implement-verify`, `audit-deliver`.
 - Read-only subagents (researcher, reviewers) are spawned for exploration and review.
 - If it writes `unwrap()` in production code, the panic hook flags it right after the edit and it fixes the code.
-- On finishing a turn with changed Rust files, `cargo fmt --check` is checked, and a failure is sent back to Claude once.
+- On finishing a turn with changed Rust files, `cargo fmt --check` is checked, and a failure is sent back to Claude to fix.
 - The final report lists checks as passed with evidence, or marked UNVERIFIED.
 
 ## Check it is installed
-- Run `/hooks` and `/agents` inside Claude Code; you should see the three hooks and the seven agents.
+- Run `/hooks` and `/agents` inside Claude Code; you should see the three hooks and the eight agents.
 - Ask Claude to create `.env` with a dummy value. It must be refused.
 
 ## Uninstall

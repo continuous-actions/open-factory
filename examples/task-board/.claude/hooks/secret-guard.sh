@@ -8,7 +8,7 @@ lc=$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]')
 case "$lc" in
   *.example|*.sample|*.template) ;;
   */.env|*/.env.*|.env|.env.*|*.env|*/.envrc|.envrc)
-    echo "Blocked: .env files are off-limits unless the user explicitly authorizes." >&2; exit 2;;
+    echo "Blocked: .env files are off-limits. Do not work around this; the user must handle .env themselves." >&2; exit 2;;
 esac
 body=$(printf '%s' "$in" | jq -r '[.tool_input.content, .tool_input.new_string, .tool_input.new_source, (.tool_input.edits[]?.new_string)] | map(select(. != null)) | join("\n")')
 if printf '%s' "$body" | grep -Eq 'AKIA[0-9A-Z]{16}|-----BEGIN ([A-Z]+ )*PRIVATE KEY( BLOCK)?-----|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk_live_[A-Za-z0-9]{16,}|(^|[^A-Za-z0-9])sk-(ant-|proj-)?[A-Za-z0-9_-]{32,}'; then

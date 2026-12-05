@@ -1,12 +1,12 @@
 {
   "name": "open-factory",
   "owner": { "name": "Continuous Actions", "url": "https://github.com/continuous-actions" },
-  "metadata": { "description": "Open Factory: an autonomous software-factory kit for Claude Code." },
+  "metadata": { "description": "Open Factory: a drop-in kit that turns your AI into a task-autonomous engineering team lead." },
   "plugins": [
     {
       "name": "open-factory",
       "source": "./",
-      "description": "Specialist subagents, plan-implement-audit skills and guard hooks for Rust/WASM projects.",
+      "description": "A drop-in kit that turns your AI into a task-autonomous engineering team lead: specialist subagents, plan-implement-audit skills and guard hooks.",
       "version": "0.1.0",
       "category": "development",
       "keywords": ["rust", "wasm", "subagents", "autonomous"]

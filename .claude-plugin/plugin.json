@@ -2,7 +2,7 @@
   "name": "open-factory",
   "displayName": "Open Factory",
   "version": "0.1.0",
-  "description": "Plug-and-play autonomous software factory for Rust/WASM: specialist subagents, a plan-implement-audit skill pipeline, and guard hooks.",
+  "description": "A drop-in kit that turns your AI into a task-autonomous engineering team lead: specialist subagents, a plan-implement-audit skill pipeline, and guard hooks.",
   "author": { "name": "Continuous Actions", "url": "https://github.com/continuous-actions" },
   "homepage": "https://github.com/continuous-actions/open-factory",
   "repository": "https://github.com/continuous-actions/open-factory",

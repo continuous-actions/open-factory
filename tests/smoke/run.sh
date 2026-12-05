@@ -23,8 +23,13 @@ skills=$(find "$kit/.agents/skills" -name SKILL.md | wc -l)
 if command -v codex >/dev/null; then
   out=$(codex debug prompt-input 2>&1)
   grep -q 'Open Factory: autonomous Rust software factory' <<<"$out" && ok "codex loads AGENTS.md" || bad "codex does not load AGENTS.md"
-  n=$(for s in "$kit"/.agents/skills/*/; do grep -c -F -- "- $(basename "$s"):" <<<"$out"; done | awk "{s+=\$1} END{print s}")
-  [ "$n" -eq "$skills" ] && ok "codex lists $skills skills" || bad "codex lists $n of $skills skills"
+  # skills with agents/openai.yaml (allow_implicit_invocation: false) are deliberately kept out of Codex's prompt
+  want=0; n=0
+  for s in "$kit"/.agents/skills/*/; do
+    [ -f "$s/agents/openai.yaml" ] && continue
+    want=$((want+1)); n=$((n + $(grep -c -F -- "- $(basename "$s"):" <<<"$out")))
+  done
+  [ "$n" -eq "$want" ] && ok "codex lists $want implicit skills" || bad "codex lists $n of $want implicit skills"
 else skip codex; fi
 python3 -I - "$w/.codex/agents" "$roles" <<'P' && ok "codex agent files valid" || bad "codex agent files invalid"
 import sys, tomllib, pathlib
@@ -33,7 +38,7 @@ fs = sorted(d.glob("*.toml")); assert len(fs) == want, f"{len(fs)} agents, want 
 for f in fs:
     t = tomllib.loads(f.read_text())
     assert t["name"] == f.stem and t["description"] and t["developer_instructions"].strip(), f
-    assert set(t) <= {"name","description","model_reasoning_effort","sandbox_mode","developer_instructions"}, (f, set(t))
+    assert set(t) <= {"name","description","model_reasoning_effort","developer_instructions"}, (f, set(t))
 P
 
 # Gemini CLI: its own skill discovery and its own agent loader.
@@ -71,7 +76,7 @@ for f in ga:
 # read-only roles must carry limits in every adapter that supports them
 for r in ("pr-reviewer","adversarial-reviewer","architecture-researcher","dependency-scout"):
     assert "readonly: true" in (w/f".cursor/agents/{r}.md").read_text(), r
-    assert 'sandbox_mode = "read-only"' in (w/f".codex/agents/{r}.toml").read_text(), r
+    assert "Stay read-only" in (w/f".codex/agents/{r}.toml").read_text(), r
     for tf in (w/f".gemini/agents/{r}.md", w/f".github/agents/{r}.agent.md"):
         t = tf.read_text()
         assert "tools:" in t and not re.search(r"run_shell_command|execute|edit|write", t.split("---")[1]), tf

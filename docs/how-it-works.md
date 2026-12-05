@@ -2,22 +2,9 @@
 
 ## The flow at a glance
 
-```mermaid
-sequenceDiagram
-    actor You
-    participant Lead as Lead agent
-    participant Helpers as Builders and scouts
-    participant Checks as Guards and checks
-    participant Review as Independent reviewers
-    You->>Lead: "Please build X"
-    Lead->>Helpers: Explore, then build in parallel
-    Helpers-->>Lead: Code, tests, findings
-    Lead->>Checks: Format, lint, test
-    Checks-->>Lead: Pass, or fix and retry
-    Lead->>Review: Here is the change. Try to break it
-    Review-->>Lead: Problems, or all clear
-    Lead-->>You: Pull request and honest report
-```
+![How a request flows from you to the lead agent, builders, checks and reviewers and back](../assets/diagrams/crew.png)
+
+<sub>Source: [`assets/diagrams/crew.mmd`](../assets/diagrams/crew.mmd)</sub>
 
 In plain words: the lead plans and delegates, the helpers do the work, automatic checks keep things tidy, and reviewers who did not write the code look for mistakes before you see anything.
 
@@ -35,7 +22,7 @@ In the kit repo (or your fork), edit the sources and run `python3 -I adapters/ge
 |---|---|
 | `AGENTS.md` | `CLAUDE.md` and `GEMINI.md` (one-line `@AGENTS.md` imports) |
 | `.agents/skills/<name>/SKILL.md` | `.claude/skills/` |
-| `agents-src/*.md` | per-tool agent files (`.claude/agents`, `.cursor/agents`, `.codex/agents`, `.gemini/agents`, `.github/agents`) |
+| `agents-src/*.md` | per-tool agent files (`.claude/agents`, `.codex/agents`, `.gemini/agents`, `.github/agents`) |
 | `rules-src/*.md` | `.claude/rules`, `.cursor/rules`, `.github/instructions` |
 
 Claude Code's `.claude/settings.json`, `.claude/hooks/` and `.claude-plugin/` are hand-kept.
@@ -49,7 +36,7 @@ Claude Code's `.claude/settings.json`, `.claude/hooks/` and `.claude-plugin/` ar
 | Gemini CLI | yes | yes | yes | no | advisory |
 | Copilot | yes | yes | yes | yes | advisory |
 
-The hook, deny-rule and read-only-tool sections below describe Claude Code. On other tools the same rules are written in `AGENTS.md` but nothing blocks a break, though read-only reviewers carry tool or sandbox limits in each tool's agent format. Cursor and Copilot loading is checked against docs only, not at runtime, and Gemini CLI may be superseded by Antigravity CLI.
+The hook, deny-rule and read-only-tool sections below describe Claude Code. On other tools the same rules are written in `AGENTS.md` but nothing blocks a break, and read-only agent roles are limited by tool lists on Claude Code and, per the docs but unverified at runtime, on Gemini CLI and Copilot. On Codex (subagents inherit the parent sandbox) they rely on the prompt; Cursor agents get `readonly: true` for read-only roles (docs only). Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI.
 
 ## AGENTS.md
 The short contract (Claude Code and Gemini CLI import it from `CLAUDE.md` and `GEMINI.md`): when to stop and ask, the workflow, the verification commands, the default architecture, and a few gotchas. The agent acts as principal engineer and asks only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API, architecture or persistent-data choice is not reversible. Otherwise it picks a reversible default and records the assumption.
@@ -57,9 +44,11 @@ The short contract (Claude Code and Gemini CLI import it from `CLAUDE.md` and `G
 ## Workflow (skills)
 | Skill | Purpose |
 |---|---|
-| `understand-plan` | Read repo docs, manifests and CI; delegate broad exploration; write acceptance criteria and a plan with file ownership |
-| `implement-verify` | Implement, parallelize only independent units, run fmt, clippy, tests and the wasm check; report anything not run as UNVERIFIED |
+| `understand-plan` | Read-only orientation of repo docs, manifests and CI; delegate broad exploration; acceptance criteria, edge cases and error states, a pseudocode plan with file ownership |
+| `implement-verify` | Implement (test-first where behavior is clear), parallelize only independent units, run fmt, clippy, tests and the wasm check; report anything not run as UNVERIFIED |
 | `audit-deliver` | Spawn independent read-only reviewers, validate findings, fix real ones, write the report |
+| `debug-incident` | Diagnose from a stack trace, log or screenshot: reproduce, fix the root cause, add a regression test |
+| `address-review` | Triage and fix review comments on your own PR, push and reply. **Manual only on Claude Code** (`disable-model-invocation: true`); on other tools this is a written instruction, not enforced |
 | `land-pr` | Merge your own PR after green CI and a `pr-reviewer` approval. **Manual only on Claude Code** (`disable-model-invocation: true`); on other tools this is a written instruction, not enforced |
 
 For small tasks the agent collapses the steps.

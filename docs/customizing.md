@@ -37,7 +37,7 @@ In a kit fork, add `agents-src/<name>.md` with this front matter, then regenerat
 - `effort`: `low`, `medium`, `high`, `xhigh` or `max`
 - `max_turns`
 
-Claude Code enforces `access` with a tool list. Other tools get the closest equivalent (Codex sandbox, Gemini and Copilot tool lists, Cursor `readonly`), still weaker than hooks. Mark reviewers and researchers `read-only`; implementers `full`, and tell them which files they own.
+Claude Code enforces `access` with a tool list; Gemini CLI and Copilot get a `tools:` list too (unverified at runtime). Codex has no per-agent tool list, so read-only roles there rely on the prompt. Mark reviewers and researchers `read-only`; implementers `full`, and tell them which files they own.
 
 ## Skills
 Add `<name>/SKILL.md` with a `description` that states when it applies. For anything with side effects (merging, deploying, publishing) set `disable-model-invocation: true`. That is honored on Claude Code, so only you can start it; on other tools treat it as a written instruction, not a guarantee.

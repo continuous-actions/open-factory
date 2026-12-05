@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -12 140 140" width="128" height="128" role="img" aria-label="Wassa, the wasm specialist agent"><title>Wassa, the wasm specialist agent</title><style>
+@media (prefers-reduced-motion:no-preference){
+.b{transform-origin:64px 118px}
+.ey{transform-origin:64px 68px;animation:blink 4.6s infinite}
+.pr>*{transform-box:fill-box;transform-origin:center}
+@keyframes blink{0%,93%,100%{transform:scaleY(1)}96%{transform:scaleY(.08)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes rise{0%{transform:translateY(0);opacity:0}20%{opacity:1}100%{transform:translateY(-10px);opacity:0}}
+@keyframes pop{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}
+.b{animation:breathe 3.4s ease-in-out infinite}@keyframes breathe{50%{transform:scale(1.045,.95) rotate(1.5deg)}}.pr>:nth-child(1){animation:lt 2.4s ease-in-out infinite}.pr>:nth-child(2){animation:rt 2.4s ease-in-out infinite}@keyframes lt{50%{transform:translateX(-3px)}}@keyframes rt{50%{transform:translateX(3px)}}.b{animation-delay:-0.74s}.ey{animation-duration:4.3s;animation-delay:-1.2s}}</style><g><g class="b"><path class="sh" d="M64.0 22.0L106.0 46.0L106.0 96.0L64.0 118.0L22.0 96.0L22.0 46.0Z" fill="#8b5cf6" stroke="#8b5cf6" stroke-width="8" stroke-linejoin="round"/><g class="pr"><path d="M48 8L38 18L48 28" fill="none" stroke="#ffe14d" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><path d="M80 8L90 18L80 28" fill="none" stroke="#ffe14d" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></g><g class="ey"><circle cx="46" cy="68" r="7" fill="#1c1633"/><circle cx="82" cy="68" r="7" fill="#1c1633"/></g><path d="M54 88Q64 96 74 88" fill="none" stroke="#1c1633" stroke-width="6" stroke-linecap="round"/></g></g></svg>

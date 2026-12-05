@@ -1,17 +1,17 @@
 <!-- Layout follows othneildrew/Best-README-Template (MIT): https://github.com/othneildrew/Best-README-Template -->
 <a id="readme-top"></a>
 
+<br />
+<div align="center">
+  <img src="assets/banner.png" alt="Open Factory: a drop-in kit that turns your AI into a task-autonomous engineering team lead." width="100%">
+
 [![Status][status-shield]][repo-url]
 [![Rust and WASM][rust-shield]][repo-url]
 [![Agents][agents-shield]][repo-url]
 [![License][license-shield]][repo-url]
 
-<br />
-<div align="center">
-  <h3 align="center">Open Factory</h3>
-
   <p align="center">
-    A plug-and-play, tool-neutral software factory: drop it into a repo and let AI coding agents (Claude Code, Codex, Cursor, Gemini CLI, Copilot) plan, build, verify, review and report with minimal babysitting.
+    A drop-in kit that turns your AI into a task-autonomous engineering team lead.
     <br />
     <a href="docs/README.md"><strong>Explore the docs »</strong></a>
     <br />
@@ -42,7 +42,12 @@
         <li><a href="#installation">Installation</a></li>
       </ul>
     </li>
-    <li><a href="#usage">Usage</a></li>
+    <li>
+      <a href="#usage">Usage</a>
+      <ul>
+        <li><a href="#quickstart-for-non-developers">Quickstart for non-developers</a></li>
+      </ul>
+    </li>
     <li><a href="#roadmap">Roadmap</a></li>
     <li><a href="#contributing">Contributing</a></li>
     <li><a href="#license">License</a></li>
@@ -70,50 +75,35 @@ A software factory is a development setup that turns a request into verified, re
 
 #### The factory in one picture
 
-```mermaid
-flowchart LR
-    A["💡 You have an idea"] --> B["📝 Agent writes a plan<br/>and what 'done' means"]
-    B --> C["🛠️ Helpers build the parts<br/>at the same time"]
-    C --> D["✅ Automatic checks<br/>format, lint, tests"]
-    D --> E["🕵️ A different agent<br/>tries to break it"]
-    E -->|problems found| C
-    E -->|all clear| F["📬 Pull request<br/>with a plain report"]
-    F --> G["🧑 You review and merge"]
-```
-
 Think of it as a small bakery. You order a cake, the baker plans it, helpers bake the layers, a taster who did not bake it tries a slice, and only then does it go in the box for you.
+
+![The factory in one picture: idea, plan, build in parallel, checks, independent review, pull request, you merge.](assets/diagrams/flow.png)
 
 #### Who does what
 
-```mermaid
-flowchart TB
-    YOU["🧑 You<br/>decide what to build<br/>and approve the result"]
-    LEAD["🧭 Lead agent<br/>plans, splits the work,<br/>checks everyone's output"]
-    YOU --> LEAD
-    LEAD --> SCOUT["🔎 Scouts<br/>look things up, read-only"]
-    LEAD --> BUILD["🔨 Builders<br/>write code and tests"]
-    LEAD --> REV["🕵️ Reviewers<br/>read-only, did not write it"]
-    REV --> SEC["🔒 Security and WASM checks"]
-```
+![Who does what: you, the lead agent, scouts, builders and reviewers.](assets/diagrams/roles.png)
+
+#### Meet the crew
+
+![Eight agent characters: Archie maps the code, Scout looks things up, Rusty writes Rust, Beaker writes tests, Wassa checks WASM, Warden checks security, Nitpick tries to break the change and Stamp gives the final yes or no.](assets/cast.png)
+
+<sub>The characters are in [`assets/agents/`](assets/agents/), each with working, done and blocked poses; `assets/cast.png` is a sheet of them for phone screens.</sub>
+
+#### One source, many tools
+
+![One source of truth (AGENTS.md, skills, agents, rules) feeds a generator that produces setup for Claude Code, Codex, Cursor, Gemini CLI and Copilot.](assets/diagrams/fit.png)
 
 #### Safety nets
 
-```mermaid
-flowchart LR
-    W["Agent works"] --> G1["🚧 Guards block secrets<br/>and flag risky code<br/>(Claude Code)"]
-    G1 --> G2["🧪 CI must pass<br/>(your repo setting)"]
-    G2 --> G3["🕵️ Independent review"]
-    G3 --> G4["🔐 Protected main branch<br/>(your repo setting)"]
-    CAP["⏱️ Time and spend caps<br/>(you set them per run)"] -.-> W
-```
+![Safety nets: guards, CI, independent review and a protected main branch, plus time and spend caps.](assets/diagrams/safety.png)
 
 Open Factory packages these parts as files in your repo. CI, branch protection and run caps are settings you add yourself:
 
 | Factory part | In Open Factory |
 |---|---|
 | Contract | `AGENTS.md`: a short statement of autonomy, workflow and commands (Claude Code and Gemini CLI import it) |
-| Stations | Skills in `.agents/skills/`: `understand-plan`, `implement-verify`, `audit-deliver`, `land-pr` |
-| Specialists | Eight subagents; Claude Code gets per-agent models, effort and read-only tool limits, other tools less |
+| Stations | Skills in `.agents/skills/`: `understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review` (manual), `land-pr` (manual) |
+| Specialists | Eight subagents; Claude Code gets per-agent models, effort and tool limits; Gemini CLI and Copilot get tool lists; Codex gets effort only |
 | Quality gates | Independent read-only reviewers and a CI-gated, manual `land-pr` merge |
 | Guard rails | Hooks and deny rules for secrets, production panics and formatting (enforced on Claude Code only today) |
 | Limits | Per-agent turn limits in the kit; you add run caps (`--max-turns`, `--max-budget-usd`) and branch protection (see [unattended runs](docs/unattended.md)) |
@@ -130,7 +120,9 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 | Gemini CLI | yes | yes | yes | no | advisory |
 | Copilot | yes | yes | yes | yes | advisory |
 
-"Advisory" means the rule is written in the instructions and agents are told to follow it, but nothing blocks a break. Read-only reviewer roles carry tool or sandbox limits in every adapter that supports them (Claude Code, Codex, Gemini, Copilot, Cursor); hooks stay Claude Code only. CI loads the kit in the real Codex, Gemini and Claude Code CLIs; Cursor and Copilot are checked against their docs only, and Gemini CLI may be superseded by Antigravity CLI. See [adapters/README.md](adapters/README.md).
+"Advisory" means the rule is written in the instructions and agents are told to follow it, but nothing blocks a break. Read-only reviewer roles are limited by tool lists on Claude Code, and (per the docs, unverified at runtime) on Gemini CLI, Copilot and Cursor (`readonly`); on Codex they rely on the prompt. Tool details come from each tool's docs as of Dec 2026; Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI. See [adapters/README.md](adapters/README.md).
+
+<sub>All diagrams are generated from the text files in [`assets/diagrams/`](assets/diagrams/); re-render with `assets/diagrams/render.sh`.</sub>
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -189,7 +181,18 @@ For overnight or CI runs, cap the run and protect `main`:
 claude -p "<task>" --max-turns 50 --max-budget-usd 10
 ```
 
-See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), [unattended runs](docs/unattended.md) and [customizing](docs/customizing.md).
+### Quickstart for non-developers
+
+You do not need to write code. You need someone to install the kit once (a developer teammate can do it in a minute, using the steps above). After that:
+
+1. **Describe what you want in plain words.** Say what should change, where you will see it, and how you will know it works. Example: "On the checkout page, show the delivery date under the total. Done when the existing tests pass and a new test covers it. Open a pull request and put your report in its description: what you checked, what is UNVERIFIED, and what the reviewer found."
+2. **Let it work.** The agent plans, builds and runs the checks. For significant changes it has a second agent try to break the result. It stops to ask if something is unclear, risky or out of scope, and your tool may also ask permission for some actions.
+3. **Read the report.** If you asked for a pull request (step 1), the report is in its description: what changed, what was checked, and anything marked UNVERIFIED (not checked). The [PR review runbook](docs/runbooks/review-a-pr.md) has a six-point checklist.
+4. **Approve or ask for changes.** Once a developer turns on branch protection for your main branch (required checks, required review, no direct pushes; see [unattended runs](docs/unattended.md)), nothing reaches it without your approval unless you start the agent's `land-pr` merge yourself.
+
+**If the first result is weak, retry instead of arguing.** Note what was wrong in one sentence and start again with a sharper prompt. A short fresh retry usually beats a long back-and-forth. See [Write a prompt that works](docs/runbooks/prompting.md).
+
+See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), [unattended runs](docs/unattended.md), [customizing](docs/customizing.md) and the [runbooks](docs/runbooks/README.md).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -242,9 +245,9 @@ Project link: [github.com/continuous-actions/open-factory](https://github.com/co
 
 <!-- MARKDOWN LINKS & IMAGES -->
 [repo-url]: https://github.com/continuous-actions/open-factory
-[status-shield]: https://img.shields.io/badge/status-alpha-orange
-[rust-shield]: https://img.shields.io/badge/Rust%20%2B%20WASM-ready-informational
-[agents-shield]: https://img.shields.io/badge/agents-8-blue
-[license-shield]: https://img.shields.io/badge/license-not%20chosen-lightgrey
+[status-shield]: https://img.shields.io/badge/status-alpha-F59E0B?style=flat
+[rust-shield]: https://img.shields.io/badge/Rust%20%2B%20WASM-ready-DEA584?style=flat&logo=rust&logoColor=black
+[agents-shield]: https://img.shields.io/badge/agents-8-8B5CF6?style=flat
+[license-shield]: https://img.shields.io/badge/license-not%20chosen-9CA3AF?style=flat
 [rust-badge]: https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white
 [rust-url]: https://www.rust-lang.org/

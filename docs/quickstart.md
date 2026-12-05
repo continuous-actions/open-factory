@@ -24,6 +24,8 @@ Always installed: `AGENTS.md`, `.agents/skills/` and `rules-src/`. Per tool:
 
 Hook guards are enforced on Claude Code only; for the other tools they are advisory (see [How it works](how-it-works.md#tool-support)). It never overwrites: if a file already exists and differs, the kit's version is written beside it as `<name>.factory-new` and you merge by hand. Re-running is safe.
 
+**Windows (PowerShell):** `git clone https://github.com/continuous-actions/open-factory`, then `powershell -ExecutionPolicy Bypass -File .\open-factory\install.ps1 C:\path\to\your\rust-project [-Tool claude,codex,cursor,gemini,copilot|all|auto]`. It behaves like `install.sh`. For the Claude tool you need `jq` (`winget install jqlang.jq`) and Git for Windows, because the hooks run through Git Bash.
+
 ## First run
 ```bash
 cd /path/to/your/rust-project
@@ -44,8 +46,8 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 ## Uninstall
 Delete only what the installer printed as `installed`, never what it printed as `kept existing`: your tool folders (`.codex/`, `.cursor/`, `.gemini/`, `.claude/`) and `AGENTS.md` may hold your own files. The factory files are:
 
-- `AGENTS.md`, `rules-src/` and the four skills in `.agents/skills/` (`understand-plan`, `implement-verify`, `audit-deliver`, `land-pr`)
-- Claude Code: `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/` (three scripts), the eight agents, four skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
+- `AGENTS.md`, `rules-src/` and the six skills in `.agents/skills/` (`understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review`, `land-pr`)
+- Claude Code: `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/` (three scripts), the eight agents, six skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
 - Codex: the eight files in `.codex/agents/`
 - Cursor: the two files in `.cursor/rules/` and the eight files in `.cursor/agents/`
 - Gemini CLI: `GEMINI.md` and the eight files in `.gemini/agents/`

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -12 140 140" width="128" height="128" role="img" aria-label="Warden, the security auditor agent"><title>Warden, the security auditor agent</title><style>
+@media (prefers-reduced-motion:no-preference){
+.b{transform-origin:64px 118px}
+.ey{transform-origin:64px 68px;animation:blink 4.6s infinite}
+.pr>*{transform-box:fill-box;transform-origin:center}
+@keyframes blink{0%,93%,100%{transform:scaleY(1)}96%{transform:scaleY(.08)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes rise{0%{transform:translateY(0);opacity:0}20%{opacity:1}100%{transform:translateY(-10px);opacity:0}}
+@keyframes pop{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}
+.b{animation:breathe 3.4s ease-in-out infinite}@keyframes breathe{50%{transform:scale(1.045,.95) rotate(1.5deg)}}.pr{animation:nudge 3s ease-in-out infinite}@keyframes nudge{50%{transform:translate(-3px,-2px)}}.b{animation-delay:-1.11s}.ey{animation-duration:4.5s;animation-delay:-1.8s}}</style><g><g class="b"><path class="sh" d="M22.0 34.0L64.0 24.0L106.0 34.0L106.0 74.0L96.0 98.0L64.0 118.0L32.0 98.0L22.0 74.0Z" fill="#0f766e" stroke="#0f766e" stroke-width="8" stroke-linejoin="round"/><g class="pr"><circle cx="100" cy="100" r="12" fill="none" stroke="#1c1633" stroke-width="5"/><path d="M109 109L120 120" fill="none" stroke="#1c1633" stroke-width="5" stroke-linecap="round"/></g><g class="ey"><circle cx="46" cy="68" r="6" fill="#1c1633"/><circle cx="82" cy="68" r="6" fill="#1c1633"/></g><path d="M54 90H74" stroke="#1c1633" stroke-width="6" stroke-linecap="round"/></g></g></svg>

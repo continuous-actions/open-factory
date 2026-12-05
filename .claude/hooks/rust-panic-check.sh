@@ -2,7 +2,7 @@
 # PostToolUse (Edit|Write): flag forbidden panics in non-test Rust code.
 # Allow a justified invariant with a trailing "// factory:allow-panic" comment.
 # Diff-aware: only lines changed since HEAD are flagged (OPEN_FACTORY_FULL_SCAN=1 scans the whole file).
-command -v jq >/dev/null || { echo "open-factory hook: jq is required" >&2; exit 1; }
+command -v jq >/dev/null || { echo "open-factory hook: jq is required" >&2; exit 2; }
 f=$(jq -r '.tool_input.file_path // empty') || exit 0
 f=${f//\\//}   # Windows backslashes -> slashes
 case "$f" in *.rs) ;; *) exit 0;; esac

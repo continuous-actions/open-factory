@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# PreToolUse (Edit|Write|MultiEdit|NotebookEdit|Read): block .env access and obvious secrets in written content.
-# Fails closed if jq is missing. Bash commands are NOT covered; see permissions.deny in settings.json.
+# PreToolUse (Edit|Write|MultiEdit|NotebookEdit|Read|Grep): block .env access and obvious secrets in written content.
+# Fails closed if jq is missing. Bash commands are NOT covered (permissions.deny does not stop cat/grep in Bash); use a sandbox for untrusted runs.
 command -v jq >/dev/null || { echo "Blocked: open-factory secret guard requires jq." >&2; exit 2; }
 in=$(cat)
-f=$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty')
+f=$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // .tool_input.path // empty')
+f=${f//\\//}   # Windows backslashes -> slashes
 lc=$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]')
+while case "$lc" in *[[:space:]/.]) true;; *) false;; esac; do lc=${lc%?}; done   # trailing space/slash/dot
 case "$lc" in
   *.example|*.sample|*.template) ;;
   */.env|*/.env.*|.env|.env.*|*.env|*/.envrc|.envrc)

@@ -87,7 +87,7 @@ BASH_BIN=$(command -v bash)
 err=$(printf '{"tool_input":{"file_path":"/p/.env"}}' | PATH="$nojq" "$BASH_BIN" "$H/secret-guard.sh" 2>&1 >/dev/null); rc=$?
 if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q jq; then ok "secret-guard fails closed without jq"; else bad "secret-guard fails closed without jq" "rc=$rc $err"; fi
 err=$(printf '{"tool_input":{"file_path":"/p/a.rs"}}' | PATH="$nojq" "$BASH_BIN" "$H/rust-panic-check.sh" 2>&1 >/dev/null); rc=$?
-if [ "$rc" = 1 ] && printf '%s' "$err" | grep -q jq; then ok "rust-panic-check reports missing jq (non-blocking rc=1)"; else bad "rust-panic-check without jq" "rc=$rc $err"; fi
+if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q jq; then ok "rust-panic-check reports missing jq (blocking rc=2)"; else bad "rust-panic-check without jq" "rc=$rc $err"; fi
 if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1; then
   mkdir -p "$tmp/nj/src"; printf '[package]\nname="p"\nversion="0.1.0"\nedition="2021"\n' > "$tmp/nj/Cargo.toml"; printf 'fn   main( ){ }\n' > "$tmp/nj/src/main.rs"; git -C "$tmp/nj" init -q >/dev/null 2>&1
   err=$(printf '{}' | CLAUDE_PROJECT_DIR="$tmp/nj" bash "$H/fmt-check.sh" 2>&1 >/dev/null); rcj=$?
@@ -347,8 +347,117 @@ cmd=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$SJ")
 err=$(printf '{"tool_input":{"file_path":"/x/.env"}}' | CLAUDE_PROJECT_DIR="$tmp/my proj" bash -c "$cmd" 2>&1 >/dev/null); rc=$?
 [ "$rc" = 2 ] && ok "wiring: registered command runs from a spaced CLAUDE_PROJECT_DIR" || bad "wiring: spaced project dir" "rc=$rc $err"
 
+# ----------------------------------------------- multi-tool wrapper (.agents/hooks)
+W="$ROOT/.agents/hooks/factory-guard.sh"
+# w <name> <tool> <check> <json> <want_rc> [stdout_regex] [stderr_regex]
+w() {
+  local name=$1 tool=$2 check=$3 json=$4 want=$5 ore=${6:-} ere=${7:-}
+  out=$(printf '%s' "$json" | env -u CLAUDE_PROJECT_DIR -u GEMINI_PROJECT_DIR bash "$W" "$tool" "$check" 2>"$tmp/w.err"); rc=$?; err=$(cat "$tmp/w.err")
+  if [ "$rc" != "$want" ]; then bad "$name" "rc=$rc want $want; out=$out err=$err"
+  elif [ -n "$ore" ] && ! [[ $out =~ $ore ]]; then bad "$name" "stdout lacks /$ore/: $out"
+  elif [ -n "$ere" ] && ! printf '%s' "$err" | grep -Eq "$ere"; then bad "$name" "stderr lacks /$ere/: $err"
+  else ok "$name"; fi
+}
+wp="$tmp/wproj"; mkdir -p "$wp/src"; git -C "$wp" init -q >/dev/null 2>&1; cp "$FX/unwrap.rs" "$wp/src/lib.rs"; cp "$FX/clean.rs" "$wp/src/ok.rs"
+# Codex: PreToolUse apply_patch / Edit / Write, stdin has cwd
+cj() { printf '{"hook_event_name":"PreToolUse","cwd":"%s","tool_name":"%s","tool_input":%s}' "$wp" "$1" "$2"; }
+patch_env=$(jq -Rn --arg s $'*** Begin Patch\n*** Add File: .env\n+X=1\n*** End Patch' '{command:$s}')
+patch_ok=$(jq -Rn --arg s $'*** Begin Patch\n*** Update File: src/ok.rs\n@@\n-old\n+fn a() {}\n*** End Patch' '{command:$s}')
+patch_secret=$(jq -Rn --arg s "*** Begin Patch
+*** Add File: src/k.rs
++let k = \"$AWS\";
+*** End Patch" '{command:$s}')
+patch_removed_secret=$(jq -Rn --arg s "*** Begin Patch
+*** Update File: src/ok.rs
+-let k = \"$AWS\";
++let k = 1;
+*** End Patch" '{command:$s}')
+patch_move=$(jq -Rn --arg s $'*** Begin Patch\n*** Update File: src/ok.rs\n*** Move to: .env.local\n*** End Patch' '{command:$s}')
+w "codex: apply_patch adding .env blocked"        codex secret "$(cj apply_patch "$patch_env")" 2 "" "\.env"
+w "codex: apply_patch move to .env.local blocked" codex secret "$(cj apply_patch "$patch_move")" 2 "" "\.env"
+w "codex: apply_patch with a secret blocked"      codex secret "$(cj apply_patch "$patch_secret")" 2 "" "secret"
+w "codex: removing a secret line is allowed"      codex secret "$(cj apply_patch "$patch_removed_secret")" 0
+w "codex: clean apply_patch allowed"              codex secret "$(cj apply_patch "$patch_ok")" 0
+w "codex: Write .env blocked"                     codex secret "$(cj Write '{"file_path":"/p/.env","content":"x"}')" 2 "" "\.env"
+w "codex: Bash command ignored by file guard"     codex secret "$(cj Bash '{"command":"cat .env"}')" 0
+w "codex: allow emits nothing on stdout"          codex secret "$(cj apply_patch "$patch_ok")" 0 '^$'
+w "codex: PostToolUse flags unwrap in patched .rs" codex panic "$(printf '{"hook_event_name":"PostToolUse","cwd":"%s","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\\n*** Update File: src/lib.rs\\n*** End Patch"}}' "$wp")" 2 "" "lib.rs"
+w "codex: PostToolUse clean .rs passes"           codex panic "$(printf '{"hook_event_name":"PostToolUse","cwd":"%s","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\\n*** Update File: src/ok.rs\\n*** End Patch"}}' "$wp")" 0
+# Gemini: BeforeTool write_file / replace / read_file; GEMINI_PROJECT_DIR provides the root
+gw() { out=$(printf '%s' "$2" | env -u CLAUDE_PROJECT_DIR GEMINI_PROJECT_DIR="$wp" bash "$W" gemini "$1" 2>"$tmp/w.err"); rc=$?; err=$(cat "$tmp/w.err"); }
+gt() { gw "$2" "$3"; if [ "$rc" = "$4" ] && [[ "$out$err" =~ ${5:-.*} ]]; then ok "$1"; else bad "$1" "rc=$rc want $4; out=$out err=$err"; fi; }
+gt "gemini: write_file .env blocked"   secret '{"hook_event_name":"BeforeTool","tool_name":"write_file","tool_input":{"file_path":"/p/.env","content":"x"}}' 2 '\.env'
+gt "gemini: read_file .env blocked"    secret '{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"file_path":"/p/.env"}}' 2 '\.env'
+gt "gemini: replace with secret blocked" secret "{\"hook_event_name\":\"BeforeTool\",\"tool_name\":\"replace\",\"tool_input\":{\"file_path\":\"/p/a.rs\",\"old_string\":\"a\",\"new_string\":\"$AWS\"}}" 2 'secret'
+gt "gemini: read_file normal allowed" secret '{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"file_path":"/p/a.rs"}}' 0
+gt "gemini: read_file absolute_path .env blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"absolute_path":"/p/.env"}}' 2 '\.env'
+gt "gemini: read_many_files paths[] with .env blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"read_many_files","tool_input":{"paths":["a.rs",".env"]}}' 2 '\.env'
+gt "gemini: AfterTool flags unwrap" panic "{\"hook_event_name\":\"AfterTool\",\"tool_name\":\"write_file\",\"tool_input\":{\"file_path\":\"$wp/src/lib.rs\"}}" 2 'lib.rs'
+gt "gemini: AfterAgent no Rust changes passes" fmt '{"hook_event_name":"AfterAgent","stop_hook_active":false}' 0
+# Cursor: preToolUse / beforeReadFile need an explicit allow object (failClosed); postToolUse/stop feed back as JSON
+cu() { printf '{"hook_event_name":"%s","workspace_roots":["%s"],%s}' "$1" "$wp" "$2"; }
+w "cursor: Write .env denied"              cursor secret "$(cu preToolUse '"tool_name":"Write","tool_input":{"file_path":"/p/.env","content":"x"}')" 2 '"permission":"deny"' "\.env"
+w "cursor: Write secret denied"            cursor secret "$(cu preToolUse "\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"/p/a.rs\",\"content\":\"$AWS\"}")" 2 '"permission":"deny"' "secret"
+w "cursor: clean Write gets explicit allow" cursor secret "$(cu preToolUse '"tool_name":"Write","tool_input":{"file_path":"/p/a.rs","content":"fn main(){}"}')" 0 '"permission":"allow"'
+w "cursor: beforeReadFile .env denied"     cursor secret "$(cu beforeReadFile '"file_path":"/p/.env","content":"A=1"')" 2 '"permission":"deny"'
+w "cursor: reading a file whose body holds a secret is judged by path only" cursor secret "$(cu beforeReadFile "\"file_path\":\"/p/notes.txt\",\"content\":\"$AWS\"")" 0 '"permission":"allow"'
+w "cursor: Shell tool is allowed by file guard" cursor secret "$(cu preToolUse '"tool_name":"Shell","tool_input":{"command":"ls"}')" 0 '"permission":"allow"'
+w "cursor: postToolUse unwrap becomes additional_context" cursor panic "$(cu postToolUse "\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$wp/src/lib.rs\"}")" 0 'additional_context' 
+w "cursor: postToolUse clean passes silently" cursor panic "$(cu postToolUse "\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$wp/src/ok.rs\"}")" 0 '^$'
+w "cursor: stop with no Rust changes passes" cursor fmt "$(cu stop '"status":"completed","loop_count":0')" 0 '^$'
+# Copilot: camelCase payload, toolArgs may be a JSON string
+w "copilot: edit of .env denied (toolArgs object)" copilot secret '{"toolName":"edit","toolArgs":{"path":"/p/.env"}}' 2 '"permissionDecision":"deny"' "\.env"
+w "copilot: create of .env denied (toolArgs JSON string)" copilot secret '{"toolName":"create","toolArgs":"{\"path\":\"/p/.env\",\"file_text\":\"x\"}"}' 2 '"permissionDecision":"deny"'
+w "copilot: bash tool allowed with no output (no auto-approve)" copilot secret '{"toolName":"bash","toolArgs":{"command":"ls"}}' 0 '^$'
+w "copilot: create with secret in file_text denied" copilot secret "{\"toolName\":\"create\",\"toolArgs\":{\"path\":\"/p/cfg.rs\",\"file_text\":\"$AWS\"}}" 2 '"permissionDecision":"deny"' "secret"
+w "codex: indented apply_patch header still parsed" codex secret "$(cj apply_patch "$(jq -Rn --arg s $'*** Begin Patch\n  *** Add File: .env\n+X=1\n*** End Patch' '{command:$s}')")" 2 "" "\.env"
+w "codex: CRLF apply_patch .env blocked" codex secret "$(cj apply_patch "$(jq -Rn --arg s $'*** Begin Patch\r\n*** Add File: .env\r\n+X=1\r\n*** End Patch' '{command:$s}')")" 2 "" "\.env"
+w "codex: array command form parsed" codex secret "$(cj apply_patch "$(jq -n '{command:["apply_patch","*** Begin Patch\n*** Add File: .env\n+X=1\n*** End Patch"]}')")" 2 "" "\.env"
+w "codex: secret starting with ++ in added line blocked" codex secret "$(cj apply_patch "$(jq -Rn --arg s "*** Begin Patch
+*** Add File: src/k.rs
+++$AWS
+*** End Patch" '{command:$s}')")" 2 "" "secret"
+w "codex: unparsable patch headers fail closed" codex secret "$(cj apply_patch "$(jq -Rn --arg s $'*** Begin Patch\n*** Update File:\n*** End Patch' '{command:$s}')")" 2 "" "parse"
+w "codex: patch text under 'input' key blocked" codex secret "$(cj apply_patch "$(jq -Rn --arg s $'*** Begin Patch\n*** Add File: .env\n+X=1\n*** End Patch' '{input:$s}')")" 2 "" "\.env"
+w "codex: apply_patch with unknown payload shape fails closed" codex secret "$(cj apply_patch '{"weird":"x"}')" 2 "" "parse"
+w "content with no path field is still scanned" cursor secret "$(cu preToolUse "\"tool_name\":\"Write\",\"tool_input\":{\"contents\":\"$AWS\"}")" 2 '"permission":"deny"' "secret"
+w "wrapper fails closed on invalid JSON payload (secret)" gemini secret 'not json' 2
+w "relative tests/ path from apply_patch keeps the tests exemption" codex panic "$(mkdir -p "$wp/tests"; cp "$FX/unwrap.rs" "$wp/tests/it.rs"; printf '{"cwd":"%s","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\\n*** Update File: tests/it.rs\\n*** End Patch"}}' "$wp")" 0
+mkdir -p "$wp/crates/core/src"; cp "$FX/unwrap.rs" "$wp/crates/core/src/lib.rs"
+w "codex session in a subdirectory resolves relative paths against cwd" codex panic "$(printf '{"cwd":"%s/crates/core","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\\n*** Update File: src/lib.rs\\n*** End Patch"}}' "$wp")" 2 "" "lib.rs"
+# fmt wrapper maps Cursor loop_count / Codex stop_hook_active to the retry flag, against a real unformatted project
+if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1; then
+  fp="$tmp/wfmt"; mkdir -p "$fp/src"; printf '[package]\nname="p"\nversion="0.1.0"\nedition="2021"\n' > "$fp/Cargo.toml"; printf 'fn   main( ){ }\n' > "$fp/src/main.rs"
+  ( cd "$fp" && git init -q . && git config user.email t@t && git config user.name t && git add -A && git -c commit.gpgsign=false commit -qm init && printf 'fn   main( ){ } \n' > src/main.rs ) >/dev/null 2>&1
+  w "codex: Stop blocks unformatted Rust" codex fmt "{\"hook_event_name\":\"Stop\",\"cwd\":\"$fp\"}" 2 "" "cargo fmt"
+  w "gemini: AfterAgent blocks unformatted Rust" gemini fmt "{\"hook_event_name\":\"AfterAgent\",\"cwd\":\"$fp\",\"stop_hook_active\":true}" 2 "" "cargo fmt"
+  w "cursor: stop returns followup_message" cursor fmt "{\"hook_event_name\":\"stop\",\"workspace_roots\":[\"$fp\"],\"status\":\"completed\",\"loop_count\":1}" 0 'followup_message' ""
+fi
+w "wrapper rejects unknown tool"  bogus secret '{}' 1
+w "wrapper rejects unknown check" codex bogus '{}' 1
+# fails closed without jq
+err=$(printf '{}' | PATH="$nojq" "$BASH_BIN" "$W" codex secret 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q jq; then ok "wrapper secret check fails closed without jq"; else bad "wrapper without jq" "rc=$rc $err"; fi
+# shipped hook configs: valid JSON, every referenced script exists, installer wires them
+for cfg in codex/.codex/hooks.json cursor/.cursor/hooks.json gemini/.gemini/settings.json copilot/.github/hooks/open-factory.json; do
+  f="$ROOT/adapters/hooks/$cfg"
+  jq -e . "$f" >/dev/null && ok "hook config $cfg is valid JSON" || bad "hook config $cfg" "invalid JSON"
+  grep -q 'factory-guard.sh' "$f" && [ -f "$W" ] && ok "hook config $cfg references the wrapper" || bad "hook config $cfg" "no wrapper reference"
+done
+jq -e '.hooks.PreToolUse[0].matcher and .hooks.PostToolUse and .hooks.Stop' "$ROOT/adapters/hooks/codex/.codex/hooks.json" >/dev/null && ok "codex config has Pre/Post/Stop" || bad "codex config events" "missing"
+jq -e '.hooks.BeforeTool and .hooks.AfterTool and .hooks.AfterAgent' "$ROOT/adapters/hooks/gemini/.gemini/settings.json" >/dev/null && ok "gemini config has BeforeTool/AfterTool/AfterAgent" || bad "gemini config events" "missing"
+jq -e '.version == 1 and .hooks.preToolUse[0].failClosed == true and .hooks.beforeReadFile[0].failClosed == true and .hooks.stop and .hooks.postToolUse' "$ROOT/adapters/hooks/cursor/.cursor/hooks.json" >/dev/null && ok "cursor config: failClosed on pre hooks, post/stop present" || bad "cursor config" "shape"
+jq -e '.version == 1 and .hooks.preToolUse[0].bash' "$ROOT/adapters/hooks/copilot/.github/hooks/open-factory.json" >/dev/null && ok "copilot config shape" || bad "copilot config" "shape"
+# installer: other tools get config + wrapper + the guard scripts, and the installed copy works end to end
+inst="$tmp/inst"; mkdir -p "$inst"
+if bash "$ROOT/install.sh" --tool codex,cursor,gemini,copilot "$inst" >/dev/null 2>&1 && [ -f "$inst/.codex/hooks.json" ] && [ -f "$inst/.cursor/hooks.json" ] && [ -f "$inst/.gemini/settings.json" ] && [ -f "$inst/.github/hooks/open-factory.json" ] && [ -x "$inst/.agents/hooks/factory-guard.sh" ] && [ -x "$inst/.agents/hooks/secret-guard.sh" ] && [ -f "$inst/.agents/hooks/rust-panic-check.sh" ] && [ -f "$inst/.agents/hooks/fmt-check.sh" ]; then ok "installer lays down hook configs and scripts"; else bad "installer hook layout" "files missing"; fi
+err=$(printf '{"tool_name":"Write","tool_input":{"file_path":"%s/.env","content":"x"}}' "$inst" | CLAUDE_PROJECT_DIR="$inst" bash "$inst/.agents/hooks/factory-guard.sh" cursor secret 2>&1); rc=$?
+[ "$rc" = 2 ] && ok "installed wrapper blocks .env from the installed scripts" || bad "installed wrapper" "rc=$rc $err"
+# the in-repo wrapper falls back to .claude/hooks when scripts are not beside it
+[ ! -e "$ROOT/.agents/hooks/secret-guard.sh" ] && ok "repo keeps one copy of the guard scripts (.claude/hooks)" || bad "duplicate guard scripts in repo" ".agents/hooks/secret-guard.sh must not be committed"
+
 # ---------------------------------------------------------------------- hygiene
-for h in "$H"/*.sh; do
+for h in "$H"/*.sh "$W"; do
   bash -n "$h" && ok "syntax $(basename "$h")" || bad "syntax $(basename "$h")" "bash -n failed"
   head -1 "$h" | grep -q '^#!/usr/bin/env bash' && ok "shebang $(basename "$h")" || bad "shebang $(basename "$h")" "expected #!/usr/bin/env bash"
   ! grep -q $'\r' "$h" && ok "LF endings $(basename "$h")" || bad "LF endings $(basename "$h")" "CRLF found (breaks bash on Windows checkouts)"

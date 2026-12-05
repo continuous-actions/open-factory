@@ -131,9 +131,28 @@ has codex   && copy_tree dist/codex/.codex ".codex/"
 has cursor  && copy_tree dist/cursor/.cursor ".cursor/"
 has gemini  && { copy dist/gemini/GEMINI.md GEMINI.md; link_contract GEMINI.md import; copy_tree dist/gemini/.gemini ".gemini/"; }
 has copilot && copy_tree dist/copilot/.github ".github/"
+
+# Hook guards for the other tools: the shared wrapper (.agents/hooks/factory-guard.sh, installed above with
+# .agents) runs the same guard scripts as Claude Code, so copy them beside it, plus each tool's hook config.
+hook_tools=""
+for t in codex cursor gemini copilot; do
+  if has "$t"; then hook_tools="$hook_tools $t"; copy_tree "adapters/hooks/$t" ""; fi
+done
+if [ -n "$hook_tools" ]; then
+  for h in secret-guard rust-panic-check fmt-check; do copy ".claude/hooks/$h.sh" ".agents/hooks/$h.sh"; done
+  chmod +x "$dst"/.agents/hooks/*.sh 2>/dev/null || true
+  command -v jq >/dev/null || warn "jq is required by the hook guards; install it (without it the secret guard blocks file access, and on Copilot every tool call)."
+fi
+if [ -n "$hook_tools" ]; then
+  for t in $hook_tools; do
+    case "$t" in codex) c=.codex/hooks.json;; cursor) c=.cursor/hooks.json;; gemini) c=.gemini/settings.json;; copilot) c=.github/hooks/open-factory.json;; esac
+    [ -e "$dst/$c.factory-new" ] && warn "$t hook guards are NOT active: your $c already exists; merge $c.factory-new into it."
+  done
+fi
 for f in "${conflicts[@]:-}"; do
   case "$f" in
     .agents/open-factory.md) warn "your $f differs from the kit's contract, so the kit's contract is not what is loaded; review $f.factory-new";;
+    .agents/hooks/*) warn "your $f differs from the kit's, so the kit's hook wrapper or guard is not what runs; review $f.factory-new";;
     .claude/hooks/*) warn "your $f differs from the kit's, so the kit's guard is not what runs; review $f.factory-new";;
     AGENTS.md|CLAUDE.md|GEMINI.md) ;; # handled by link_contract
   esac
@@ -142,4 +161,10 @@ if [ ${#warnings[@]} -gt 0 ]; then
   echo "" >&2; echo "WARNING: the install is incomplete:" >&2
   for w in "${warnings[@]}"; do echo "  - $w" >&2; done
 fi
-echo "Done ($tools). Hook guards are enforced for Claude Code only; other tools get instructions, skills and agents."
+echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
+if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
+  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents rules-src .gitignore; do [ -e "$dst/$p" ] && kit+=("$p"); done
+  echo "Next: commit the kit on its own (cd $dst && git add ${kit[*]} && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
+else
+  echo "Next: start your tool in $dst and describe an outcome."
+fi

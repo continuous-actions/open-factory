@@ -6,5 +6,5 @@ Needs bash, jq, git. The fmt-check cases need cargo and rustfmt (clippy cases ne
 
 ## Remaining hook limitations
 - `rust-panic-check.sh` is a line-based lexer, not a parser: it handles `//` and nested `/* */` comments, string/raw-string/char literals and `#[cfg(test)] mod` bodies (including `mod tests;`), but not macro-generated code. Files outside `CLAUDE_PROJECT_DIR` are judged by their nearest `Cargo.toml` ancestor, else by file name only.
-- `secret-guard.sh` does not cover Bash commands (documented in the hook); `.env` detection is by name only. Backslash paths are normalised.
+- `secret-guard.sh` does not cover Bash commands (documented in the hook); detection is by name (`.env*`, `id_*` private keys, `.aws/credentials`, `.netrc`) plus the resolved target of symlinks, and a regex list of common key formats in written content. Backslash paths are normalised.
 - `fmt-check.sh` re-checks formatting when `stop_hook_active` is set (so it cannot be skipped on retry) but skips the slow opt-in checks on that retry. A file that `cargo fmt` cannot parse will keep blocking until fixed.

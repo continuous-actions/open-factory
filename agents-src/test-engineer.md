@@ -1,6 +1,6 @@
 ---
 name: test-engineer
-description: Designs and writes tests: acceptance criteria, edge and failure cases, property tests, regressions. Owns test files only.
+description: "Designs and writes tests: acceptance criteria, edge and failure cases, property tests, regressions. Owns test files only."
 access: full
 tier: balanced
 effort: high

@@ -20,7 +20,8 @@ def split(path):
     for line in head.splitlines():
         m = re.match(r"^([A-Za-z_]+):\s*(.*)$", line)
         if m:
-            key = m.group(1); meta[key] = m.group(2)
+            key = m.group(1); v = m.group(2)
+            meta[key] = json.loads(v) if v.startswith('"') else v
         elif line.strip().startswith("- ") and key:
             meta[key] = (meta[key] + "\n" if meta[key] else "") + line.strip()[2:].strip().strip('"')
     return meta, body
@@ -46,17 +47,17 @@ def build(out):
         n, d = meta["name"], meta["description"]
         tools = CLAUDE_TOOLS[meta["access"]]
         write(out, f".claude/agents/{fn}",
-              f"---\nname: {n}\ndescription: {json.dumps(d)}\n" + (f"tools: {tools}\n" if tools else "") +
+              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n" + (f"tools: {tools}\n" if tools else "") +
               f"model: {CLAUDE_TIER[meta['tier']]}\neffort: {meta['effort']}\nmaxTurns: {meta['max_turns']}\n---\n{body}")
         assert "'''" not in body
         write(out, f"dist/codex/.codex/agents/{n}.toml",
-              f'name = "{n}"\ndescription = {json.dumps(d)}\n'
+              f'name = "{n}"\ndescription = {json.dumps(d, ensure_ascii=False)}\n'
               f'model_reasoning_effort = "{CODEX_EFFORT[meta["effort"]]}"\n'
               f"developer_instructions = '''\n{body.strip()}\n'''\n")
         write(out, f"dist/gemini/.gemini/agents/{fn}",
-              f"---\nname: {n}\ndescription: {json.dumps(d)}\nmax_turns: {meta['max_turns']}\n---\n{body}")
+              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\nmax_turns: {meta['max_turns']}\n---\n{body}")
         write(out, f"dist/copilot/.github/agents/{n}.agent.md",
-              f"---\nname: {n}\ndescription: {json.dumps(d)}\n---\n{body}")
+              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n---\n{body}")
     # path-scoped rules
     for fn in sorted(os.listdir(src("rules-src"))):
         meta, body = split(src("rules-src", fn))
@@ -79,6 +80,9 @@ def tree(d):
 
 
 def main():
+    extra = [a for a in sys.argv[1:] if a != "--check"]
+    if extra:
+        print(__doc__); return 2
     check = "--check" in sys.argv
     tmp = tempfile.mkdtemp()
     try:

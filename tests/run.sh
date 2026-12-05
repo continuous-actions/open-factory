@@ -43,6 +43,20 @@ done
 for f in .claude/agents/*.md dist/gemini/.gemini/agents/*.md dist/copilot/.github/agents/*.md; do
   if grep -q '^description: "' "$f"; then echo "ok   quoted description $f"; else echo "FAIL unquoted description $f"; fail=1; fi
 done
+# strict YAML parse of all frontmatter when PyYAML is available
+if python3 -I -c 'import yaml' 2>/dev/null; then
+  if python3 -I - <<'PY'
+import glob, sys, yaml
+bad = 0
+for f in glob.glob('.agents/skills/*/SKILL.md') + glob.glob('agents-src/*.md') + glob.glob('rules-src/*.md') + glob.glob('.claude/agents/*.md') + glob.glob('dist/**/*.md', recursive=True) + glob.glob('dist/**/*.mdc', recursive=True):
+    s = open(f, encoding='utf-8').read()
+    if s.startswith('---\n'):
+        try: yaml.safe_load(s.split('---\n', 2)[1])
+        except Exception as e: print('bad yaml', f, e); bad = 1
+sys.exit(bad)
+PY
+  then echo "ok   strict yaml frontmatter"; else echo "FAIL strict yaml frontmatter"; fail=1; fi
+else echo "skip strict yaml (no PyYAML)"; fi
 # multi-tool install
 m="$d/multi"; mkdir -p "$m"
 if bash install.sh --tool codex,cursor,gemini,copilot "$m" >/dev/null 2>&1 && [ -f "$m/AGENTS.md" ] && [ -f "$m/.agents/skills/land-pr/SKILL.md" ] && [ -f "$m/.codex/agents/pr-reviewer.toml" ] && [ -f "$m/.cursor/rules/rust.mdc" ] && [ -f "$m/GEMINI.md" ] && [ -f "$m/.github/agents/pr-reviewer.agent.md" ] && [ ! -e "$m/.claude" ]; then echo "ok   multi-tool install"; else echo "FAIL multi-tool install"; fail=1; fi

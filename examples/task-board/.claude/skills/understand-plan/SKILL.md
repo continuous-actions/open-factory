@@ -1,6 +1,6 @@
 ---
 name: understand-plan
-description: Step 1 of the factory (understand, plan). Use at the start of any feature, bug fix or refactor to inspect the repo, set acceptance criteria and plan.
+description: "Step 1 of the factory (understand, plan). Use at the start of any feature, bug fix or refactor to inspect the repo, set acceptance criteria and plan."
 ---
 1. Read AGENTS.md, README, workspace manifests/lockfile, CI config; locate affected crates and reusable code.
 2. For broad exploration delegate to `architecture-researcher` (parallel, read-only).

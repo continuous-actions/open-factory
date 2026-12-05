@@ -1,7 +1,7 @@
 ---
 name: land-pr
 disable-model-invocation: true
-description: Merge your own PR autonomously once CI is green and an independent reviewer approves. Use when the user has authorized self-merge for this work.
+description: "Merge your own PR autonomously once CI is green and an independent reviewer approves. Use when the user has authorized self-merge for this work."
 ---
 Only self-merge when the user has authorized it for this work. Then:
 1. Confirm required CI checks are green on the PR head and there are no merge conflicts.

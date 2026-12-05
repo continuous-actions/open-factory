@@ -1,6 +1,6 @@
 ---
 name: security-auditor
-description: Read-only security review: threat modeling, input validation, secrets, filesystem and dependency risks.
+description: "Read-only security review: threat modeling, input validation, secrets, filesystem and dependency risks."
 access: read-execute
 tier: deep
 effort: xhigh

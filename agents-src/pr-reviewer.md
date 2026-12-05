@@ -1,6 +1,6 @@
 ---
 name: pr-reviewer
-description: Independent merge gate. Reviews a PR diff against its stated intent and returns APPROVE or REQUEST_CHANGES. Use before the orchestrator merges its own PR.
+description: "Independent merge gate. Reviews a PR diff against its stated intent and returns APPROVE or REQUEST_CHANGES. Use before the orchestrator merges its own PR."
 access: read-only
 tier: deep
 effort: xhigh

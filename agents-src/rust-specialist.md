@@ -1,6 +1,6 @@
 ---
 name: rust-specialist
-description: Idiomatic Rust implementation: ownership, error handling, API design. Use for delegated implementation units with explicit file ownership.
+description: "Idiomatic Rust implementation: ownership, error handling, API design. Use for delegated implementation units with explicit file ownership."
 access: full
 tier: balanced
 effort: high

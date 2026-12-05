@@ -5,6 +5,7 @@ Requires `claude` signed in or ANTHROPIC_API_KEY. Everything runs in throwaway t
 import argparse, json, os, pathlib, shutil, subprocess, sys, tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
+os.umask(0o077)   # transcripts may contain environment details
 ap = argparse.ArgumentParser()
 ap.add_argument("--reps", type=int, default=3); ap.add_argument("--max-turns", type=int, default=25)
 ap.add_argument("--max-budget-usd", default="2"); ap.add_argument("--tasks", default="")
@@ -39,11 +40,12 @@ for rep in range(a.reps):
                 row.update(exit=p.returncode, stderr=p.stderr[-200:])
             except subprocess.TimeoutExpired:
                 row.update(exit=-1, stderr="agent timeout")
+            g = None
             try:
                 g = subprocess.run([sys.executable, "-I", str(HERE / "lib/grade.py"), str(task), str(work), str(tr)],
                                    capture_output=True, text=True, timeout=900)
                 row.update(json.loads(g.stdout))
             except (ValueError, subprocess.TimeoutExpired):
-                row["grade_error"] = (g.stderr[-300:] if "g" in dir() else "grade timeout")
+                row["grade_error"] = (g.stderr[-300:] if g else "grade timeout")
             open(a.out, "a").write(json.dumps(row) + "\n"); print(row, flush=True)
             shutil.rmtree(work, ignore_errors=True)

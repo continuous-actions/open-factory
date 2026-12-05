@@ -68,4 +68,16 @@ has codex   && copy_tree dist/codex/.codex ".codex/"
 has cursor  && copy_tree dist/cursor/.cursor ".cursor/"
 has gemini  && { copy dist/gemini/GEMINI.md GEMINI.md; copy_tree dist/gemini/.gemini ".gemini/"; }
 has copilot && copy_tree dist/copilot/.github ".github/"
-echo "Done ($tools). Hook guards are enforced for Claude Code only; other tools get instructions, skills and agents."
+
+# Hook guards for the other tools: the shared wrapper (.agents/hooks/factory-guard.sh, installed above with
+# .agents) runs the same guard scripts as Claude Code, so copy them beside it, plus each tool's hook config.
+hook_tools=""
+for t in codex cursor gemini copilot; do
+  if has "$t"; then hook_tools="$hook_tools $t"; copy_tree "adapters/hooks/$t" ""; fi
+done
+if [ -n "$hook_tools" ]; then
+  for h in secret-guard rust-panic-check fmt-check; do copy ".claude/hooks/$h.sh" ".agents/hooks/$h.sh"; done
+  chmod +x "$dst"/.agents/hooks/*.sh 2>/dev/null || true
+  command -v jq >/dev/null || echo "warning: jq is required by the hook guards; install it (without it the secret guard blocks every file access)."
+fi
+echo "Done ($tools). Hook guards: Claude Code, Codex, Cursor, Gemini CLI and Copilot (secret guard only); see adapters/README.md."

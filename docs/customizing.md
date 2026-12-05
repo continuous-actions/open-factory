@@ -10,10 +10,10 @@ Principle from Anthropic's best practices: write down only what the agent cannot
 | What | In your project, edit | In a kit fork, edit |
 |---|---|---|
 | Contract | `AGENTS.md` (not the generated `CLAUDE.md` / `GEMINI.md` imports) | `AGENTS.md` |
-| Skills | `.agents/skills/<name>/SKILL.md`, plus the copy in `.claude/skills/` for Claude Code | `.agents/skills/` |
+| Skills | Claude Code: `.claude/skills/<name>/SKILL.md`. Other tools: `.agents/skills/<name>/SKILL.md`. (A Claude-only install has no `.agents/` folder; install both and edit both copies if you use both.) | `.agents/skills/` |
 | Agents | the per-tool file: `.claude/agents/`, `.cursor/agents/`, `.codex/agents/`, `.gemini/agents/`, `.github/agents/` | `agents-src/` |
 | Path rules | `.claude/rules/<x>.md`, `.cursor/rules/<x>.mdc` (`globs:`), `.github/instructions/<x>.instructions.md` (`applyTo:`) | `rules-src/` |
-| Hooks and deny rules | `.claude/settings.json`, `.claude/hooks/` (Claude Code only) | the same, hand-kept |
+| Hooks and deny rules | `.claude/settings.json`, `.claude/hooks/` for Claude Code; `.agents/hooks/` and the tool's hook config for the others | `.claude/`, `.agents/hooks/` and `adapters/hooks/<tool>/`, hand-kept |
 
 ## AGENTS.md
 Keep it short. Edit the verification commands to match your repo (workspace flags, features, a `just` or `xtask` entry point), add the facts the agent cannot find by reading code (a required env var for integration tests, a deploy process, a decision made in a meeting), and change the "when to ask" policy to match your risk tolerance. On Claude Code, personal preferences go in `CLAUDE.local.md` or `.claude/settings.local.json`, not in the shared file.
@@ -43,7 +43,7 @@ Claude Code enforces `access` with a tool list; Gemini CLI and Copilot get a `to
 Add `<name>/SKILL.md` with a `description` that states when it applies. For anything with side effects (merging, deploying, publishing) set `disable-model-invocation: true`. That is honored on Claude Code, so only you can start it; on other tools treat it as a written instruction, not a guarantee.
 
 ## Hooks
-Hooks are enforced on Claude Code only. Edit `.claude/settings.json`. Keep hooks fast and mechanical.
+Hooks are verified on Claude Code only (the other tools' hook configs are listed in [How it works](how-it-works.md#tool-support)). Edit `.claude/settings.json`. Keep hooks fast and mechanical.
 - Silence a single panic finding with `// factory:allow-panic <reason>` on that line.
 - Remove the `rust-panic-check` entry if you do not want the policy; the Rust rule file remains advisory.
 - Add a hook only for something that must always or never happen, such as "never edit `src/gen/`".

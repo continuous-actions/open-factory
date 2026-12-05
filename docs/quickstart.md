@@ -12,17 +12,21 @@ git clone https://github.com/continuous-actions/open-factory
 ```
 `--tool` takes a comma list of `claude,codex,cursor,gemini,copilot`, or `all`, or `auto` (detects `claude`, `codex`, `cursor` and `gemini` on your PATH or as existing folders, and Copilot by an existing `.github/instructions/`; falls back to `claude`).
 
-Always installed: `AGENTS.md`. Every other file has a single copy per tool: `.agents/skills/` for tools other than Claude Code, and `rules-src/` for Codex and Gemini. Per tool:
+Always installed: `AGENTS.md` and `scripts/factory-check.sh` (a tool-neutral gate you can run in CI or as a pre-commit hook; see [How it works](how-it-works.md#tool-neutral-gate)). Every other file has a single copy per tool: `.agents/skills/` for tools other than Claude Code, and `rules-src/` for Codex and Gemini. Per tool:
 
 | Tool | Extra files |
 |---|---|
 | Claude Code | `CLAUDE.md` (imports `AGENTS.md`), `.claude/` (settings, hooks, agents, skills, rules); adds `.claude/settings.local.json` to `.gitignore` |
-| Codex | `.codex/agents/` (agent TOML files) |
-| Cursor | `.cursor/rules/`, `.cursor/agents/` |
-| Gemini CLI | `GEMINI.md`, `.gemini/` |
-| Copilot | `.github/agents/`, `.github/instructions/` |
+| Codex | `.codex/agents/` (agent TOML files), `.codex/hooks.json` |
+| Cursor | `.cursor/rules/`, `.cursor/agents/`, `.cursor/hooks.json` |
+| Gemini CLI | `GEMINI.md`, `.gemini/` (agents and `settings.json` with hooks) |
+| Copilot | `.github/agents/`, `.github/instructions/`, `.github/hooks/open-factory.json` |
 
-Hook guards are enforced on Claude Code only; for the other tools they are advisory (see [How it works](how-it-works.md#tool-support)). It never overwrites: if a file already exists and differs, the kit's version is written beside it as `<name>.factory-new` and you merge by hand. Re-running is safe.
+For every tool except Claude Code the guard scripts and a wrapper are also copied into `.agents/hooks/` (`factory-guard.sh`, `secret-guard.sh`, `rust-panic-check.sh`, `fmt-check.sh`).
+
+**What the installer does with files you already have.** It never overwrites. If a file differs, the kit's version is written beside it as `<name>.factory-new` and you merge by hand. Exceptions: an existing `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` is kept and gets a pointer to the kit's contract, which is written to `.agents/open-factory.md`; an existing `.claude/settings.json` is merged (the kit's deny rules and hooks are added, and the original is saved as `.claude/settings.json.factory-backup`). If a hook config or settings file cannot be merged, the installer prints a WARNING that the guards are not active until you merge the `.factory-new` file. Re-running is safe. It finishes by printing the files to commit on their own.
+
+Hook guards: enforced on Claude Code; hook configs for Codex, Cursor and Gemini CLI, and a secret guard for Copilot, are installed too but have not been seen firing in a live session (see [How it works](how-it-works.md#tool-support)). The hook guards need `jq`.
 
 **Windows (PowerShell):** `git clone https://github.com/continuous-actions/open-factory`, then `powershell -ExecutionPolicy Bypass -File .\open-factory\install.ps1 C:\path\to\your\rust-project [-Tool claude,codex,cursor,gemini,copilot|all|auto]`. It behaves like `install.sh`. For the Claude tool you need `jq` (`winget install jqlang.jq`) and Git for Windows, because the hooks run through Git Bash.
 
@@ -36,22 +40,24 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 ## What you should see
 - Your tool reads `AGENTS.md` (Claude Code via `CLAUDE.md`, Gemini CLI via `GEMINI.md`), then typically works through the three skills in order: `understand-plan`, `implement-verify`, `audit-deliver`.
 - Read-only subagents (researcher, reviewers) are spawned for exploration and review.
-- On Claude Code: if it writes `unwrap()` in production code, the panic hook flags it right after the edit and it fixes the code. On finishing a turn with changed Rust files, `cargo fmt --check` runs and a failure is sent back to fix. Other tools have these rules as written instructions only.
+- On Claude Code: if it writes `unwrap()` in production code, the panic hook flags it right after the edit and it fixes the code. On finishing a turn with changed Rust files, `cargo fmt --check` runs and a failure is sent back to fix. Codex, Cursor and Gemini CLI have equivalent hooks that are unverified in live sessions.
 - The final report lists checks as passed with evidence, or marked UNVERIFIED.
 
 ## Check it is installed
 - Claude Code: run `/hooks` and `/agents`; you should see the three hooks and the eight agents. Ask it to create `.env` with a dummy value; it must be refused.
-- Other tools: check that the tool lists the skills from `.agents/skills/` (and agents in `.cursor/agents`, `.codex/agents`, `.gemini/agents` or `.github/agents`). Guards are advisory there.
+- Other tools: check that the tool lists the skills from `.agents/skills/` (and agents in `.cursor/agents`, `.codex/agents`, `.gemini/agents` or `.github/agents`). Their hook guards are unverified in live sessions; the installer warns if one could not be activated.
 
 ## Uninstall
 Delete only what the installer printed as `installed`, never what it printed as `kept existing`: your tool folders (`.codex/`, `.cursor/`, `.gemini/`, `.claude/`) and `AGENTS.md` may hold your own files. The factory files are:
 
-- `AGENTS.md`, plus for non-Claude tools `rules-src/` (Codex, Gemini) and the six skills in `.agents/skills/` (`understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review`, `land-pr`)
-- Claude Code: `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/` (three scripts), the eight agents, six skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
-- Codex: the eight files in `.codex/agents/`
-- Cursor: the two files in `.cursor/rules/` and the eight files in `.cursor/agents/`
-- Gemini CLI: `GEMINI.md` and the eight files in `.gemini/agents/`
-- Copilot: the eight `*.agent.md` files in `.github/agents/` and two `*.instructions.md` files in `.github/instructions/`
-- Any `*.factory-new` files
+- `AGENTS.md`, `scripts/factory-check.sh`, and `.agents/open-factory.md` if the installer wrote it
+- For non-Claude tools: `.agents/skills/` (the six skills `understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review`, `land-pr`), `.agents/hooks/`, and `rules-src/` (Codex, Gemini)
+- Claude Code: `CLAUDE.md`, `.claude/settings.json` (if you had your own, remove only the kit's entries; restore from `.factory-backup`), `.claude/hooks/` (three scripts), the eight agents, six skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
+- Codex: the eight files in `.codex/agents/` and `.codex/hooks.json`
+- Cursor: the two files in `.cursor/rules/`, the eight files in `.cursor/agents/` and `.cursor/hooks.json`
+- Gemini CLI: `GEMINI.md`, the eight files in `.gemini/agents/` and `.gemini/settings.json`
+- Copilot: the eight `*.agent.md` files in `.github/agents/`, two `*.instructions.md` files in `.github/instructions/`, and `.github/hooks/open-factory.json`
+- A pre-commit hook, if you ran `scripts/factory-check.sh --install-hook`
+- Any `*.factory-new` and `*.factory-backup` files
 
 Next: [How it works](how-it-works.md), then [Running unattended](unattended.md) before leaving it alone.

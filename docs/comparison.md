@@ -24,6 +24,6 @@ Facts checked 2026-12-05 against each project's own README. These tools evolve q
 
 ## Honest limits of Open Factory
 - Rust and WASM focus. Other languages need edits (see [Customizing](customizing.md)).
-- Hook guards are enforced on Claude Code only; the other tools get instructions, skills and agents, with guards advisory.
+- Hook guards are verified for Claude Code only. Codex, Cursor and Gemini CLI have hook configs and Copilot a secret guard, but none has been seen firing in a live session.
 - Guards cover Claude's file tools; Bash is only partly covered (scripts and `grep -r` can read `.env`). Use a sandbox for untrusted runs.
 - Two audit agents keep Bash and are read-only by prompt only.

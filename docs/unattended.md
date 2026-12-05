@@ -11,13 +11,13 @@ With `main` protected and the agent limited to a feature branch, a bad run canno
 Before leaving a run alone, answer five questions (from the Claude Code [best practices](https://code.claude.com/docs/en/best-practices#let-claude-run-without-you)):
 
 1. **Does it know what done looks like?** Give a spec, a goal condition, or a failing test to turn green.
-2. **Can it check its own work?** The factory runs fmt, clippy, tests and the wasm check, and has independent reviewers.
+2. **Can it check its own work?** The factory runs fmt, clippy and tests (the wasm check only if your project targets WASM), `scripts/factory-check.sh` is a gate you can also run in CI or a pre-commit hook, and independent reviewers look at significant changes.
 3. **What may it touch?** Permissions, a sandbox or worktree, one branch it may push to.
 4. **What stops it?** A turn cap and a spend cap.
 5. **Where does the result go and who signs off?** A PR, and a person (or a merge you explicitly authorize) at the end.
 
 ## Headless runs
-The flags below are Claude Code's. Other tools have their own headless modes, turn and spend limits and sandboxes; check their docs and apply the same five questions. Guards are advisory outside Claude Code, so lean harder on branch protection, CI and a sandbox there.
+The flags below are Claude Code's. Other tools have their own headless modes, turn and spend limits and sandboxes; check their docs and apply the same five questions. Guards outside Claude Code are unverified in live sessions (Copilot only has the secret guard), so lean harder on branch protection, CI and a sandbox there.
 
 ```bash
 claude -p "Implement issue #12 per its acceptance criteria. Open a draft PR." \

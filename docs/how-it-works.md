@@ -30,13 +30,13 @@ Claude Code's `.claude/settings.json`, `.claude/hooks/` and `.claude-plugin/` ar
 ## Tool support
 | Tool | Instructions | Skills | Agents | Path rules | Hook guards |
 |---|---|---|---|---|---|
-| Claude Code | yes | yes | yes | yes | enforced |
-| Codex | yes | yes | yes | none from the kit (Codex supports nested `AGENTS.md`) | advisory |
-| Cursor | yes | yes | yes | yes | advisory |
-| Gemini CLI | yes | yes | yes | no | advisory |
-| Copilot | yes | yes | yes | yes | advisory |
+| Claude Code | yes | yes | yes | yes | enforced (hooks and deny rules) |
+| Codex | yes | yes | yes | none from the kit (Codex supports nested `AGENTS.md`) | hooks: secret, panic, fmt (unverified live; trust once with `/hooks`) |
+| Cursor | yes | yes | yes | yes | hooks (unverified live) |
+| Gemini CLI | yes | yes | yes | no | hooks: secret, panic, fmt (unverified live) |
+| Copilot | yes | yes | yes | yes | secret guard only (unverified live) |
 
-The hook, deny-rule and read-only-tool sections below describe Claude Code. On other tools the same rules are written in `AGENTS.md` but nothing blocks a break, and read-only agent roles are limited by tool lists on Claude Code and, per the docs but unverified at runtime, on Gemini CLI and Copilot. On Codex (subagents inherit the parent sandbox) they rely on the prompt; Cursor agents get `readonly: true` for read-only roles (docs only). Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI.
+The hook, deny-rule and read-only-tool sections below describe Claude Code. The other tools get the same three guard scripts through a wrapper (`.agents/hooks/factory-guard.sh`) and a per-tool config (`.codex/hooks.json`, `.cursor/hooks.json`, `.gemini/settings.json`, `.github/hooks/open-factory.json`); Copilot gets only the secret guard, and Cursor's panic check cannot block (it sends its finding as extra context). These have been checked against docs, binaries and a smoke test but have never fired inside a live session, and Codex reads files through shell commands that no hook sees. A rule with no hook is written instructions only. Read-only agent roles: read-only agent roles are limited by tool lists on Claude Code and, per the docs but unverified at runtime, on Gemini CLI and Copilot. On Codex (subagents inherit the parent sandbox) they rely on the prompt; Cursor agents get `readonly: true` for read-only roles (docs only). Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI.
 
 ## AGENTS.md
 The short contract (Claude Code and Gemini CLI import it from `CLAUDE.md` and `GEMINI.md`): when to stop and ask, the workflow, the verification commands, the default architecture, and a few gotchas. The agent acts as principal engineer and asks only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API, architecture or persistent-data choice is not reversible. Otherwise it picks a reversible default and records the assumption.
@@ -45,7 +45,7 @@ The short contract (Claude Code and Gemini CLI import it from `CLAUDE.md` and `G
 | Skill | Purpose |
 |---|---|
 | `understand-plan` | Read-only orientation of repo docs, manifests and CI; delegate broad exploration; acceptance criteria, edge cases and error states, a pseudocode plan with file ownership |
-| `implement-verify` | Implement (test-first where behavior is clear), parallelize only independent units, run fmt, clippy, tests and the wasm check; report anything not run as UNVERIFIED |
+| `implement-verify` | Implement (test-first where behavior is clear), parallelize only independent units, run fmt, clippy and tests (and the wasm check only if the repo targets WASM); report anything not run as UNVERIFIED |
 | `audit-deliver` | Spawn independent read-only reviewers, validate findings, fix real ones, write the report |
 | `debug-incident` | Diagnose from a stack trace, log or screenshot: reproduce, fix the root cause, add a regression test |
 | `address-review` | Triage and fix review comments on your own PR, push and reply. **Manual only on Claude Code** (`disable-model-invocation: true`); on other tools this is a written instruction, not enforced |
@@ -68,7 +68,7 @@ For small tasks the agent collapses the steps.
 Pure reviewers cannot run commands or edit anything because their tool list excludes it. `security-auditor` and `wasm-specialist` keep Bash to run `cargo`, so they are read-only by instruction only, not enforced. Subagent output is treated as unverified until the orchestrator checks it.
 
 ## Hooks
-Registered in `.claude/settings.json`; scripts live in `.claude/hooks/`. They never change permissions.
+Registered in `.claude/settings.json`; scripts live in `.claude/hooks/` (other tools get copies in `.agents/hooks/`, see above). They never change permissions.
 
 | Hook | Event | Behavior |
 |---|---|---|

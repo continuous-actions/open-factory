@@ -40,9 +40,11 @@ First release. Open Factory is a plug-and-play autonomous software factory kit f
 
 ### Security
 - The `.env` rule and the secret-guard message no longer invite a bypass: the user handles `.env` themselves (#55).
-- Deny rules cover nested `.env`, `.env.*` and `.envrc`; the secret guard also checks Grep paths and protects its own files (#38). Note: `**/.env.*` also denies nested `.env.example`; edit those by hand.
+- Deny rules cover nested `.env`, `.env.*` and `.envrc`; the secret guard also checks Grep paths and protects its own files (#38). (Superseded in the next release: the deny rules now name the real secret files so `.env.example` stays readable.)
 
 ### Fixed
+- Hooks are diff-aware: `rust-panic-check` and `fmt-check` only flag lines changed since HEAD (`OPEN_FACTORY_FULL_SCAN=1` restores whole-file checks) (#24).
+- `secret-guard` also checks Bash command words, blocks private keys and credential files, resolves symlinks, and `.env.example` is no longer denied by `permissions.deny`.
 - Hook bugs in `secret-guard`, `rust-panic-check` and `fmt-check` (#6).
 - Remaining secret-guard and rust-panic-check gaps (#9).
 

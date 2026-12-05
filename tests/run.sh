@@ -83,6 +83,12 @@ if [ "$(sed -n 1p "$b/CLAUDE.md")" = "my rules" ] && grep -qxF '@.agents/open-fa
   && grep -q 'open-factory:start' "$b/AGENTS.md" && [ -f "$b/.agents/open-factory.md" ] && [ ! -e "$b/CLAUDE.md.factory-new" ] \
   && jq -e '(.permissions.deny | index("Read(./secrets/**)")) and (.permissions.deny | index("Read(./.env)")) and ([.hooks.PreToolUse[].hooks[].command] | any(. == "echo hi")) and ([.hooks.PreToolUse[].hooks[].command] | any(test("secret-guard")))' "$b/.claude/settings.json" >/dev/null \
   && [ "$(jq '.hooks.PreToolUse | length' "$b/.claude/settings.json")" = 2 ]; then echo "ok   brownfield install"; else echo "FAIL brownfield install"; fail=1; fi
+# upgrade: an older kit install gains the Bash matcher and drops the deny rules that blocked .env.example
+up="$d/upgrade"; mkdir -p "$up/.claude"
+# shellcheck disable=SC2016  # literal $CLAUDE_PROJECT_DIR belongs in the JSON
+printf '{"permissions":{"deny":["Read(./.env)","Read(./.env.*)","Edit(**/.env.*)"]},"hooks":{"PreToolUse":[{"matcher":"Edit|Write|MultiEdit|NotebookEdit|Read|Grep","hooks":[{"type":"command","command":"bash \\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/secret-guard.sh"}]}]}}' > "$up/.claude/settings.json"
+bash install.sh --tool claude "$up" >/dev/null 2>&1; bash install.sh --tool claude "$up" >/dev/null 2>&1
+if jq -e '(.hooks.PreToolUse | length) == 1 and (.hooks.PreToolUse[0].matcher | test("Bash")) and ((.permissions.deny | index("Read(./.env.*)")) == null) and ((.permissions.deny | index("Edit(**/.env.*)")) == null) and (.permissions.deny | index("Read(./.env)"))' "$up/.claude/settings.json" >/dev/null; then echo "ok   upgrade merges matcher and deny rules"; else echo "FAIL upgrade merge"; fail=1; fi
 bj="$d/badjson"; mkdir -p "$bj/.claude"; echo '{bad' > "$bj/.claude/settings.json"
 if bash install.sh --tool claude "$bj" 2>&1 | grep -q 'NOT active' && [ "$(cat "$bj/.claude/settings.json")" = '{bad' ]; then echo "ok   invalid settings warns loudly"; else echo "FAIL invalid settings warning"; fail=1; fi
 # multi-tool install

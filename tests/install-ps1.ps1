@@ -228,5 +228,42 @@ Check 'workflow files in manifest' ((Get-Content (Join-Path $m3 '.open-factory\m
 & $inst $m3 --uninstall *>&1 | Out-Null
 Check '--uninstall removes workflow' (-not (Test-Path (Join-Path $m3 '.github\workflows\factory.yml')))
 
+# ---- review hardening: hostile manifest, partial uninstall, settings refresh, CRLF, edited AGENTS.md
+$h = NewDir; $hp = Join-Path $h 'proj'; New-Item -ItemType Directory (Join-Path $hp '.open-factory') | Out-Null
+$victim = Join-Path $h 'victim.txt'; [System.IO.File]::WriteAllText($victim, "victim`n")
+$vh = (Get-FileHash -LiteralPath $victim -Algorithm SHA256).Hash.ToLowerInvariant()
+$evil = "{`n  `"kit`": `"open-factory`",`n  `"files`": {`n    `"../victim.txt`": `"$vh`"`n  },`n  `"links`": [`n    `"../victim.txt:pointer`"`n  ],`n  `"gitignore`": false`n}`n"
+[System.IO.File]::WriteAllText((Join-Path $hp '.open-factory\manifest.json'), $evil)
+$null = RunU $hp
+Check 'uninstall ignores ../ manifest entries' (Test-Path -LiteralPath $victim)
+
+$u = NewDir; & $inst $u --tool claude *>&1 | Out-Null
+$k2 = NewDir; Copy-Item -Path (Join-Path $kit '*') -Destination $k2 -Recurse -Force
+$sj = Join-Path $k2 '.claude\settings.json'
+$j = Get-Content $sj -Raw | ConvertFrom-Json; $j.permissions.deny = @($j.permissions.deny) + 'Read(./zzz-secret)'
+[System.IO.File]::WriteAllText($sj, ($j | ConvertTo-Json -Depth 20))
+& (Join-Path $k2 'install.ps1') $u --tool claude *>&1 | Out-Null
+Check 'update refreshes an untouched settings.json' ((Get-Content (Join-Path $u '.claude\settings.json') -Raw).Contains('zzz-secret'))
+Check 'update takes no backup of the kit file' (-not (Test-Path (Join-Path $u '.claude\settings.json.factory-backup')))
+$null = RunU $u
+Check 'uninstall leaves no settings.json the user never had' (-not (Test-Path (Join-Path $u '.claude\settings.json')))
+
+$v = NewDir; & $inst $v --tool claude *>&1 | Out-Null
+[System.IO.File]::AppendAllText((Join-Path $v '.claude\settings.json'), ' ')
+$vout = & $inst $v -Uninstall *>&1 | Out-String
+Check 'modified settings.json kept with its guard scripts' ((Test-Path (Join-Path $v '.claude\settings.json')) -and (Test-Path (Join-Path $v '.claude\hooks\secret-guard.sh')) -and $vout.Contains('still run by a hook config'))
+
+$c = NewDir
+[System.IO.File]::WriteAllText((Join-Path $c 'AGENTS.md'), "# mine`r`n"); [System.IO.File]::WriteAllText((Join-Path $c 'CLAUDE.md'), "# mine`r`n"); [System.IO.File]::WriteAllText((Join-Path $c '.gitignore'), "target`r`n")
+& $inst $c --tool claude *>&1 | Out-Null
+& $inst $c -Uninstall *>&1 | Out-Null
+Check 'uninstall removes links from CRLF files' (-not ([System.IO.File]::ReadAllText((Join-Path $c 'CLAUDE.md')).Contains('open-factory')) -and -not ([System.IO.File]::ReadAllText((Join-Path $c 'AGENTS.md')).Contains('open-factory')))
+Check 'uninstall removes the .gitignore entry from a CRLF file' (-not ([System.IO.File]::ReadAllText((Join-Path $c '.gitignore')).Contains('settings.local')))
+
+$x = NewDir; & $inst $x --tool claude *>&1 | Out-Null
+[System.IO.File]::AppendAllText((Join-Path $x 'AGENTS.md'), "my rule`n")
+& $inst $x --tool claude *>&1 | Out-Null
+Check 'edited kit AGENTS.md gets no second contract' (-not (Test-Path (Join-Path $x '.agents\open-factory.md')))
+
 if ($script:fail) { exit 1 }
 exit 0

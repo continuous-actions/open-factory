@@ -70,7 +70,13 @@ if (Test-Path -LiteralPath $oldManifest -PathType Leaf) {
     elseif ($ml -ceq '  "gitignore": true') { $oldGitignore = $true }
   }
 }
-function Get-Sha256([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Get-Sha256([string]$path) { # hash with CR bytes removed, so a checkout with other line endings still matches
+  $b = [System.IO.File]::ReadAllBytes($path)
+  $l = New-Object 'System.Collections.Generic.List[byte]' $b.Length
+  foreach ($x in $b) { if ($x -ne 13) { $l.Add($x) } }
+  $h = [System.Security.Cryptography.SHA256]::Create()
+  try { return (($h.ComputeHash($l.ToArray()) | ForEach-Object { $_.ToString('x2') }) -join '') } finally { $h.Dispose() }
+}
 function Write-LinesLf([string]$path, [string[]]$lines) {
   $text = if ($lines.Count -gt 0) { ($lines -join "`n") + "`n" } else { '' }
   [System.IO.File]::WriteAllBytes($path, (New-Object System.Text.UTF8Encoding($false)).GetBytes($text))
@@ -78,73 +84,9 @@ function Write-LinesLf([string]$path, [string[]]$lines) {
 function Get-LinesLf([string]$path) {
   $t = [System.IO.File]::ReadAllText($path)
   $ls = @($t.Split("`n"))
-  if ($ls.Count -gt 0 -and $ls[$ls.Count - 1] -ceq '') { $ls = @($ls[0..($ls.Count - 2)]) }
+  if ($ls[$ls.Count - 1] -ceq '') { $ls = if ($ls.Count -gt 1) { @($ls[0..($ls.Count - 2)]) } else { @() } }
   return , $ls
 }
-
-if ($Uninstall) {
-  if (-not (Test-Path -LiteralPath $oldManifest -PathType Leaf)) { [Console]::Error.WriteLine("nothing to uninstall: $manifestRel not found in $dst (installed by an older installer? remove the kit files by hand)"); exit 1 }
-  $removed = 0; $keptAny = $false
-  foreach ($p in ($oldFiles.Keys | Sort-Object { $_ } -CaseSensitive)) {
-    $f = Join-Path $dst ($p -replace '/', '\')
-    $it = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
-    if ($null -eq $it) { continue }
-    if (($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or $it.PSIsContainer -or ((Get-Sha256 $f) -cne $oldFiles[$p])) { Write-Host "kept $p (modified since install)"; $keptAny = $true; continue }
-    Remove-Item -LiteralPath $f -Force; $removed++; Write-Host "removed $p"
-    if ($p -ceq '.claude/settings.json' -and (Test-Path -LiteralPath "$f.factory-backup" -PathType Leaf)) {
-      Move-Item -LiteralPath "$f.factory-backup" -Destination $f
-      Write-Host 'restored .claude/settings.json from .claude/settings.json.factory-backup'
-    }
-    $d = Split-Path -Parent $f
-    while ($d.Length -gt $dst.Length -and (Test-Path -LiteralPath $d -PathType Container) -and -not (Get-ChildItem -LiteralPath $d -Force | Select-Object -First 1)) {
-      Remove-Item -LiteralPath $d -Force; $d = Split-Path -Parent $d
-    }
-  }
-  foreach ($l in $oldLinks) {
-    $idx = $l.LastIndexOf(':'); $lf = $l.Substring(0, $idx); $style = $l.Substring($idx + 1)
-    $f = Join-Path $dst $lf
-    $it = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
-    if ($null -eq $it -or $it.PSIsContainer -or ($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
-    $ls = Get-LinesLf $f
-    if ($style -ceq 'import') { $out = @($ls | Where-Object { $_ -cne '@.agents/open-factory.md' }) }
-    else {
-      $s = -1; $e = -1
-      for ($i = 0; $i -lt $ls.Count; $i++) {
-        if ($s -lt 0 -and $ls[$i] -ceq '<!-- open-factory:start -->') { $s = $i }
-        if ($s -ge 0 -and $e -lt 0 -and $ls[$i] -ceq '<!-- open-factory:end -->') { $e = $i }
-      }
-      if ($s -lt 0 -or $e -lt 0) { $out = $ls }
-      else {
-        if ($s -gt 0 -and $ls[$s - 1] -ceq '') { $s-- }
-        $out = @(for ($i = 0; $i -lt $ls.Count; $i++) { if ($i -lt $s -or $i -gt $e) { $ls[$i] } })
-      }
-    }
-    Write-LinesLf $f $out
-    Write-Host "unlinked $lf from the kit contract"
-  }
-  $gif = Join-Path $dst '.gitignore'
-  if ($oldGitignore -and (Test-Path -LiteralPath $gif -PathType Leaf)) { Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $_ -cne '.claude/settings.local.json' }) }
-  Remove-Item -LiteralPath $oldManifest -Force
-  $md = Split-Path -Parent $oldManifest
-  if (-not (Get-ChildItem -LiteralPath $md -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $md -Force }
-  Write-Host "Uninstalled: removed $removed unmodified kit file(s)."
-  if ($keptAny) { Write-Host 'Files you changed were kept; delete them by hand if you no longer want them.' }
-  exit 0
-}
-$newEntries = [System.Collections.Hashtable]::new($ordinal)
-$newLinks = New-Object System.Collections.Generic.List[string]
-$script:giAdded = $false
-
-function Test-SameContent([string]$a, [string]$b) {
-  $ba = [System.IO.File]::ReadAllBytes($a); $bb = [System.IO.File]::ReadAllBytes($b)
-  if ($ba.Length -ne $bb.Length) { return $false }
-  for ($i = 0; $i -lt $ba.Length; $i++) { if ($ba[$i] -ne $bb[$i]) { return $false } }
-  return $true
-}
-
-$conflicts = New-Object System.Collections.Generic.List[string]
-$warnings = New-Object System.Collections.Generic.List[string]
-$utf8 = New-Object System.Text.UTF8Encoding($false)
 
 function Test-PathAny([string]$p) { $null -ne (Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue) }
 
@@ -173,6 +115,90 @@ function Test-SafeWrite([string]$rel) {
   $r = (Resolve-Full $p).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
   return $r.StartsWith($real + [System.IO.Path]::DirectorySeparatorChar, $cmp)
 }
+# Manifest entries are untrusted (a cloned repo can ship its own manifest): only plain relative paths inside the target.
+function Test-ValidRel([string]$p) { return ($p -and -not $p.StartsWith('/') -and -not $p.Contains('..') -and -not $p.Contains('\') -and -not $p.Contains('//')) }
+function Test-OwnPath([string]$p) { return ((Test-ValidRel $p) -and (Test-SafeWrite ($p -replace '/', '\'))) }
+
+if ($Uninstall) {
+  if (-not (Test-Path -LiteralPath $oldManifest -PathType Leaf)) { [Console]::Error.WriteLine("nothing to uninstall: $manifestRel not found in $dst (installed by an older installer? remove the kit files by hand)"); exit 1 }
+  if (-not (Test-SafeWrite $manifestRel) -or ((Get-Item -LiteralPath $oldManifest -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { [Console]::Error.WriteLine("refusing to uninstall: $manifestRel is, or sits inside, a symlink that leaves the target"); exit 1 }
+  $removed = 0; $keptAny = $false; $keepClaudeHooks = $false; $keepAgentHooks = $false
+  $sorted = @($oldFiles.Keys | Sort-Object { $_ } -CaseSensitive)
+  # a modified hook config that we keep still runs the guard scripts, so those stay too
+  foreach ($p in $sorted) {
+    if (-not (Test-OwnPath $p)) { continue }
+    $f = Join-Path $dst ($p -replace '/', '\')
+    $it = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    if ($null -eq $it -or $it.PSIsContainer -or ($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or ((Get-Sha256 $f) -ceq $oldFiles[$p])) { continue }
+    if ($p -ceq '.claude/settings.json') { $keepClaudeHooks = $true }
+    elseif (@('.codex/hooks.json', '.cursor/hooks.json', '.gemini/settings.json', '.github/hooks/open-factory.json') -ccontains $p) { $keepAgentHooks = $true }
+  }
+  foreach ($p in $sorted) {
+    if (-not (Test-OwnPath $p)) { [Console]::Error.WriteLine("ignored manifest entry '$p' (not a safe path inside the target)"); continue }
+    $f = Join-Path $dst ($p -replace '/', '\')
+    $it = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    if ($null -eq $it) { continue }
+    if (($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or $it.PSIsContainer -or ((Get-Sha256 $f) -cne $oldFiles[$p])) { Write-Host "kept $p (modified since install)"; $keptAny = $true; continue }
+    if (($keepClaudeHooks -and $p.StartsWith('.claude/hooks/')) -or ($keepAgentHooks -and $p.StartsWith('.agents/hooks/'))) { Write-Host "kept $p (still run by a hook config you modified)"; $keptAny = $true; continue }
+    Remove-Item -LiteralPath $f -Force; $removed++; Write-Host "removed $p"
+    if ($p -ceq '.claude/settings.json' -and (Test-Path -LiteralPath "$f.factory-backup" -PathType Leaf) -and (Test-SafeWrite '.claude\settings.json.factory-backup') -and -not ((Get-Item -LiteralPath "$f.factory-backup" -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+      Move-Item -LiteralPath "$f.factory-backup" -Destination $f
+      Write-Host 'restored .claude/settings.json from .claude/settings.json.factory-backup'
+    }
+    $d = Split-Path -Parent $f
+    while ($d.Length -gt $dst.Length -and (Test-Path -LiteralPath $d -PathType Container) -and -not (Get-ChildItem -LiteralPath $d -Force | Select-Object -First 1)) {
+      Remove-Item -LiteralPath $d -Force; $d = Split-Path -Parent $d
+    }
+  }
+  foreach ($l in $oldLinks) {
+    $idx = $l.LastIndexOf(':'); $lf = $l.Substring(0, $idx); $style = $l.Substring($idx + 1)
+    if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md') -cnotcontains $lf -or @('import', 'pointer') -cnotcontains $style) { [Console]::Error.WriteLine("ignored manifest link '$l'"); continue }
+    $f = Join-Path $dst $lf
+    $it = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    if ($null -eq $it -or $it.PSIsContainer -or ($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or -not (Test-SafeWrite $lf)) { continue }
+    $ls = Get-LinesLf $f
+    if ($style -ceq 'import') { $out = @($ls | Where-Object { $_.TrimEnd("`r") -cne '@.agents/open-factory.md' }) }
+    else {
+      $s = -1; $e = -1
+      for ($i = 0; $i -lt $ls.Count; $i++) {
+        if ($s -lt 0 -and $ls[$i].TrimEnd("`r") -ceq '<!-- open-factory:start -->') { $s = $i }
+        if ($s -ge 0 -and $e -lt 0 -and $ls[$i].TrimEnd("`r") -ceq '<!-- open-factory:end -->') { $e = $i }
+      }
+      if ($s -lt 0 -or $e -lt 0) { $out = $ls }
+      else {
+        if ($s -gt 0 -and $ls[$s - 1].TrimEnd("`r") -ceq '') { $s-- }
+        $out = @(for ($i = 0; $i -lt $ls.Count; $i++) { if ($i -lt $s -or $i -gt $e) { $ls[$i] } })
+      }
+    }
+    Write-LinesLf $f $out
+    Write-Host "unlinked $lf from the kit contract"
+  }
+  $gif = Join-Path $dst '.gitignore'
+  if ($oldGitignore -and (Test-Path -LiteralPath $gif -PathType Leaf) -and -not ((Get-Item -LiteralPath $gif -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Test-SafeWrite '.gitignore')) {
+    Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $_.TrimEnd("`r") -cne '.claude/settings.local.json' })
+  }
+  Remove-Item -LiteralPath $oldManifest -Force
+  $md = Split-Path -Parent $oldManifest
+  if (-not (Get-ChildItem -LiteralPath $md -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $md -Force }
+  Write-Host "Uninstalled: removed $removed unmodified kit file(s)."
+  if ($keptAny) { Write-Host 'Files you changed were kept; delete them by hand if you no longer want them.' }
+  exit 0
+}
+$newEntries = [System.Collections.Hashtable]::new($ordinal)
+$newLinks = New-Object System.Collections.Generic.List[string]
+$script:giAdded = $false
+
+function Test-SameContent([string]$a, [string]$b) {
+  $ba = [System.IO.File]::ReadAllBytes($a); $bb = [System.IO.File]::ReadAllBytes($b)
+  if ($ba.Length -ne $bb.Length) { return $false }
+  for ($i = 0; $i -lt $ba.Length; $i++) { if ($ba[$i] -ne $bb[$i]) { return $false } }
+  return $true
+}
+
+$conflicts = New-Object System.Collections.Generic.List[string]
+$warnings = New-Object System.Collections.Generic.List[string]
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
 function Block-Write([string]$rel) {
   $shown = $rel -replace '\\', '/'
   $warnings.Add("$shown is, or sits inside, a symlink that points outside the target, so the installer did not write it")
@@ -251,6 +277,7 @@ function Install-Contract([string]$rel, [string]$style) {
   $item = Get-Item -LiteralPath $f -Force
   if ($item.PSObject.Properties['LinkType'] -and $item.LinkType -and ([System.IO.File]::ReadAllText($f).Contains('open-factory'))) { return }
   if (Test-SameContent (Join-Path $src 'AGENTS.md') $f) { return }
+  if ($oldFiles[($rel -replace '\\', '/')]) { return }   # the kit installed this file and you edited it: it already carries the contract
   $text = [System.IO.File]::ReadAllText($f)
   if ($text.TrimEnd("`r", "`n") -ceq '@AGENTS.md') { return }
   Copy-Kit 'AGENTS.md' '.agents\open-factory.md'   # the kit contract, only written when an existing file needs a link to it
@@ -321,16 +348,20 @@ function Merge-ClaudeConfig {
   $oldSettings = $oldFiles['.claude/settings.json']
   $haveSettings = if (Test-Path -LiteralPath $ex -PathType Leaf) { Get-Sha256 $ex } else { $null }
   $ours = [bool]($oldSettings -and $haveSettings -and $haveSettings -ceq $oldSettings)
-  if (Test-SameContent $kit $ex) { Write-Host 'unchanged .claude/settings.json'; if ($ours) { $newEntries['.claude/settings.json'] = $haveSettings }; return }
+  if ($ours -and -not ((Get-Item -LiteralPath $ex -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { # the kit's own file, untouched since install: take the new kit version
+    if (Test-SameContent $kit $ex) { Write-Host 'unchanged .claude/settings.json' } else { Copy-Item -LiteralPath $kit -Destination $ex -Force; Write-Host 'updated .claude/settings.json' }
+    $newEntries['.claude/settings.json'] = Get-Sha256 $ex; return
+  }
+  if (Test-SameContent $kit $ex) { Write-Host 'unchanged .claude/settings.json'; return }
   $prog = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N') + '.jq')
   [System.IO.File]::WriteAllText($prog, $MergeFilter.Replace("`r", ''), $utf8)
   try { $merged = Invoke-JqRaw @('-s', '-f', $prog, $ex, $kit) } finally { Remove-Item -LiteralPath $prog -Force -ErrorAction SilentlyContinue }
   if ($null -ne $merged) {
     $old = [System.IO.File]::ReadAllBytes($ex)
-    if ([System.Linq.Enumerable]::SequenceEqual([byte[]]$old, [byte[]]$merged)) { Write-Host 'unchanged .claude/settings.json (kit guards already present)'; if ($ours) { $newEntries['.claude/settings.json'] = $haveSettings } }
+    if ([System.Linq.Enumerable]::SequenceEqual([byte[]]$old, [byte[]]$merged)) { Write-Host 'unchanged .claude/settings.json (kit guards already present)' }
     else {
-      # keep the backup of your original: only take a new one when this file is not our own earlier merge
-      if (-not (Test-Path -LiteralPath "$ex.factory-backup") -or -not $ours) { Copy-Item -LiteralPath $ex -Destination "$ex.factory-backup" -Force }
+      # keep the backup of your original: never replace it with a file that already carries kit hooks
+      if (-not (Test-Path -LiteralPath "$ex.factory-backup")) { Copy-Item -LiteralPath $ex -Destination "$ex.factory-backup" -Force }
       [System.IO.File]::WriteAllBytes($ex, [byte[]]$merged)
       $newEntries['.claude/settings.json'] = Get-Sha256 $ex
       Write-Host 'merged kit hooks and deny rules into .claude/settings.json (backup: .claude/settings.json.factory-backup)'
@@ -389,6 +420,7 @@ if ($hookTools.Count -gt 0) {
   }
 }
 if ($Workflow) {
+  if (-not $useClaude) { $warnings.Add('--workflow runs Claude Code in CI, but you did not install the claude tool: add --tool claude (CLAUDE.md, skills and hook guards) for it to work as designed.') }
   Copy-Kit '.github\workflows\factory.yml' '.github\workflows\factory.yml'
   Copy-Kit 'scripts\factory-publish.sh' 'scripts\factory-publish.sh'
   $warnings.Add("issue-to-PR workflow installed but NOT active until you: add the ANTHROPIC_API_KEY secret, create a 'factory' label, enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', and edit --allowedTools for your stack. See docs/issue-to-pr.md in the kit.")
@@ -445,7 +477,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
   $ErrorActionPreference = $prevEap
 }
 if ($inGit) {
-  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', '.open-factory', '.gitignore') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
+  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
   Write-Host "Next: commit the kit on its own (cd $dst && git add $($kitPaths -join ' ') && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 } else {
   Write-Host "Next: start your tool in $dst and describe an outcome."

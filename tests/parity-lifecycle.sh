@@ -13,16 +13,18 @@ k2="$tmp/kit2"; mkdir -p "$k2"; (cd "$kit" && tar --exclude=.git -cf - .) | (cd 
 printf '\n<!-- kit v2 -->\n' >> "$k2/.claude/agents/rust-specialist.md"
 printf '\n<!-- kit v2 -->\n' >> "$k2/.claude/agents/test-engineer.md"
 printf '\n<!-- kit v2 -->\n' >> "$k2/AGENTS.md"
+jq '.permissions.deny += ["Read(./zzz-secret)"]' "$k2/.claude/settings.json" > "$k2/s.json" && mv "$k2/s.json" "$k2/.claude/settings.json"
 sh_run() { bash "$1/install.sh" "${@:2}" >/dev/null 2>&1; }
 ps_run() { local ps="$1" k="$2" d="$3"; shift 3; "$ps" -NoProfile -ExecutionPolicy Bypass -File "$(winpath "$k/install.ps1")" "$(winpath "$d")" "$@" >/dev/null 2>&1; }
 setup() { # name dir
   case "$1" in
     plain) ;;
+    crlf) mkdir -p "$2"; printf '# mine\r\n' > "$2/AGENTS.md"; printf 'x\r\n' > "$2/CLAUDE.md"; printf 'target\r\n' > "$2/.gitignore";;
     mine) mkdir -p "$2/.claude"; printf '# mine\n' > "$2/AGENTS.md"; printf 'x\n' > "$2/CLAUDE.md"; printf 'target\n' > "$2/.gitignore"; printf '{"permissions":{"deny":["Bash(rm -rf /)"]}}\n' > "$2/.claude/settings.json";;
   esac
 }
 for ps in "${shells[@]}"; do
-for fx in plain mine; do
+for fx in plain mine crlf; do
   for tool in claude all; do
     name="$ps/$fx/$tool"
     a=$(mktemp -d); b=$(mktemp -d); setup "$fx" "$a"; setup "$fx" "$b"
@@ -41,6 +43,9 @@ for fx in plain mine; do
     step "update from a changed kit" --tool "$tool"
     KA="$kit"; KB="$kit"
     step "workflow opt-in" --tool "$tool" --workflow
+    if [ "$fx" = plain ] && [ "$tool" = all ]; then # a modified hook config: it and the guard scripts it runs are kept
+      printf ' ' >> "$a/.claude/settings.json"; printf ' ' >> "$b/.claude/settings.json"
+    fi
     step "uninstall" --uninstall
     rm -rf "$a" "$b"
   done

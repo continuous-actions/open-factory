@@ -8,6 +8,7 @@ root element when inlined) plus <name>.working.svg, .done.svg and .blocked.svg
 for use in <img> tags, where CSS and attributes of the host page cannot reach in.
 """
 import pathlib
+import xml.etree.ElementTree as ET
 
 INK = "#1c1633"
 OUT = pathlib.Path(__file__).resolve().parent.parent / "assets" / "agents"
@@ -68,7 +69,7 @@ CAST = {
     "pr-reviewer": (
         "Stamp", "Final say before anything merges", "#facc15", "#eab308",
         '<rect x="18" y="32" width="92" height="86" rx="30" fill="url(#GID)"/>',
-        f'<g fill="{INK}"><rect x="55" y="6" width="18" height="14" rx="6"/><rect x="40" y="18" width="48" height="10" rx="5"/></g></g>',
+        f'<g fill="{INK}"><rect x="55" y="6" width="18" height="14" rx="6"/><rect x="40" y="18" width="48" height="10" rx="5"/></g>',
         "",
     ),
     "dependency-scout": (
@@ -170,7 +171,7 @@ def build(name, forced=None):
         st = None if s == "idle" else s
         states += (f'<g class="of-s-{s}"><g class="of-eyes">{eyes(st)}</g>{mouth(st)}{BADGES.get(s, "")}'
                    f'{EXTRA.get(name, {}).get(s, "")}</g>')
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="{label}"{attr}>
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="{label}"{attr}>
 <title>{label}: {tag}</title>
 {STYLE}
 <defs><linearGradient id="GID" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{c1}"/><stop offset="1" stop-color="{c2}"/></linearGradient>
@@ -180,15 +181,17 @@ def build(name, forced=None):
 <g class="of-body">{back}{body}<ellipse cx="44" cy="46" rx="14" ry="7" fill="#fff" fill-opacity=".3" transform="rotate(-25 44 46)" filter="url(#GID-blur)"/>{states}{front}</g>
 </svg>
 """.replace("GID", gid)
+    ET.fromstring(svg)  # fail loudly on malformed output
+    return svg
 
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     rows = ["| Avatar | Agent | Role |", "| --- | --- | --- |"]
     for name, spec in CAST.items():
-        (OUT / f"{name}.svg").write_text(build(name))
+        (OUT / f"{name}.svg").write_bytes(build(name).encode())
         for s in ("working", "done", "blocked"):
-            (OUT / f"{name}.{s}.svg").write_text(build(name, s))
+            (OUT / f"{name}.{s}.svg").write_bytes(build(name, s).encode())
         rows.append(f'| <img src="assets/agents/{name}.svg" width="64" alt="{spec[0]}"> | **{spec[0]}** (`{name}`) | {spec[1]} |')
     note = "<!-- Paths are relative to the repo root; paste into the root README. -->\n"
     (OUT / "cast.md").write_text(note + "\n".join(rows) + "\n")

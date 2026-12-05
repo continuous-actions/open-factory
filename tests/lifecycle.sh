@@ -66,4 +66,48 @@ chk "--workflow warns that setup is needed" 'echo "$out" | grep -q "NOT active u
 chk "--workflow files are in the manifest" 'grep -q "workflows/factory.yml" "$d/.open-factory/manifest.json"'
 inst --uninstall "$d" >/dev/null 2>&1
 chk "uninstall removes the workflow" '[ ! -e "$d/.github/workflows/factory.yml" ]'
+
+# 6. a hostile manifest cannot point uninstall outside the target
+d="$tmp/h/proj"; mkdir -p "$d/.open-factory"; echo victim > "$tmp/h/victim.txt"; vh=$(sha256sum "$tmp/h/victim.txt" | cut -d' ' -f1)
+printf '{\n  "kit": "open-factory",\n  "files": {\n    "../victim.txt": "%s"\n  },\n  "links": [\n    "../victim.txt:pointer"\n  ],\n  "gitignore": false\n}\n' "$vh" > "$d/.open-factory/manifest.json"
+inst --uninstall "$d" >/dev/null 2>&1
+chk "uninstall ignores ../ manifest entries" '[ -f "$tmp/h/victim.txt" ] && [ "$(cat "$tmp/h/victim.txt")" = victim ]'
+# a symlinked folder is not followed out of the target
+d="$tmp/s/proj"; mkdir -p "$d" "$tmp/s/out"; inst --tool claude "$d" >/dev/null 2>&1
+mv "$d/.claude/hooks" "$tmp/s/out/hooks"; ln -s "$tmp/s/out/hooks" "$d/.claude/hooks"
+inst --uninstall "$d" >/dev/null 2>&1
+chk "uninstall does not delete through a symlinked folder" '[ -f "$tmp/s/out/hooks/secret-guard.sh" ]'
+# a planted manifest.json.tmp symlink is not written through
+d="$tmp/t/proj"; mkdir -p "$d/.open-factory"; echo keep > "$tmp/t/target"; ln -s "$tmp/t/target" "$d/.open-factory/manifest.json.tmp"
+inst --tool codex "$d" >/dev/null 2>&1
+chk "install does not write through a manifest.json.tmp symlink" '[ "$(cat "$tmp/t/target")" = keep ]'
+
+# 7. a kit settings.json that changes between versions does not leave kit hooks behind after uninstall
+d="$tmp/u"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1
+k2="$tmp/kit2"; mkdir -p "$k2"; (cd "$kit" && tar --exclude=.git -cf - .) | (cd "$k2" && tar xf -)
+jq '.permissions.deny += ["Read(./zzz-secret)"]' "$k2/.claude/settings.json" > "$k2/s.json" && mv "$k2/s.json" "$k2/.claude/settings.json"
+out=$(K="$k2" inst --tool claude "$d" 2>&1)
+chk "update refreshes an untouched settings.json" 'grep -q zzz-secret "$d/.claude/settings.json"'
+chk "update takes no backup of the kit's own file" '[ ! -e "$d/.claude/settings.json.factory-backup" ]'
+inst --uninstall "$d" >/dev/null 2>&1
+chk "uninstall leaves no settings.json the user never had" '[ ! -e "$d/.claude/settings.json" ]'
+
+# 8. a modified hook config keeps the guard scripts it runs
+d="$tmp/v"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1
+jq '.permissions.allow += ["Bash(ls)"]' "$d/.claude/settings.json" > "$tmp/v.json" && cp "$tmp/v.json" "$d/.claude/settings.json"
+out=$(inst --uninstall "$d" 2>&1)
+chk "modified settings.json is kept" '[ -f "$d/.claude/settings.json" ]'
+chk "guard scripts it runs are kept too" '[ -f "$d/.claude/hooks/secret-guard.sh" ] && echo "$out" | grep -q "still run by a hook config"'
+
+# 9. CRLF instruction files and .gitignore are cleaned up
+d="$tmp/w"; mkdir -p "$d"; printf '# mine\r\n' > "$d/AGENTS.md"; printf '# mine\r\n' > "$d/CLAUDE.md"; printf 'target\r\n' > "$d/.gitignore"
+inst --tool claude "$d" >/dev/null 2>&1
+inst --uninstall "$d" >/dev/null 2>&1
+chk "uninstall removes the import line from CRLF files" '! grep -q "open-factory" "$d/CLAUDE.md" && ! grep -q "open-factory" "$d/AGENTS.md"'
+chk "uninstall removes the .gitignore entry from a CRLF file" '! grep -q settings.local "$d/.gitignore"'
+
+# 10. editing a kit-installed AGENTS.md does not add a second contract on re-run
+d="$tmp/x"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1
+echo "my rule" >> "$d/AGENTS.md"; inst --tool claude "$d" >/dev/null 2>&1
+chk "edited kit AGENTS.md is not linked to a second contract" '[ ! -e "$d/.agents/open-factory.md" ]'
 exit $fail

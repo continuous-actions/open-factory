@@ -23,38 +23,71 @@ dst="$(cd "$dst" && pwd)"
 
 manifest=.open-factory/manifest.json
 old_manifest="$dst/$manifest"
-sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+sha256() { # hash with CR bytes removed, so a checkout with other line endings still matches
+  if command -v sha256sum >/dev/null 2>&1; then tr -d '\r' < "$1" | sha256sum | cut -d' ' -f1; else tr -d '\r' < "$1" | shasum -a 256 | cut -d' ' -f1; fi; }
 old_hash() { [ -f "$old_manifest" ] || return 0; { grep -F "    \"$1\": \"" "$old_manifest" || true; } | head -1 | sed 's/.*": "\([0-9a-f]*\)".*/\1/'; }
 manifest_files() { [ -f "$old_manifest" ] && sed -n 's/^    "\([^"]*\)": "\([0-9a-f]*\)",\{0,1\}$/\1 \2/p' "$old_manifest"; return 0; }
 manifest_links() { [ -f "$old_manifest" ] && sed -n 's/^    "\([^"]*:[a-z]*\)",\{0,1\}$/\1/p' "$old_manifest"; return 0; }
 
+# Never write through a symlink that leads outside the target: a cloned repo could plant one (for example
+# .claude/settings.json.factory-backup -> ~/.bashrc). A symlink that stays inside the target is fine.
+resolve() { # canonical path with symlinks followed; readlink -f is missing on macOS before 12.3
+  readlink -f "$1" 2>/dev/null && return 0
+  realpath "$1" 2>/dev/null && return 0
+  perl -MCwd -e 'print Cwd::abs_path(shift)' "$1" 2>/dev/null && return 0
+  if [ -d "$1" ] && [ ! -L "$1" ]; then (cd "$1" && pwd -P); return; fi
+  return 1
+}
+real="$(resolve "$dst")" || real="$(cd "$dst" && pwd -P)"   # same resolver as safe_write, so both agree (Git Bash: readlink -f and pwd -P differ)
+safe_write() { # target-relative path; true when its nearest existing ancestor (or itself) resolves inside the target
+  local p="$dst/$1" r
+  while [ ! -e "$p" ] && [ ! -L "$p" ]; do p="$(dirname "$p")"; done
+  r="$(resolve "$p")" || return 1
+  case "$r/" in "$real"/*) return 0;; *) return 1;; esac
+}
+# Manifest entries are untrusted (a cloned repo can ship its own .open-factory/manifest.json): only plain relative paths inside the target.
+valid_rel() { case "$1" in ""|/*|*..*|*\\*|*//*) return 1;; esac; return 0; }
 if [ "$uninstall" = 1 ]; then
   [ -f "$old_manifest" ] || { echo "nothing to uninstall: $manifest not found in $dst (installed by an older installer? remove the kit files by hand)" >&2; exit 1; }
-  rm_if_unmodified=0; kept_any=0
+  safe_write "$manifest" && [ ! -L "$old_manifest" ] || { echo "refusing to uninstall: $manifest is, or sits inside, a symlink that leaves the target" >&2; exit 1; }
+  removed=0; kept_any=0; keep_claude_hooks=0; keep_agent_hooks=0
+  # a modified hook config that we keep still runs the guard scripts, so those stay too
+  manifest_files > "$old_manifest.paths.$$" 2>/dev/null || true
   while read -r p h; do
+    valid_rel "$p" && safe_write "$p" && [ -f "$dst/$p" ] && [ ! -L "$dst/$p" ] && [ "$(sha256 "$dst/$p")" != "$h" ] || continue
+    case "$p" in .claude/settings.json) keep_claude_hooks=1;; .codex/hooks.json|.cursor/hooks.json|.gemini/settings.json|.github/hooks/open-factory.json) keep_agent_hooks=1;; esac
+  done < "$old_manifest.paths.$$"
+  rm -f "$old_manifest.paths.$$"
+  while read -r p h; do
+    if ! valid_rel "$p" || ! safe_write "$p"; then echo "ignored manifest entry '$p' (not a safe path inside the target)" >&2; continue; fi
     f="$dst/$p"
     [ -e "$f" ] || [ -L "$f" ] || continue
     if [ -L "$f" ] || [ "$(sha256 "$f")" != "$h" ]; then echo "kept $p (modified since install)"; kept_any=1; continue; fi
-    rm -f "$f"; rm_if_unmodified=$((rm_if_unmodified+1)); echo "removed $p"
-    if [ "$p" = .claude/settings.json ] && [ -f "$f.factory-backup" ]; then mv "$f.factory-backup" "$f"; echo "restored .claude/settings.json from .claude/settings.json.factory-backup"; fi
+    if { [ "$keep_claude_hooks" = 1 ] && case "$p" in .claude/hooks/*) true;; *) false;; esac; } || { [ "$keep_agent_hooks" = 1 ] && case "$p" in .agents/hooks/*) true;; *) false;; esac; }; then
+      echo "kept $p (still run by a hook config you modified)"; kept_any=1; continue
+    fi
+    rm -f "$f"; removed=$((removed+1)); echo "removed $p"
+    if [ "$p" = .claude/settings.json ] && [ -f "$f.factory-backup" ] && [ ! -L "$f.factory-backup" ] && safe_write .claude/settings.json.factory-backup; then mv "$f.factory-backup" "$f"; echo "restored .claude/settings.json from .claude/settings.json.factory-backup"; fi
     d="$(dirname "$p")"; while [ "$d" != . ] && rmdir "$dst/$d" 2>/dev/null; do d="$(dirname "$d")"; done
   done < <(manifest_files)
   while read -r l; do
     lf="${l%%:*}"; style="${l##*:}"; f="$dst/$lf"
-    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    case "$lf" in AGENTS.md|CLAUDE.md|GEMINI.md) ;; *) echo "ignored manifest link '$l'" >&2; continue;; esac
+    case "$style" in import|pointer) ;; *) echo "ignored manifest link '$l'" >&2; continue;; esac
+    [ -f "$f" ] && [ ! -L "$f" ] && safe_write "$lf" || continue
     tmp="$(mktemp)"
-    if [ "$style" = import ]; then grep -vxF "@.agents/open-factory.md" "$f" > "$tmp" || true
-    else awk '{l[NR]=$0} END{s=0;e=0;for(i=1;i<=NR;i++){if(!s&&l[i]=="<!-- open-factory:start -->")s=i;if(s&&!e&&l[i]=="<!-- open-factory:end -->")e=i}
-      if(!s||!e){for(i=1;i<=NR;i++)print l[i];exit}
+    if [ "$style" = import ]; then awk '{l=$0; sub(/\r$/,"",l)} l!="@.agents/open-factory.md"' "$f" > "$tmp"
+    else awk '{r[NR]=$0; l[NR]=$0; sub(/\r$/,"",l[NR])} END{s=0;e=0;for(i=1;i<=NR;i++){if(!s&&l[i]=="<!-- open-factory:start -->")s=i;if(s&&!e&&l[i]=="<!-- open-factory:end -->")e=i}
+      if(!s||!e){for(i=1;i<=NR;i++)print r[i];exit}
       if(s>1&&l[s-1]=="")s--
-      for(i=1;i<=NR;i++)if(i<s||i>e)print l[i]}' "$f" > "$tmp"; fi
+      for(i=1;i<=NR;i++)if(i<s||i>e)print r[i]}' "$f" > "$tmp"; fi
     cp "$tmp" "$f"; rm -f "$tmp"; echo "unlinked $lf from the kit contract"
   done < <(manifest_links)
-  if grep -qF '"gitignore": true' "$old_manifest" && [ -f "$dst/.gitignore" ]; then
-    tmp="$(mktemp)"; grep -vxF '.claude/settings.local.json' "$dst/.gitignore" > "$tmp" || true; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp"
+  if grep -qF '"gitignore": true' "$old_manifest" && [ -f "$dst/.gitignore" ] && [ ! -L "$dst/.gitignore" ] && safe_write .gitignore; then
+    tmp="$(mktemp)"; awk '{l=$0; sub(/\r$/,"",l)} l!=".claude/settings.local.json"' "$dst/.gitignore" > "$tmp"; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp"
   fi
   rm -f "$old_manifest"; rmdir "$dst/.open-factory" 2>/dev/null || true
-  echo "Uninstalled: removed $rm_if_unmodified unmodified kit file(s)."
+  echo "Uninstalled: removed $removed unmodified kit file(s)."
   [ "$kept_any" = 1 ] && echo "Files you changed were kept; delete them by hand if you no longer want them."
   exit 0
 fi
@@ -72,22 +105,6 @@ IFS=, read -r -a tool_list <<< "$tools"
 for t in "${tool_list[@]}"; do
   case "$t" in claude|codex|cursor|gemini|copilot) ;; *) echo "unknown tool: $t (use claude,codex,cursor,gemini,copilot,all,auto)" >&2; exit 1;; esac
 done
-# Never write through a symlink that leads outside the target: a cloned repo could plant one (for example
-# .claude/settings.json.factory-backup -> ~/.bashrc). A symlink that stays inside the target is fine.
-resolve() { # canonical path with symlinks followed; readlink -f is missing on macOS before 12.3
-  readlink -f "$1" 2>/dev/null && return 0
-  realpath "$1" 2>/dev/null && return 0
-  perl -MCwd -e 'print Cwd::abs_path(shift)' "$1" 2>/dev/null && return 0
-  if [ -d "$1" ] && [ ! -L "$1" ]; then (cd "$1" && pwd -P); return; fi
-  return 1
-}
-real="$(resolve "$dst")" || real="$(cd "$dst" && pwd -P)"   # same resolver as safe_write, so both agree (Git Bash: readlink -f and pwd -P differ)
-safe_write() { # target-relative path; true when its nearest existing ancestor (or itself) resolves inside the target
-  local p="$dst/$1" r
-  while [ ! -e "$p" ] && [ ! -L "$p" ]; do p="$(dirname "$p")"; done
-  r="$(resolve "$p")" || return 1
-  case "$r/" in "$real"/*) return 0;; *) return 1;; esac
-}
 refuse() { warn "$1 is, or sits inside, a symlink that points outside the target, so the installer did not write it"; echo "skipped $1 (symlink leads outside the target)"; }
 has() { local t; for t in "${tool_list[@]}"; do [ "$t" = "$1" ] && return 0; done; return 1; }
 
@@ -138,6 +155,7 @@ link_contract() { # target-relative file, style: import|pointer
   fi
   cmp -s "$src/AGENTS.md" "$f" && return 0
   [ "$(cat "$f")" = "@AGENTS.md" ] && return 0
+  [ -n "$(old_hash "$1")" ] && return 0   # the kit installed this file and you edited it: it already carries the contract
   copy AGENTS.md .agents/open-factory.md   # the kit contract, only written when an existing file needs a link to it
   if [ "$2" = import ]; then
     grep -qxF "@.agents/open-factory.md" "$f" && return 0
@@ -157,6 +175,10 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one 
     [ -f "$f" ] && [ "$(jq -r '.disableAllHooks // false' "$f" 2>/dev/null)" = true ] && warn "${f#"$dst"/} sets disableAllHooks: all hooks, including the kit's guards, are OFF until you remove it"
   done
   local old have; old="$(old_hash .claude/settings.json)"; have="$(sha256 "$ex")"
+  if [ -n "$old" ] && [ "$have" = "$old" ] && [ ! -L "$ex" ]; then # the kit's own file, untouched since install (merged or copied): take the new kit version
+    if cmp -s "$kit" "$ex"; then echo "unchanged .claude/settings.json"; else cp "$kit" "$ex"; echo "updated .claude/settings.json"; fi
+    record .claude/settings.json "$(sha256 "$ex")"; return
+  fi
   if cmp -s "$kit" "$ex"; then echo "unchanged .claude/settings.json"; if [ "$have" = "$old" ]; then record .claude/settings.json "$have"; fi; return; fi
   tmp="$(mktemp)"
   if jq -s '
@@ -181,8 +203,8 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one 
       }' "$ex" "$kit" > "$tmp" 2>/dev/null; then
     if cmp -s "$tmp" "$ex"; then echo "unchanged .claude/settings.json (kit guards already present)"; if [ "$have" = "$old" ]; then record .claude/settings.json "$have"; fi
     else
-      # keep the backup of your original: only take a new one when this file is not our own earlier merge
-      if [ ! -e "$ex.factory-backup" ] || [ "$have" != "$old" ]; then cp "$ex" "$ex.factory-backup"; fi
+      # keep the backup of your original: never replace it with a file that already carries kit hooks
+      if [ ! -e "$ex.factory-backup" ]; then cp "$ex" "$ex.factory-backup"; fi
       cp "$tmp" "$ex"; record .claude/settings.json "$(sha256 "$ex")"; echo "merged kit hooks and deny rules into .claude/settings.json (backup: .claude/settings.json.factory-backup)"; fi
   else
     cp "$kit" "$ex.factory-new"
@@ -240,6 +262,7 @@ if [ -n "$hook_tools" ]; then
   done
 fi
 if [ "$workflow" = 1 ]; then
+  has claude || warn "--workflow runs Claude Code in CI, but you did not install the claude tool: add --tool claude (CLAUDE.md, skills and hook guards) for it to work as designed."
   copy .github/workflows/factory.yml .github/workflows/factory.yml
   copy scripts/factory-publish.sh scripts/factory-publish.sh
   safe_exec scripts/factory-publish.sh
@@ -257,13 +280,14 @@ done; all_tools="${all_tools#,}"
 grep -qF '"gitignore": true' "$old_manifest" 2>/dev/null && gi_added=1
 if safe_write "$manifest"; then
   mkdir -p "$dst/.open-factory"
+  mtmp="$(mktemp "$dst/.open-factory/manifest.XXXXXX")"
   {
     printf '{\n  "kit": "open-factory",\n  "version": "%s",\n  "tools": "%s",\n  "files": {\n' "$kit_version" "$all_tools"
     awk 'NR>1{printf ",\n"} {printf "    \"%s\": \"%s\"", $1, $2} END{if(NR)printf "\n"}' "$new_entries.sorted"
     printf '  },\n  "links": ['
     if [ -s "$new_links.sorted" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$new_links.sorted"; fi
     printf '],\n  "gitignore": %s\n}\n' "$([ "$gi_added" = 1 ] && echo true || echo false)"
-  } > "$dst/$manifest.tmp" && mv "$dst/$manifest.tmp" "$dst/$manifest"
+  } > "$mtmp" && chmod 644 "$mtmp" && mv "$mtmp" "$dst/$manifest"
 fi
 rm -f "$new_entries.sorted" "$new_links.sorted"
 
@@ -281,7 +305,7 @@ if [ ${#warnings[@]} -gt 0 ]; then
 fi
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
 if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
-  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh .open-factory .gitignore; do [ -e "$dst/$p" ] && kit+=("$p"); done
+  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh .open-factory .gitignore .github/workflows/factory.yml scripts/factory-publish.sh; do [ -e "$dst/$p" ] && kit+=("$p"); done
   echo "Next: commit the kit on its own (cd $dst && git add ${kit[*]} && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 else
   echo "Next: start your tool in $dst and describe an outcome."

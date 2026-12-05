@@ -13,6 +13,8 @@
   <p align="center">
     A drop-in kit that turns your AI into a task-autonomous engineering team lead.
     <br />
+    <sub><b>In plain words:</b> you describe a change; AI agents plan it, build it, check it, have a separate AI review it and report back, usually as a pull request. Built for Rust projects. A developer installs it once. Alpha, and no license yet (see <a href="#license">License</a>).</sub>
+    <br />
     <a href="docs/README.md"><strong>Explore the docs »</strong></a>
     <br />
     <br />
@@ -61,13 +63,19 @@
 
 You give direction. Open Factory's agents investigate the repo, delegate to specialists, implement, run the checks, get an independent review and hand back a report that says what was verified and what was not. It asks you only about ambiguous product behavior, scope growth, destructive or external actions, and consequential architecture choices.
 
-Why another kit? Most agent frameworks ask you to adopt a runtime, a methodology or a service. Open Factory is a small set of plain files you can read in ten minutes. See the [comparison](docs/comparison.md) with BMAD-METHOD, Spec Kit, claude-code-action, Ruflo and OpenHands.
+Why another kit? Most agent frameworks ask you to adopt a runtime, a methodology or a service. Open Factory is a small set of plain files you can read in an afternoon. See the [comparison](docs/comparison.md) with BMAD-METHOD, Spec Kit, claude-code-action, Ruflo, Agent Canvas (formerly OpenHands), Claude Code Review and Cline Kanban.
 
 ### What is a software factory?
 
 A software factory is a development setup that turns a request into verified, reviewed software through a repeatable pipeline, with people setting direction and approving the result instead of doing each step by hand. The name borrows from manufacturing: standard stations, quality gates at the end of each, and a record of what happened.
 
+<details>
+<summary>Where the idea comes from</summary>
+
 - **Origins.** The idea dates to the late 1960s, when R. W. Bemer (General Electric) and M. D. McIlroy (AT&T) proposed factory-style software production. Hitachi is credited with first labelling a software organization a factory, in 1969, and System Development Corporation tried it in the US in the mid-1970s. Michael Cusumano's [historical overview](https://dspace.mit.edu/handle/1721.1/48050) is the standard reference. Later work, such as Greenfield and Short's book *Software Factories* (2004), recast it around patterns, models and tooling.
+
+</details>
+
 - **Then versus now.** The classic factories relied on human teams, reusable components and heavy process. Today's version replaces the stations with AI agents: one plans, specialists implement, others test and review.
 - **What a factory needs.** A contract the agents read (when to ask, what done means), specialist roles with limited tools, verification commands, independent review that does not trust the author, mechanical guards for rules that cannot have exceptions, and caps on time and spend.
 
@@ -115,12 +123,17 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 | Tool | Instructions | Skills | Agents | Path rules | Hook guards |
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes | yes | enforced (hooks and deny rules) |
-| Codex | yes | yes | yes | none from the kit | hooks (secret, panic, fmt); unverified live; trust once with `/hooks` |
-| Cursor | yes | yes | yes | yes | hooks; unverified live |
-| Gemini CLI | yes | yes | yes | no | hooks (secret, panic, fmt); unverified live |
-| Copilot | yes | yes | yes | yes | secret guard only; unverified live |
+| Codex | yes | yes | yes | no (`rules-src/` is there to read) | hooks, unverified live |
+| Cursor | yes | yes | yes | yes | hooks, unverified live |
+| Gemini CLI | yes | yes | yes | no | hooks, unverified live |
+| Copilot | yes | yes | yes | yes | secret guard only, unverified live |
 
-Hooks on the other tools run the same guard scripts through a small wrapper, but they have only been checked against each tool's docs, binaries and a smoke test, never inside a live session, so treat them as a safety net and not a guarantee. A rule with no hook is written in the instructions only: agents are told to follow it but nothing blocks a break. Read-only reviewer roles are limited by tool lists on Claude Code, and (per the docs, unverified at runtime) on Gemini CLI, Copilot and Cursor (`readonly`); on Codex they rely on the prompt. Tool details come from each tool's docs as of Dec 2026; Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI. See [adapters/README.md](adapters/README.md).
+<details>
+<summary>Caveats for each tool</summary>
+
+Hooks on the other tools run the same guard scripts through a small wrapper, but they have only been checked against each tool's docs, binaries and a smoke test, never inside a live session, so treat them as a safety net and not a guarantee. A rule with no hook is written in the instructions only: agents are told to follow it but nothing blocks a break. Read-only reviewer roles are limited by tool lists on Claude Code, and (per the docs, unverified at runtime) on Gemini CLI, Copilot and Cursor (`readonly`); on Codex they rely on the prompt. Tool details come from each tool's docs as of Dec 2026; Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI. See [adapters/README.md](adapters/README.md). On Codex, trust the hooks once with `/hooks`. "Unverified live" means not yet tested inside a real session.
+
+</details>
 
 <sub>All diagrams are generated from the text files in [`assets/diagrams/`](assets/diagrams/); re-render with `assets/diagrams/render.sh`.</sub>
 
@@ -147,20 +160,25 @@ Hooks on the other tools run the same guard scripts through a small wrapper, but
 
 ### Installation
 
-Choose one method, not both: with both, the hooks fire twice.
+Pick **one** of these two methods (using both makes the hooks fire twice), then do step 3.
 
-1. Installer
-   ```sh
-   git clone https://github.com/continuous-actions/open-factory
-   ./open-factory/install.sh --tool auto /path/to/your/rust-project
-   ```
-   `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects `claude`, `codex`, `cursor` and `gemini` on your PATH or as existing folders, and Copilot by an existing `.github/instructions/`, and falls back to `claude`. `AGENTS.md` and `scripts/factory-check.sh` (a tool-neutral gate for CI or pre-commit) always install. Each thing has one source: Claude Code gets `.claude/skills` and `.claude/rules`; the other tools get `.agents/skills`, and Codex and Gemini also get `rules-src/`. Hook configs and guard scripts for the chosen tools install too (`.agents/hooks/` and each tool's hook config). Existing files are never overwritten: conflicts land beside them as `*.factory-new`, an existing `.claude/settings.json` is merged (backup kept), an existing `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` gets a pointer to `.agents/open-factory.md`, and for the Claude Code adapter `.gitignore` gets one line appended. The installer prints a WARNING if a guard could not be activated.
-2. Or, as a Claude Code plugin
-   ```
-   /plugin marketplace add continuous-actions/open-factory
-   /plugin install open-factory@open-factory
-   ```
-3. Start your tool in the project (for example `claude`) and ask for something.
+**Option A: installer (any tool)**
+```sh
+git clone https://github.com/continuous-actions/open-factory
+./open-factory/install.sh --tool auto /path/to/your/rust-project
+```
+- `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects tools on your PATH or as existing folders (Copilot by an existing `.github/instructions/`) and falls back to `claude`; name the tool if you want to be sure.
+- Always installed: `AGENTS.md` (the contract) and `scripts/factory-check.sh` (a gate for CI or pre-commit). Claude Code also gets `.claude/skills` and `.claude/rules`; the other tools get `.agents/skills`, and Codex and Gemini also get `rules-src/`. Guard scripts and each tool's hook config install for the chosen tools.
+- It never overwrites your files. Conflicts are saved beside them as `*.factory-new`; an existing `.claude/settings.json` is merged (backup kept); an existing `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` gets a pointer to `.agents/open-factory.md`; the Claude adapter appends one line to `.gitignore`.
+- It prints a WARNING if a guard could not be activated, and the list of files to commit.
+
+**Option B: Claude Code plugin**
+```
+/plugin marketplace add continuous-actions/open-factory
+/plugin install open-factory@open-factory
+```
+
+**Step 3.** Review and commit the new files (`git status`), start your tool in the project (for example `claude`) and ask for something.
 
 The plugin is Claude Code only and provides the agents, skills and hooks (not `scripts/factory-check.sh`). For the contract (`AGENTS.md`/`CLAUDE.md`), path rules and the `.env` deny rules, use the installer or copy those files. With either method the hooks need `jq`.
 
@@ -173,7 +191,11 @@ Describe an outcome, not steps:
 
 > Add retry with backoff to the HTTP client in `crates/platform`. It must not affect `crates/core`.
 
+(The crate names are an example from the layout the kit suggests; use your own.)
+
 The factory plans, implements, runs `cargo fmt`, `clippy` and the tests (plus the wasm check when your project targets WASM), asks independent reviewers to attack the change, and reports. Checks it did not run are marked UNVERIFIED.
+
+**Already have a codebase with old `unwrap()` calls?** The hooks only flag lines the agent changes, so old code never blocks it. For the CI and pre-commit gate, use `bash scripts/factory-check.sh --changed` instead of the default `--all`: it scans only the lines you changed since `main`. Fmt and clippy still cover the whole project (add `--quick` to skip clippy until the old code is clean). In CI, check out with `fetch-depth: 0`.
 
 For overnight or CI runs, cap the run and protect `main`:
 
@@ -183,12 +205,14 @@ claude -p "<task>" --max-turns 50 --max-budget-usd 10
 
 ### Quickstart for non-developers
 
-You do not need to write code. You need someone to install the kit once (a developer teammate can do it in a minute, using the steps above). After that:
+You do not need to write code. You need someone to install the kit once (a developer teammate can do it in a few minutes, using the steps above). After that:
 
 1. **Describe what you want in plain words.** Say what should change, where you will see it, and how you will know it works. Example: "On the checkout page, show the delivery date under the total. Done when the existing tests pass and a new test covers it. Open a pull request and put your report in its description: what you checked, what is UNVERIFIED, and what the reviewer found."
 2. **Let it work.** The agent plans, builds and runs the checks. For significant changes it has a second agent try to break the result. It stops to ask if something is unclear, risky or out of scope, and your tool may also ask permission for some actions.
 3. **Read the report.** If you asked for a pull request (step 1), the report is in its description: what changed, what was checked, and anything marked UNVERIFIED (not checked). The [PR review runbook](docs/runbooks/review-a-pr.md) has a six-point checklist.
 4. **Approve or ask for changes.** Once a developer turns on branch protection for your main branch (required checks, required review, no direct pushes; see [unattended runs](docs/unattended.md)), nothing reaches it without your approval unless you start the agent's `land-pr` merge yourself.
+
+**Words you will see:** *pull request (PR)*: a proposed change for people to review before it is merged. *UNVERIFIED*: a check the agent did not or could not run. *Hooks*: small scripts that stop the agent from doing risky things, such as writing secrets. *Branch protection*: a GitHub setting that blocks changes to `main` until checks and a review pass. *Independent review*: a separate AI agent that did not write the change, not a person. *CI*: automatic checks that run on every pull request.
 
 **If the first result is weak, retry instead of arguing.** Note what was wrong in one sentence and start again with a sharper prompt. A short fresh retry usually beats a long back-and-forth. See [Write a prompt that works](docs/runbooks/prompting.md).
 

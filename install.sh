@@ -30,10 +30,28 @@ IFS=, read -r -a tool_list <<< "$tools"
 for t in "${tool_list[@]}"; do
   case "$t" in claude|codex|cursor|gemini|copilot) ;; *) echo "unknown tool: $t (use claude,codex,cursor,gemini,copilot,all,auto)" >&2; exit 1;; esac
 done
+real="$(cd "$dst" && pwd -P)"
+# Never write through a symlink that leads outside the target: a cloned repo could plant one (for example
+# .claude/settings.json.factory-backup -> ~/.bashrc). A symlink that stays inside the target is fine.
+resolve() { # canonical path with symlinks followed; readlink -f is missing on macOS before 12.3
+  readlink -f "$1" 2>/dev/null && return 0
+  realpath "$1" 2>/dev/null && return 0
+  perl -MCwd -e 'print Cwd::abs_path(shift)' "$1" 2>/dev/null && return 0
+  if [ -d "$1" ] && [ ! -L "$1" ]; then (cd "$1" && pwd -P); return; fi
+  return 1
+}
+safe_write() { # target-relative path; true when its nearest existing ancestor (or itself) resolves inside the target
+  local p="$dst/$1" r
+  while [ ! -e "$p" ] && [ ! -L "$p" ]; do p="$(dirname "$p")"; done
+  r="$(resolve "$p")" || return 1
+  case "$r/" in "$real"/*) return 0;; *) return 1;; esac
+}
+refuse() { warn "$1 is, or sits inside, a symlink that points outside the target, so the installer did not write it"; echo "skipped $1 (symlink leads outside the target)"; }
 has() { local t; for t in "${tool_list[@]}"; do [ "$t" = "$1" ] && return 0; done; return 1; }
 
 copy() { # kit-relative source path, target-relative path
   local rel="$1" out="$dst/$2"
+  if ! safe_write "$2" || ! safe_write "$2.factory-new"; then refuse "$2"; return; fi
   case "$2" in AGENTS.md|CLAUDE.md|GEMINI.md) # instruction files: never leave a .factory-new, link_contract wires them up instead
     if [ -e "$out" ] || [ -L "$out" ]; then echo "kept existing $2"; return; fi;; esac
   mkdir -p "$(dirname "$out")"
@@ -60,6 +78,7 @@ append_line() { # file, line: append the line unless the file already has it, ne
 link_contract() { # target-relative file, style: import|pointer
   local f="$dst/$1"
   [ -e "$f" ] || return 0
+  safe_write "$1" || { refuse "$1"; return 0; }
   if [ -L "$f" ]; then # a symlink (e.g. CLAUDE.md -> AGENTS.md): the target is linked by its own call
     local t; t=$(readlink -f "$f" 2>/dev/null) || return 0
     [ -f "$t" ] && grep -qF "open-factory" "$t" && return 0
@@ -79,6 +98,10 @@ link_contract() { # target-relative file, style: import|pointer
 merge_settings() { # merge the kit's .claude/settings.json into an existing one (union of deny rules, append missing hooks)
   local ex="$dst/.claude/settings.json" kit="$src/.claude/settings.json" tmp
   if [ ! -e "$ex" ]; then copy .claude/settings.json .claude/settings.json; return; fi
+  if ! safe_write .claude/settings.json || ! safe_write .claude/settings.json.factory-backup || ! safe_write .claude/settings.json.factory-new; then refuse .claude/settings.json; return; fi
+  for f in "$ex" "$dst/.claude/settings.local.json"; do
+    [ -f "$f" ] && [ "$(jq -r '.disableAllHooks // false' "$f" 2>/dev/null)" = true ] && warn "${f#"$dst"/} sets disableAllHooks: all hooks, including the kit's guards, are OFF until you remove it"
+  done
   if cmp -s "$kit" "$ex"; then echo "unchanged .claude/settings.json"; return; fi
   tmp="$(mktemp)"
   if jq -s '
@@ -89,13 +112,15 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one 
         permissions: (($e.permissions // {}) * {deny: (((($e.permissions.deny // []) - $stale) + ($k.permissions.deny // [])) | unique)}),
         hooks: (reduce ($k.hooks | keys[]) as $ev (($e.hooks // {});
           # an existing kit entry (same command) gains any matcher tools the kit added since (e.g. Bash)
-          .[$ev] = (((.[$ev] // []) | map(. as $x |
+          ((.[$ev] // []) | map(. as $x |
               ((($k.hooks[$ev] // []) | map(select(.hooks[0].command == $x.hooks[0].command and .matcher != null)) | first) // null) as $kk
               | if $kk != null and $x.matcher != null
                 then ($x.matcher | split("|")) as $a | ($kk.matcher | split("|")) as $b | .matcher = (($a + ($b - $a)) | join("|"))
-                else . end))
-            + [ $k.hooks[$ev][]
-            | select((.hooks[0].command) as $c | ((($e.hooks[$ev] // []) | map(.hooks[]?.command)) | index($c) | not)) ])))
+                else . end)) as $w
+          # append a kit entry unless an entry with the same matcher already runs the same command (a decoy entry with
+          # another matcher that merely lists the command does not count)
+          | .[$ev] = ($w + [ $k.hooks[$ev][]
+            | select(. as $kx | ($w | map(select(.matcher == $kx.matcher) | .hooks[]?.command) | index($kx.hooks[0].command)) == null) ])))
       }' "$ex" "$kit" > "$tmp" 2>/dev/null; then
     if cmp -s "$tmp" "$ex"; then echo "unchanged .claude/settings.json (kit guards already present)"
     else cp "$ex" "$ex.factory-backup"; cp "$tmp" "$ex"; echo "merged kit hooks and deny rules into .claude/settings.json (backup: .claude/settings.json.factory-backup)"; fi
@@ -116,16 +141,17 @@ link_contract AGENTS.md pointer
 [ "$nonclaude" = 1 ] && copy_tree .agents ".agents/"
 if has codex || has gemini; then copy_tree rules-src "rules-src/"; fi
 copy scripts/factory-check.sh scripts/factory-check.sh   # tool-neutral gate for CI and pre-commit
-chmod +x "$dst/scripts/factory-check.sh" 2>/dev/null || true
+safe_exec() { local f="$dst/$1"; [ -f "$f" ] && [ ! -L "$f" ] && safe_write "$1" && chmod +x "$f"; return 0; }   # chmod only files that really live in the target
+safe_exec scripts/factory-check.sh
 
 if has claude; then
   copy CLAUDE.md CLAUDE.md
   link_contract CLAUDE.md import
   merge_settings
   for d in agents skills hooks rules; do copy_tree ".claude/$d" ".claude/$d/"; done
-  chmod +x "$dst"/.claude/hooks/*.sh 2>/dev/null || true
-  touch "$dst/.gitignore"
-  if ! grep -qxF '.claude/settings.local.json' "$dst/.gitignore"; then
+  for h in "$dst"/.claude/hooks/*.sh; do safe_exec ".claude/hooks/${h##*/}"; done
+  if ! safe_write .gitignore; then refuse .gitignore
+  elif touch "$dst/.gitignore" && ! grep -qxF '.claude/settings.local.json' "$dst/.gitignore"; then
     # make sure the last line ends with a newline so we never glue onto an existing entry
     [ -s "$dst/.gitignore" ] && [ -n "$(tail -c1 "$dst/.gitignore")" ] && printf '\n' >> "$dst/.gitignore"
     echo '.claude/settings.local.json' >> "$dst/.gitignore"
@@ -144,7 +170,7 @@ for t in codex cursor gemini copilot; do
 done
 if [ -n "$hook_tools" ]; then
   for h in secret-guard rust-panic-check fmt-check; do copy ".claude/hooks/$h.sh" ".agents/hooks/$h.sh"; done
-  chmod +x "$dst"/.agents/hooks/*.sh 2>/dev/null || true
+  for h in "$dst"/.agents/hooks/*.sh; do safe_exec ".agents/hooks/${h##*/}"; done
   command -v jq >/dev/null || warn "jq is required by the hook guards; install it (without it the secret guard blocks file access, and on Copilot every tool call)."
 fi
 if [ -n "$hook_tools" ]; then

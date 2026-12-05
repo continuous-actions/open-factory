@@ -14,7 +14,9 @@ chk "env.example allowed"    secret-guard.sh '{"tool_input":{"file_path":"/p/.en
 chk "anthropic key blocked"  secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","content":"k=sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}' 2
 chk "plain code allowed"     secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","content":"fn main(){}"}}' 0
 chk "multiedit secret"       secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","edits":[{"new_string":"AKIAABCDEFGHIJKLMNOP"}]}}' 2
-d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+# The cleanup trap uses its own readonly variable so a test that reuses `d` (or any loop variable) can never make it delete the wrong directory.
+OF_TMP=$(mktemp -d) || exit 1; readonly OF_TMP; trap 'rm -rf "$OF_TMP"' EXIT
+d=$OF_TMP
 printf '#[cfg(test)]\nuse x::y;\nfn a(){ b.unwrap(); }\n' > "$d/y.rs"
 printf '/// a.unwrap()\nfn a(){ b.unwrap(); } // factory:allow-panic: invariant\n#[cfg(test)]\nmod t { fn z(){ q.unwrap(); } }\n' > "$d/z.rs"
 chk "panic flagged"          rust-panic-check.sh "{\"tool_input\":{\"file_path\":\"$d/y.rs\"}}" 2
@@ -83,6 +85,23 @@ if [ "$(sed -n 1p "$b/CLAUDE.md")" = "my rules" ] && grep -qxF '@.agents/open-fa
   && grep -q 'open-factory:start' "$b/AGENTS.md" && [ -f "$b/.agents/open-factory.md" ] && [ ! -e "$b/CLAUDE.md.factory-new" ] \
   && jq -e '(.permissions.deny | index("Read(./secrets/**)")) and (.permissions.deny | index("Read(./.env)")) and ([.hooks.PreToolUse[].hooks[].command] | any(. == "echo hi")) and ([.hooks.PreToolUse[].hooks[].command] | any(test("secret-guard")))' "$b/.claude/settings.json" >/dev/null \
   && [ "$(jq '.hooks.PreToolUse | length' "$b/.claude/settings.json")" = 2 ]; then echo "ok   brownfield install"; else echo "FAIL brownfield install"; fail=1; fi
+# symlinks that lead outside the target are never written through
+sy="$d/sym"; out="$d/sym-outside"; mkdir -p "$sy/.claude" "$out"; printf 'victim\n' > "$out/rc"; printf 'keep\n' > "$out/gi"
+printf '{"permissions":{"deny":[]}}' > "$sy/.claude/settings.json"; ln -s "$out/rc" "$sy/.claude/settings.json.factory-backup"; ln -s "$out/gi" "$sy/.gitignore"; ln -s "$out" "$sy/.claude/hooks"
+bash install.sh --tool claude "$sy" >/dev/null 2>&1
+if [ "$(cat "$out/rc")" = victim ] && [ "$(cat "$out/gi")" = keep ] && [ "$(find "$out" -type f | wc -l)" -eq 2 ]; then echo "ok   installer does not write through symlinks that leave the target"; else echo "FAIL installer wrote through a symlink"; fail=1; fi
+# an old macOS has no readlink -f: the installer must still install (it falls back to realpath, perl or pwd -P)
+shim="$d/shim"; mkdir -p "$shim"
+# shellcheck disable=SC2016  # the shim script's own $1 and $@ are literal here
+printf '#!/bin/sh\n[ "$1" = "-f" ] && exit 1\nexec /usr/bin/readlink "$@"\n' > "$shim/readlink"; chmod +x "$shim/readlink"
+mac="$d/oldmac"; mkdir -p "$mac"; PATH="$shim:$PATH" bash install.sh --tool claude "$mac" >/dev/null 2>&1
+if [ -f "$mac/AGENTS.md" ] && [ -f "$mac/.claude/settings.json" ] && [ -x "$mac/.claude/hooks/secret-guard.sh" ]; then echo "ok   installer works without readlink -f"; else echo "FAIL installer without readlink -f"; fail=1; fi
+# a decoy entry with another matcher must not stop the kit guard being added, and disableAllHooks is called out
+dc="$d/decoy"; mkdir -p "$dc/.claude"
+# shellcheck disable=SC2016
+printf '{"disableAllHooks":true,"hooks":{"PreToolUse":[{"matcher":"NoSuchTool","hooks":[{"type":"command","command":"true"},{"type":"command","command":"bash \\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/secret-guard.sh"}]}]}}' > "$dc/.claude/settings.json"
+dcout=$(bash install.sh --tool claude "$dc" 2>&1)
+if jq -e '[.hooks.PreToolUse[] | select(.matcher != "NoSuchTool") | .hooks[].command] | any(test("secret-guard"))' "$dc/.claude/settings.json" >/dev/null && printf '%s' "$dcout" | grep -q disableAllHooks; then echo "ok   decoy matcher does not hide the kit guard; disableAllHooks warned"; else echo "FAIL decoy or disableAllHooks"; fail=1; fi
 # upgrade: an older kit install gains the Bash matcher and drops the deny rules that blocked .env.example
 up="$d/upgrade"; mkdir -p "$up/.claude"
 # shellcheck disable=SC2016  # literal $CLAUDE_PROJECT_DIR belongs in the JSON
@@ -104,4 +123,12 @@ chk "stop hook: no Cargo.toml" fmt-check.sh '{}' 0
 echo custom > "$t/.claude/rules/rust.md"; bash install.sh "$t" >/dev/null 2>&1
 if [ "$(cat "$t/.claude/rules/rust.md")" = custom ] && [ -f "$t/.claude/rules/rust.md.factory-new" ]; then echo "ok   no clobber"; else echo "FAIL no clobber"; fail=1; fi
 if jq -e . .claude/settings.json >/dev/null; then echo "ok   settings json"; else echo "FAIL settings json"; fail=1; fi
+# run-evidence doc: example record is valid JSON with the required keys; both audit-deliver copies cite it
+if python3 -I -c "
+import json,re
+r=json.loads(re.search(r'\`\`\`json\n(.*?)\`\`\`',open('docs/run-evidence.md').read(),re.S).group(1))
+assert {'goal','status','acceptance','checks','reviews','usage'}<=r.keys() and r['status'] in ('built','blocked')
+assert all(c['result'] in ('PASS','FAIL','UNVERIFIED','N/A') for c in r['checks'])
+" 2>/dev/null; then echo "ok   run-evidence example"; else echo "FAIL run-evidence example"; fail=1; fi
+for sk in .agents .claude; do if grep -q 'run-evidence.md' "$sk/skills/audit-deliver/SKILL.md"; then echo "ok   $sk audit-deliver cites run evidence"; else echo "FAIL $sk audit-deliver run evidence"; fail=1; fi; done
 exit $fail

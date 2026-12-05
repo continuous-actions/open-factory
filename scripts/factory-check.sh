@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # Tool-neutral Open Factory gate: works from any shell, CI or git hook, with or without an agent tool.
-# Usage: scripts/factory-check.sh [--staged|--all] [--quick] [--max-allow N] [--install-hook]
-#   --all (default)  check every tracked and untracked Rust file
+# Usage: scripts/factory-check.sh [--staged|--all|--changed [BASE]] [--quick] [--max-allow N] [--install-hook]
+#   --all (default)  check every line of every tracked and untracked Rust file
 #   --staged         check only files staged for commit (for a pre-commit hook)
+#   --changed [BASE] check only lines changed since the merge-base with BASE (default origin/main, main or master), plus
+#                    uncommitted and untracked files: for repos with old panics you have not cleaned up yet (use in CI)
 #   --quick          skip clippy (fmt and the panic scan still run)
 #   --max-allow N    fail if the project holds more than N `factory:allow-panic` markers
 #   --install-hook   write .git/hooks/pre-commit that runs `--staged --quick` (never overwrites an existing hook)
+# --changed and --staged scope only the panic scan; fmt and clippy always cover the whole workspace (use --quick to skip clippy).
+#   In CI, --changed needs history back to the base (fetch-depth: 0); on pushes to main use --changed HEAD^.
 # Checks: production panics in Rust (same scanner the agent hooks use; markers need a reason),
 # `cargo fmt --check` and `cargo clippy -D warnings` (the workspace `[workspace.lints.clippy]` table is the real gate).
 set -u
-mode=all; quick=0; maxallow=""
+mode=all; quick=0; maxallow=""; base=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --staged) mode=staged;; --all) mode=all;; --quick) quick=1;;
+    --changed) mode=changed; case "${2:-}" in ''|-*) ;; *) base="$2"; shift;; esac;;
     --max-allow) maxallow="${2:-}"; case "$maxallow" in ''|*[!0-9]*) echo "--max-allow needs a number" >&2; exit 1;; esac; shift;;
     --install-hook)
       git rev-parse --show-toplevel >/dev/null 2>&1 || { echo "not a git repository" >&2; exit 1; }
@@ -20,10 +25,9 @@ while [ $# -gt 0 ]; do
       hook=$(git rev-parse --git-path hooks/pre-commit); case "$hook" in /*) ;; *) hook="$PWD/$hook";; esac
       [ -e "$hook" ] && { echo "$hook already exists; add this line yourself: bash scripts/factory-check.sh --staged --quick" >&2; exit 1; }
       mkdir -p "$(dirname "$hook")"
-      cat > "$hook" <<HOOK
-#!/usr/bin/env bash
-cd "\$(git rev-parse --show-toplevel)/${prefix}" && exec bash scripts/factory-check.sh --staged --quick
-HOOK
+      # the sub-directory goes in single-quoted by printf %q, so a folder name like 'a$(cmd)' is data, not code
+      # shellcheck disable=SC2016  # the $(...) is meant to be literal in the generated hook
+      printf '#!/usr/bin/env bash\ncd "$(git rev-parse --show-toplevel)"/%q && exec bash scripts/factory-check.sh --staged --quick\n' "${prefix:-.}" > "$hook"
       chmod +x "$hook"; echo "installed $hook"; exit 0;;
     -h|--help) sed -n 2,10p "$0"; exit 0;;
     *) echo "unknown option: $1" >&2; exit 1;;
@@ -37,10 +41,25 @@ for d in "$here/../.claude/hooks" "$here/../.agents/hooks" "$PWD/.claude/hooks" 
 root=$PWD   # the project is the directory you run from (a subdirectory of a repo works)
 export CLAUDE_PROJECT_DIR="$root"
 fail=0
+unset OPEN_FACTORY_FULL_SCAN OPEN_FACTORY_DIFF_BASE   # never inherit scan scope from the caller
+# The agent hook only flags changed lines (so old code never blocks an agent). As a gate, --all means everything,
+# --changed means lines changed since the base, --staged means lines changed since HEAD.
+case "$mode" in all) export OPEN_FACTORY_FULL_SCAN=1;; esac
 if git rev-parse --git-dir >/dev/null 2>&1; then
-  if [ "$mode" = staged ]; then files=$(git -c core.quotePath=false diff --cached --name-only --relative --diff-filter=ACMR 2>/dev/null)
+  if [ "$mode" = changed ]; then
+    mb=""
+    if [ -n "$base" ]; then mb=$(git merge-base "$base" HEAD 2>/dev/null) || mb=""
+    else for b in origin/main main master; do mb=$(git merge-base "$b" HEAD 2>/dev/null) && [ -n "$mb" ] && break; mb=""; done; fi
+    if [ -z "$mb" ]; then
+      echo "factory-check: --changed could not find a base (tried ${base:-origin/main, main, master}); pass one: --changed origin/<branch>" >&2
+      [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ] && echo "factory-check: this clone is shallow; fetch more history (CI: actions/checkout with fetch-depth: 0)" >&2
+      exit 1
+    fi
+    export OPEN_FACTORY_DIFF_BASE=$mb
+    files=$({ git -c core.quotePath=false diff --name-only --relative --diff-filter=ACMR "$mb" -- .; git -c core.quotePath=false ls-files --others --exclude-standard -- .; } 2>/dev/null | sort -u)
+  elif [ "$mode" = staged ]; then files=$(git -c core.quotePath=false diff --cached --name-only --relative --diff-filter=ACMR 2>/dev/null)
   else files=$({ git -c core.quotePath=false ls-files -- .; git -c core.quotePath=false ls-files --others --exclude-standard -- .; } 2>/dev/null | sort -u); fi
-elif [ "$mode" = staged ]; then echo "factory-check: --staged needs a git repository" >&2; exit 1
+elif [ "$mode" != all ]; then echo "factory-check: --$mode needs a git repository" >&2; exit 1
 else files=$(find . -name '*.rs' -not -path './target/*' | sed 's#^\./##'); fi
 rs=$(printf '%s\n' "$files" | grep '\.rs$' || true)
 

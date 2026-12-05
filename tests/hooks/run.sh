@@ -49,6 +49,16 @@ t "backslash Windows path C:\\p\\.env.example allowed" $S '{"tool_input":{"file_
 t "Grep path .env blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"/p/.env"}}' 2 "\.env"
 t "Grep path sub/.env.local blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"/p/sub/.env.local"}}' 2 "\.env"
 t "Grep dir allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"/p/src"}}' 0
+t "Grep glob .env blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":".env","output_mode":"content"}}' 2 "off-limits"
+t "Grep glob **/.en? blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"**/.en?"}}' 2 "glob"
+t "Grep glob *.env blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"*.env"}}' 2 "off-limits|glob"
+t "Grep ordinary glob allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"**/*.rs","path":"/p/src"}}' 0
+t "Grep on the .ssh directory blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"BEGIN","path":"/home/u/.ssh"}}' 2 "off-limits"
+t "Grep glob bracket trick blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"**/.e[n]v"}}' 2 "glob"
+t "Grep glob upper-case blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":".Env*"}}' 2 "glob|off-limits"
+t "Grep glob into .ssh blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":".ssh/**","path":"/home/u"}}' 2 "ssh"
+t "Grep glob on id_rsa_helper.rs allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"id_rsa_helper.rs"}}' 0
+t "Grep glob .envrc.example allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":".envrc.example"}}' 0
 t "Grep no path allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K"}}' 0
 t "secret inside .env.example still blocked" $S "{\"tool_input\":{\"file_path\":\"/p/.env.example\",\"content\":\"k=AKIAABCDEFGHIJKLMNOP\"}}" 2 "secret"
 t "notebook_path .env blocked" $S '{"tool_input":{"notebook_path":"/p/.env"}}' 2 "\.env"
@@ -242,6 +252,8 @@ if command -v git >/dev/null; then
   gr; if [ "$rc" = 0 ]; then ok "diff-aware: unchanged tracked file with old unwrap passes"; else bad "diff-aware unchanged" "rc=$rc $err"; fi
   printf 'fn old() { a.unwrap(); }\nfn keep() {}\nfn new() { b.expect("x"); }\n' > "$gp/src/lib.rs"
   gr; if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:3' && ! printf '%s' "$err" | grep -q 'lib.rs:1'; then ok "diff-aware: only the new line is flagged"; else bad "diff-aware new line" "rc=$rc $err"; fi
+  gr OPEN_FACTORY_DIFF_BASE=--output=/tmp/x; if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:1'; then ok "diff base starting with - is ignored (full scan)"; else bad "option-looking diff base" "rc=$rc $err"; fi
+  gr OPEN_FACTORY_DIFF_BASE=nosuchref; if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:1'; then ok "invalid diff base falls back to a full scan"; else bad "invalid diff base" "rc=$rc $err"; fi
   gr OPEN_FACTORY_FULL_SCAN=1; if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:1'; then ok "diff-aware: OPEN_FACTORY_FULL_SCAN=1 flags old lines too"; else bad "full scan" "rc=$rc $err"; fi
   printf 'fn old() { a.unwrap(); }\nfn keep() {}\nfn new() { b.unwrap_or(1); }\n' > "$gp/src/lib.rs"
   gr; if [ "$rc" = 0 ]; then ok "diff-aware: clean new line passes despite old unwrap"; else bad "clean new line" "rc=$rc $err"; fi
@@ -277,7 +289,7 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: retry does not block forever on parse error" "$tmp/c1" 0 "" '{"stop_hook_active":true}'
   printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
   chkf "fmt: stop_hook_active=true re-runs tests so a fix is verified" "$tmp/c1" 2 "cargo test" '{"stop_hook_active":true}' OPEN_FACTORY_STOP_CHECKS=test
-  rm -f "$tmp"/open-factory-stop-*
+  rm -rf "${TMPDIR:-/tmp}/open-factory-$(id -u)"
   rm "$tmp/c1/src/lib.rs"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/main.rs"
   mkdir -p "$tmp/c1/src/bin"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/bin/new.rs"; printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
   chkf "fmt: untracked unformatted .rs blocks" "$tmp/c1" 2 "cargo fmt --check"
@@ -302,10 +314,18 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: tests run by default and block on a failing test" "$tmp/c5" 2 "cargo test"
   chkf "fmt: STOP_CHECKS=none opts out" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=none
   chkf "fmt: empty STOP_CHECKS opts out" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=
-  rm -f "${TMPDIR:-/tmp}"/open-factory-stop-*
+  rm -rf "${TMPDIR:-/tmp}/open-factory-$(id -u)"
   for _ in 1 2 3; do rf "$tmp/c5" '{"stop_hook_active":true}'; done
   chkf "fmt: after 3 blocks a retry is let through" "$tmp/c5" 0 "" '{"stop_hook_active":true}'
-  rm -f "${TMPDIR:-/tmp}"/open-factory-stop-*
+  rm -rf "${TMPDIR:-/tmp}/open-factory-$(id -u)"
+  # a planted counter file is data: it is never evaluated, and a non-number counts as zero
+  odir="${TMPDIR:-/tmp}/open-factory-$(id -u)"; mkdir -m 700 "$odir" 2>/dev/null || true
+  ck=$(printf '%s' "$tmp/c5" | cksum | cut -d' ' -f1)
+  # shellcheck disable=SC2016  # the $(...) is deliberately literal
+  printf 'a[$(touch %s/PWNED)]\n' "$tmp" > "$odir/stop-$ck"
+  chkf "fmt: a planted counter file still blocks (not trusted)" "$tmp/c5" 2 "cargo test" '{"stop_hook_active":true}'
+  [ ! -e "$tmp/PWNED" ] && ok "fmt: a planted counter file is not evaluated" || bad "fmt counter evaluated" "PWNED exists"
+  rm -rf "$odir"
   # a two-crate workspace: a failing test in an untouched crate must not block a change in the other
   mkdir -p "$tmp/ws/a/src" "$tmp/ws/b/src"; ( cd "$tmp/ws" && git init -q . && git config user.email t@t && git config user.name t &&
     printf '[workspace]\nmembers=["a","b"]\nresolver="2"\n' > Cargo.toml &&
@@ -426,7 +446,21 @@ w "codex: apply_patch with a secret blocked"      codex secret "$(cj apply_patch
 w "codex: removing a secret line is allowed"      codex secret "$(cj apply_patch "$patch_removed_secret")" 0
 w "codex: clean apply_patch allowed"              codex secret "$(cj apply_patch "$patch_ok")" 0
 w "codex: Write .env blocked"                     codex secret "$(cj Write '{"file_path":"/p/.env","content":"x"}')" 2 "" "\.env"
-w "codex: Bash command ignored by file guard"     codex secret "$(cj Bash '{"command":"cat .env"}')" 0
+w "codex: Bash cat .env blocked"                  codex secret "$(cj Bash '{"command":"cat .env"}')" 2 "" "\.env"
+w "codex: harmless Bash command allowed"          codex secret "$(cj Bash '{"command":"git status"}')" 0
+w "codex: Bash heredoc mentioning patch markers is judged as a command" codex secret "$(cj Bash "$(jq -Rn --arg s $'cat <<EOF\n*** Add File: x\nEOF' '{command:$s}')")" 0
+w "codex: array-form Bash command is scanned" codex secret "$(cj Bash '{"command":["bash","-lc","cat .env"]}')" 2 "" "\.env"
+w "copilot: write_bash input is scanned" copilot secret '{"toolName":"write_bash","toolArgs":{"sessionId":"1","input":"cat .env\n"}}' 2 '"permissionDecision":"deny"'
+w "copilot: powershell CRLF command is scanned" copilot secret "$(jq -n --arg c $'cat .env\r\n' '{toolName:"powershell",toolArgs:{command:$c}}')" 2 '"permissionDecision":"deny"'
+w "codex: cargo test credentials is allowed" codex secret "$(cj Bash '{"command":"cargo test credentials"}')" 0
+w "cursor: negated .env glob (exclude) is allowed" cursor secret '{"hook_event_name":"preToolUse","tool_name":"Grep","tool_input":{"pattern":"x","glob":"!**/.env*"}}' 0 '"permission":"allow"'
+w "cursor: Grep pattern .env with a .rs glob is allowed" cursor secret '{"hook_event_name":"preToolUse","tool_name":"Grep","tool_input":{"pattern":"\\.env","glob":"*.rs"}}' 0 '"permission":"allow"'
+w "gemini: glob tool pattern .env* blocked" gemini secret '{"tool_name":"glob","tool_input":{"pattern":"**/.env*"}}' 2 "" "\.env"
+w "gemini: read_many_files exclude .env is allowed" gemini secret '{"tool_name":"read_many_files","tool_input":{"include":["src/**"],"exclude":[".env"]}}' 0
+w "copilot: bash cat .env denied"                 copilot secret '{"toolName":"bash","toolArgs":"{\"command\":\"cat .env\"}"}' 2 '"permissionDecision":"deny"' "\.env"
+w "cursor: Shell source .env denied"              cursor secret "$(printf '{"hook_event_name":"preToolUse","tool_name":"Shell","tool_input":{"command":"source .env"}}')" 2 '"permission":"deny"'
+w "cursor: Grep with a .env glob denied"          cursor secret "$(printf '{"hook_event_name":"preToolUse","tool_name":"Grep","tool_input":{"pattern":"x","glob":".env*"}}')" 2 '"permission":"deny"'
+w "cursor: Grep for the word credentials is not blocked" cursor secret "$(printf '{"hook_event_name":"preToolUse","tool_name":"Grep","tool_input":{"pattern":"credentials","glob":"*.rs"}}')" 0 '"permission":"allow"'
 w "codex: allow emits nothing on stdout"          codex secret "$(cj apply_patch "$patch_ok")" 0 '^$'
 w "codex: PostToolUse flags unwrap in patched .rs" codex panic "$(printf '{"hook_event_name":"PostToolUse","cwd":"%s","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\\n*** Update File: src/lib.rs\\n*** End Patch"}}' "$wp")" 2 "" "lib.rs"
 w "codex: PostToolUse clean .rs passes"           codex panic "$(printf '{"hook_event_name":"PostToolUse","cwd":"%s","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\\n*** Update File: src/ok.rs\\n*** End Patch"}}' "$wp")" 0
@@ -439,6 +473,8 @@ gt "gemini: replace with secret blocked" secret "{\"hook_event_name\":\"BeforeTo
 gt "gemini: read_file normal allowed" secret '{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"file_path":"/p/a.rs"}}' 0
 gt "gemini: read_file absolute_path .env blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"absolute_path":"/p/.env"}}' 2 '\.env'
 gt "gemini: read_many_files paths[] with .env blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"read_many_files","tool_input":{"paths":["a.rs",".env"]}}' 2 '\.env'
+gt "gemini: run_shell_command cat .env blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"run_shell_command","tool_input":{"command":"cat .env"}}' 2 '\.env'
+gt "gemini: read_many_files include .env* blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"read_many_files","tool_input":{"include":[".env*"]}}' 2 'glob|\.env'
 gt "gemini: AfterTool flags unwrap" panic "{\"hook_event_name\":\"AfterTool\",\"tool_name\":\"write_file\",\"tool_input\":{\"file_path\":\"$wp/src/lib.rs\"}}" 2 'lib.rs'
 gt "gemini: AfterAgent no Rust changes passes" fmt '{"hook_event_name":"AfterAgent","stop_hook_active":false}' 0
 # Cursor: preToolUse / beforeReadFile need an explicit allow object (failClosed); postToolUse/stop feed back as JSON
@@ -531,6 +567,43 @@ fcout=$(cd "$fcp/sub/examples/x" && bash "$FC" --all 2>&1); rc=$?
 [ "$rc" = 1 ] && ok "factory-check runs from a project subdirectory" || bad "subdirectory project" "rc=$rc $fcout"
 fc --all --max-allow abc; [ "$rc" = 1 ] && ok "factory-check validates --max-allow" || bad "max-allow validation" "rc=$rc"
 fc --install-hook; [ "$rc" = 1 ] && ok "install-hook never overwrites an existing hook" || bad "install-hook clobber" "rc=$rc"
+# committed production panics are found by --all even though nothing differs from HEAD (a clean CI checkout)
+cc="$tmp/fc-clean"; mkdir -p "$cc/src" "$cc/.claude/hooks"; cp "$H"/*.sh "$cc/.claude/hooks/"; printf 'fn a() { b.unwrap(); }\n' > "$cc/src/lib.rs"
+( cd "$cc" && git init -q . && git config user.email t@t && git config user.name t && git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+ccout=$(cd "$cc" && bash "$FC" --all --quick 2>&1); ccrc=$?
+[ "$ccrc" = 1 ] && ok "factory-check --all flags a committed unwrap on a clean checkout" || bad "factory-check clean checkout" "rc=$ccrc $ccout"
+# a sub-directory name is data in the generated pre-commit hook, never code
+# shellcheck disable=SC2016  # the $(...) is deliberately literal
+inj='sub$(touch INJECTED)'
+ih="$tmp/fc-inj"; mkdir -p "$ih/$inj/scripts" "$ih/$inj/.claude/hooks"; ( cd "$ih" && git init -q . && git config user.email t@t && git config user.name t ) >/dev/null 2>&1
+cp "$FC" "$ih/$inj/scripts/"; cp "$H"/*.sh "$ih/$inj/.claude/hooks/"; printf 'fn a() {}\n' > "$ih/$inj/x.rs"
+( cd "$ih/$inj" && bash scripts/factory-check.sh --install-hook >/dev/null 2>&1 && git add -A && git -c commit.gpgsign=false commit -qm x >/dev/null 2>&1 )
+[ ! -e "$ih/INJECTED" ] && [ ! -e "$ih/$inj/INJECTED" ] && ok "install-hook does not execute the folder name" || bad "install-hook injection" "INJECTED exists"
+# --changed: brownfield mode only judges files changed since the base
+brf="$tmp/brf"; mkdir -p "$brf/src"; ( cd "$brf" && git init -q -b main . && git config user.email t@t && git config user.name t && git config core.hooksPath "$brf/.git/hooks" ) >/dev/null 2>&1
+cp "$FX/unwrap.rs" "$brf/src/old.rs"; ( cd "$brf" && git add -A && git -c commit.gpgsign=false commit -qm base && git checkout -q -b feature ) >/dev/null 2>&1
+mkdir -p "$brf/scripts" "$brf/.claude/hooks"; cp "$FC" "$brf/scripts/"; cp "$H"/*.sh "$brf/.claude/hooks/"
+fcb() { fcout=$(cd "$brf" && bash "$FC" "$@" 2>&1); rc=$?; }
+fcb --all;  [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'old.rs' && ok "brownfield: --all flags an old panic" || bad "brownfield --all" "rc=$rc $fcout"
+fcb --changed main; [ "$rc" = 0 ] && ok "brownfield: --changed ignores untouched old files" || bad "brownfield --changed clean" "rc=$rc $fcout"
+cp "$FX/clean.rs" "$brf/src/new.rs"; printf 'fn q() { x.unwrap(); }\n' >> "$brf/src/new.rs"
+fcb --changed main; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'new.rs' && ! printf '%s' "$fcout" | grep -q 'old.rs' && ok "brownfield: --changed flags only the new panic" || bad "brownfield --changed new" "rc=$rc $fcout"
+fcb --changed nosuchbase; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'could not find a base' && ok "--changed with an unknown base fails clearly" || bad "--changed bad base" "rc=$rc $fcout"
+printf 'fn old2() { y.unwrap(); }\n' >> "$brf/src/old.rs"; ( cd "$brf" && git add -A && git -c commit.gpgsign=false commit -qm more ) >/dev/null 2>&1
+fcb --changed main; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'old.rs:2' && ! printf '%s' "$fcout" | grep -q 'old.rs:1:' && ok "brownfield: --changed flags a panic added in a committed change on the branch" || bad "brownfield committed change" "rc=$rc $fcout"
+fcb --changed; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'old.rs:2' && ok "--changed with no BASE finds main" || bad "--changed default base" "rc=$rc $fcout"
+fcb --changed --quick; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'old.rs:2' && ok "--changed --quick does not take --quick as the base" || bad "--changed --quick" "rc=$rc $fcout"
+printf 'fn old9() { z.unwrap(); }\n' >> "$brf/src/old.rs"
+fcb --changed main; printf '%s' "$fcout" | grep -q 'old.rs:3' && ok "--changed flags an uncommitted new panic in an old file" || bad "--changed uncommitted" "rc=$rc $fcout"
+( cd "$brf" && git checkout -q -- src/old.rs ) >/dev/null 2>&1
+fcout=$(cd "$brf" && OPEN_FACTORY_FULL_SCAN=1 bash "$FC" --changed main 2>&1); printf '%s' "$fcout" | grep -q 'old.rs:1:' && bad "caller FULL_SCAN leaked" "$fcout" || ok "--changed ignores a leaked OPEN_FACTORY_FULL_SCAN"
+# the installed copy of the script runs (claude-only and codex-only installs find the right scanner)
+for tl in claude codex; do
+  ip="$tmp/ip-$tl"; mkdir -p "$ip/src"; ( cd "$ip" && git init -q . ) >/dev/null 2>&1
+  bash "$ROOT/install.sh" --tool "$tl" "$ip" >/dev/null 2>&1; cp "$FX/unwrap.rs" "$ip/src/lib.rs"
+  iout=$(cd "$ip" && bash scripts/factory-check.sh --all 2>&1); irc=$?
+  if [ "$irc" = 1 ] && printf '%s' "$iout" | grep -q 'lib.rs:1'; then ok "installed factory-check works in a --tool $tl install"; else bad "installed factory-check ($tl)" "rc=$irc $iout"; fi
+done
 inst2="$tmp/inst2"; mkdir -p "$inst2"; bash "$ROOT/install.sh" --tool codex "$inst2" >/dev/null 2>&1
 [ -x "$inst2/scripts/factory-check.sh" ] && ok "installer ships scripts/factory-check.sh (works from .agents/hooks)" || bad "installer factory-check" "missing"
 

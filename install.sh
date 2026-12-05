@@ -82,10 +82,18 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one 
   tmp="$(mktemp)"
   if jq -s '
       .[0] as $e | .[1] as $k |
+      # old kit rules that also denied .env.example; the kit now names the real secret files instead
+      ["Read(./.env.*)","Read(**/.env.*)","Edit(./.env.*)","Edit(**/.env.*)","Write(./.env.*)","Write(**/.env.*)"] as $stale |
       $e * {
-        permissions: (($e.permissions // {}) * {deny: ((($e.permissions.deny // []) + ($k.permissions.deny // [])) | unique)}),
+        permissions: (($e.permissions // {}) * {deny: (((($e.permissions.deny // []) - $stale) + ($k.permissions.deny // [])) | unique)}),
         hooks: (reduce ($k.hooks | keys[]) as $ev (($e.hooks // {});
-          .[$ev] = ((.[$ev] // []) + [ $k.hooks[$ev][]
+          # an existing kit entry (same command) gains any matcher tools the kit added since (e.g. Bash)
+          .[$ev] = (((.[$ev] // []) | map(. as $x |
+              ((($k.hooks[$ev] // []) | map(select(.hooks[0].command == $x.hooks[0].command and .matcher != null)) | first) // null) as $kk
+              | if $kk != null and $x.matcher != null
+                then ($x.matcher | split("|")) as $a | ($kk.matcher | split("|")) as $b | .matcher = (($a + ($b - $a)) | join("|"))
+                else . end))
+            + [ $k.hooks[$ev][]
             | select((.hooks[0].command) as $c | ((($e.hooks[$ev] // []) | map(.hooks[]?.command)) | index($c) | not)) ])))
       }' "$ex" "$kit" > "$tmp" 2>/dev/null; then
     if cmp -s "$tmp" "$ex"; then echo "unchanged .claude/settings.json (kit guards already present)"

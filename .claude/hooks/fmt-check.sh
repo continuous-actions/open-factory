@@ -15,7 +15,6 @@ cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 unset GIT_DIFF_OPTS
 proj=$PWD
-ed=$(sed -n 's/^[[:space:]]*edition[[:space:]]*=[[:space:]]*"\([0-9]*\)".*/\1/p' Cargo.toml | head -1)
 cd "$top" || exit 0   # git paths below are all relative to the repo top
 G="git -c core.quotePath=false -c diff.interHunkContext=0"
 changed=$({ $G diff --name-only --diff-filter=d HEAD 2>/dev/null; $G ls-files --others --exclude-standard 2>/dev/null; } | grep '\.rs$' | sort -u)
@@ -40,7 +39,9 @@ $changed
 EOT
 [ ${#files[@]} -gt 0 ] || exit 0
 
-out=$(rustfmt --check --color never --edition "${ed:-2021}" "${files[@]}" 2>&1); rc=$?
+out=$(cd "$proj" && cargo fmt --all -- --check --color never 2>&1); rc=$?
+toplog=$(pwd -P)   # cargo prints canonical paths; map them back to $top
+[ "$toplog" != "$top" ] && out=$(printf '%s\n' "$out" | sed "s#^Diff in $toplog/#Diff in $top/#")
 if [ "$rc" -ne 0 ]; then
   # keep only hunks whose removed/added lines touch changed lines of a changed file
   export SPEC="$spec"

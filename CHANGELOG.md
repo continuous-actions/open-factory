@@ -24,7 +24,7 @@ First release. Open Factory is a plug-and-play autonomous software factory kit f
 - Universal design: `AGENTS.md` canonical, with thin adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot (#12). Tool limits are emitted for Gemini and Copilot agents (#39, #43).
 
 ### Security
-- Deny rules cover nested `.env`, `.env.*` and `.envrc`; the secret guard also checks Grep paths and protects its own files (#38). Note: `**/.env.*` also denies nested `.env.example`; edit those by hand.
+- Deny rules cover nested `.env`, `.env.*` and `.envrc`; the secret guard also checks Grep paths and protects its own files (#38). (Superseded in the next release: the deny rules now name the real secret files so `.env.example` stays readable.)
 
 ### Fixed
 - Hooks are diff-aware: `rust-panic-check` and `fmt-check` only flag lines changed since HEAD (`OPEN_FACTORY_FULL_SCAN=1` restores whole-file checks) (#24).

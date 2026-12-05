@@ -34,9 +34,9 @@ case "/$rel" in */tests/*|*/benches/*|*/examples/*|*/tests.rs|*_test.rs|*_tests.
 unset GIT_DIFF_OPTS
 RANGES=ALL; dir=${f%/*}; [ "$dir" = "$f" ] && dir=.; base=${f##*/}
 if [ "${OPEN_FACTORY_FULL_SCAN:-}" != 1 ] && command -v git >/dev/null 2>&1 \
-   && git -C "$dir" ls-files --error-unmatch -- "$base" >/dev/null 2>&1 \
-   && git -C "$dir" rev-parse --verify -q HEAD >/dev/null 2>&1; then
-  if d=$(git -C "$dir" -c diff.interHunkContext=0 diff -U0 --text --no-textconv --no-color --no-ext-diff HEAD -- "$base" 2>/dev/null); then
+   && git -C "$dir" -c core.fsmonitor=false ls-files --error-unmatch -- "$base" >/dev/null 2>&1 \
+   && git -C "$dir" -c core.fsmonitor=false rev-parse --verify -q HEAD >/dev/null 2>&1; then
+  if d=$(git -C "$dir" -c core.fsmonitor=false -c diff.interHunkContext=0 diff -U0 --text --no-textconv --no-color --no-ext-diff HEAD -- "$base" 2>/dev/null); then
     RANGES=$(printf '%s\n' "$d" | sed -n 's/^@@ -[0-9,]* +\([0-9]*\)\(,\([0-9]*\)\)\{0,1\} @@.*/\1 \3/p')
     [ -z "$RANGES" ] && exit 0
   fi
@@ -131,13 +131,13 @@ cur=$(lex "$f")
 headhits=""
 if [ "$RANGES" != ALL ]; then
   tmp=$(mktemp "${TMPDIR:-/tmp}/ofhead.XXXXXX") && {
-    git -C "$dir" show "HEAD:./$base" > "$tmp" 2>/dev/null && headhits=$(RANGES=ALL lex "$tmp" | sed 's/^[CO]\t[0-9]*\t//')
+    git -C "$dir" -c core.fsmonitor=false show "HEAD:./$base" > "$tmp" 2>/dev/null && headhits=$(RANGES=ALL lex "$tmp" | cut -f3-)
     rm -f "$tmp"; }
 fi
 hits=$(HEADHITS="$headhits" FILE="$f" awk -F'\t' '
   function trim(x) { sub(/^[[:space:]]+/, "", x); sub(/[[:space:]]+$/, "", x); return x }
   BEGIN { n = split(ENVIRON["HEADHITS"], hl, "\n"); for (i = 1; i <= n; i++) if (hl[i] != "") hc[trim(hl[i])]++ ; all = (ENVIRON["RANGES"] == "ALL") }
-  { k = trim($3); cnt[k]++; ln[NR] = $2; kind[NR] = $1; txt[NR] = $3; key[NR] = k; tot = NR }
+  { t = $0; sub(/^[^\t]*\t[^\t]*\t/, "", t); k = trim(t); cnt[k]++; ln[NR] = $2; kind[NR] = $1; txt[NR] = t; key[NR] = k; tot = NR }
   END {
     if (all) { for (i = 1; i <= tot; i++) print ENVIRON["FILE"] ":" ln[i] ": " txt[i]; exit }
     for (i = 1; i <= tot; i++) left[key[i]] = cnt[key[i]] - hc[key[i]]    # new occurrences to attribute

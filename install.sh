@@ -135,3 +135,4 @@ if [ ${#warnings[@]} -gt 0 ]; then
   for w in "${warnings[@]}"; do echo "  - $w" >&2; done
 fi
 echo "Done ($tools). Hook guards are enforced for Claude Code only; other tools get instructions, skills and agents."
+echo "Next: commit the kit on its own (git add AGENTS.md CLAUDE.md .agents .claude rules-src .gitignore && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."

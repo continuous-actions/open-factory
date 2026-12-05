@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      { "type": "command", "bash": "bash .agents/hooks/factory-guard.sh copilot secret", "cwd": ".", "timeoutSec": 30 }
+    ]
+  }
+}

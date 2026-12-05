@@ -86,3 +86,6 @@ The rule sources are `rules-src/rust.md` and `rules-src/wasm-core.md`. They are 
 
 ## Default architecture
 `crates/core` (platform-independent logic), `crates/platform` (OS, filesystem, browser adapters behind `cfg`), and a UI or app crate with no business logic. This is a guideline: on an established repo the factory adapts to your layout and does not restructure it.
+
+## Tool-neutral gate
+Hooks are fast feedback inside one agent tool. The gate that works with any tool, in CI and in git, is `scripts/factory-check.sh`: it runs the same production-panic scan as the hooks, `cargo fmt --check` and `cargo clippy -D warnings`. Run it with `--all` (default) or `--staged`, add `--quick` to skip clippy and `--max-allow N` to cap `// factory:allow-panic <reason>` markers (a marker without a reason does not count). `scripts/factory-check.sh --install-hook` writes a git pre-commit hook that runs `--staged --quick` and never overwrites an existing hook. For clippy to be the real gate, put `[workspace.lints.clippy]` with `unwrap_used`, `expect_used` and `panic` set to `deny` in your workspace `Cargo.toml`, as `examples/task-board` does.

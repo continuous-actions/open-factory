@@ -342,7 +342,7 @@ err=$(printf '{"tool_name":"Write","tool_input":{"file_path":"%s/.env","content"
 [ ! -e "$ROOT/.agents/hooks/secret-guard.sh" ] && ok "repo keeps one copy of the guard scripts (.claude/hooks)" || bad "duplicate guard scripts in repo" ".agents/hooks/secret-guard.sh must not be committed"
 # ------------------------------------------------------- scripts/factory-check.sh
 FC="$ROOT/scripts/factory-check.sh"
-fcp="$tmp/fc"; mkdir -p "$fcp/src"; ( cd "$fcp" && git init -q . && git config user.email t@t && git config user.name t ) >/dev/null 2>&1
+fcp="$tmp/fc"; mkdir -p "$fcp/src"; ( cd "$fcp" && git init -q . && git config user.email t@t && git config user.name t && git config core.hooksPath "$fcp/.git/hooks" ) >/dev/null 2>&1
 cp "$FX/clean.rs" "$fcp/src/clean.rs"; cp "$FX/unwrap.rs" "$fcp/src/bad.rs"
 ( cd "$fcp" && git add -A ) >/dev/null 2>&1
 fc() { fcout=$(cd "$fcp" && bash "$FC" "$@" 2>&1); rc=$?; }
@@ -356,7 +356,18 @@ fc --bogus;    [ "$rc" = 1 ] && ok "factory-check rejects unknown options" || ba
 mkdir -p "$fcp/scripts"; cp "$FC" "$fcp/scripts/factory-check.sh"; mkdir -p "$fcp/.claude/hooks"; cp "$H"/*.sh "$fcp/.claude/hooks/"
 fc --install-hook; [ "$rc" = 0 ] && [ -x "$fcp/.git/hooks/pre-commit" ] && ok "factory-check --install-hook writes an executable pre-commit hook" || bad "install-hook" "rc=$rc $fcout"
 printf 'fn a() { b.unwrap(); }\n' > "$fcp/src/new.rs"; ( cd "$fcp" && git add src/new.rs )
-if ( cd "$fcp" && git -c commit.gpgsign=false commit -qm x ) >/dev/null 2>&1; then bad "pre-commit hook blocks a panic commit" "commit succeeded"; else ok "pre-commit hook blocks a panic commit"; fi
+hout=$( cd "$fcp" && git -c commit.gpgsign=false commit -qm x 2>&1 ); hrc=$?
+if [ "$hrc" != 0 ] && printf '%s' "$hout" | grep -q 'new.rs:1'; then ok "pre-commit hook blocks a panic commit"; else bad "pre-commit hook blocks a panic commit" "rc=$hrc $hout"; fi
+( cd "$fcp" && git reset -q && rm -f src/new.rs && git add src/clean.rs && git -c commit.gpgsign=false commit -qm ok ) >/dev/null 2>&1 && ok "pre-commit hook lets a clean commit through" || bad "pre-commit hook clean commit" "blocked"
+# a renamed-and-edited file must still be scanned in --staged mode
+( cd "$fcp" && git mv src/clean.rs src/renamed.rs && printf 'fn z() { x.unwrap(); }\n' >> src/renamed.rs && git add -A ) >/dev/null 2>&1
+fc --staged; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'renamed.rs' && ok "factory-check --staged scans renamed files" || bad "staged rename" "rc=$rc $fcout"
+( cd "$fcp" && git reset -q --hard ) >/dev/null 2>&1
+# a project in a subdirectory of the repo is judged against its own root (the examples/ exemption must not hide it)
+mkdir -p "$fcp/sub/examples/x/src"; printf 'fn a() { b.unwrap(); }\n' > "$fcp/sub/examples/x/src/lib.rs"; ( cd "$fcp" && git add -A ) >/dev/null 2>&1
+fcout=$(cd "$fcp/sub/examples/x" && bash "$FC" --all 2>&1); rc=$?
+[ "$rc" = 1 ] && ok "factory-check runs from a project subdirectory" || bad "subdirectory project" "rc=$rc $fcout"
+fc --all --max-allow abc; [ "$rc" = 1 ] && ok "factory-check validates --max-allow" || bad "max-allow validation" "rc=$rc"
 fc --install-hook; [ "$rc" = 1 ] && ok "install-hook never overwrites an existing hook" || bad "install-hook clobber" "rc=$rc"
 inst2="$tmp/inst2"; mkdir -p "$inst2"; bash "$ROOT/install.sh" --tool codex "$inst2" >/dev/null 2>&1
 [ -x "$inst2/scripts/factory-check.sh" ] && ok "installer ships scripts/factory-check.sh (works from .agents/hooks)" || bad "installer factory-check" "missing"

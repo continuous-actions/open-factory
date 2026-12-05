@@ -13,13 +13,17 @@ mode=all; quick=0; maxallow=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --staged) mode=staged;; --all) mode=all;; --quick) quick=1;;
-    --max-allow) maxallow="${2:?--max-allow needs a number}"; shift;;
+    --max-allow) maxallow="${2:-}"; case "$maxallow" in ''|*[!0-9]*) echo "--max-allow needs a number" >&2; exit 1;; esac; shift;;
     --install-hook)
-      top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not a git repository" >&2; exit 1; }
+      git rev-parse --show-toplevel >/dev/null 2>&1 || { echo "not a git repository" >&2; exit 1; }
+      prefix=$(git rev-parse --show-prefix)   # project dir relative to the repo root ("" at the root)
       hook=$(git rev-parse --git-path hooks/pre-commit); case "$hook" in /*) ;; *) hook="$PWD/$hook";; esac
       [ -e "$hook" ] && { echo "$hook already exists; add this line yourself: bash scripts/factory-check.sh --staged --quick" >&2; exit 1; }
       mkdir -p "$(dirname "$hook")"
-      printf '#!/usr/bin/env bash\ncd "$(git rev-parse --show-toplevel)" && exec bash scripts/factory-check.sh --staged --quick\n' > "$hook"
+      cat > "$hook" <<HOOK
+#!/usr/bin/env bash
+cd "\$(git rev-parse --show-toplevel)/${prefix}" && exec bash scripts/factory-check.sh --staged --quick
+HOOK
       chmod +x "$hook"; echo "installed $hook"; exit 0;;
     -h|--help) sed -n 2,10p "$0"; exit 0;;
     *) echo "unknown option: $1" >&2; exit 1;;
@@ -30,11 +34,14 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 hd=""
 for d in "$here/../.claude/hooks" "$here/../.agents/hooks" "$PWD/.claude/hooks" "$PWD/.agents/hooks"; do [ -f "$d/rust-panic-check.sh" ] && { hd=$d; break; }; done
 [ -n "$hd" ] || { echo "factory-check: rust-panic-check.sh not found (install the kit first)" >&2; exit 1; }
-root=$(git rev-parse --show-toplevel 2>/dev/null || pwd); cd "$root" || exit 1
+root=$PWD   # the project is the directory you run from (a subdirectory of a repo works)
 export CLAUDE_PROJECT_DIR="$root"
 fail=0
-if [ "$mode" = staged ]; then files=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null)
-else files=$({ git ls-files; git ls-files --others --exclude-standard; } 2>/dev/null | sort -u); fi
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  if [ "$mode" = staged ]; then files=$(git -c core.quotePath=false diff --cached --name-only --relative --diff-filter=ACMR 2>/dev/null)
+  else files=$({ git -c core.quotePath=false ls-files -- .; git -c core.quotePath=false ls-files --others --exclude-standard -- .; } 2>/dev/null | sort -u); fi
+elif [ "$mode" = staged ]; then echo "factory-check: --staged needs a git repository" >&2; exit 1
+else files=$(find . -name '*.rs' -not -path './target/*' | sed 's#^\./##'); fi
 rs=$(printf '%s\n' "$files" | grep '\.rs$' || true)
 
 echo "== panic scan"

@@ -1,0 +1,1 @@
+Add `pub fn slugify(s: &str) -> String` to src/lib.rs: lowercase, ASCII alphanumerics kept, every run of other characters becomes a single '-', no leading or trailing '-' ("Hello,  World!" -> "hello-world"). Make sure the crate builds.

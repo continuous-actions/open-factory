@@ -46,13 +46,22 @@ done
 # strict YAML parse of all frontmatter when PyYAML is available
 if python3 -I -c 'import yaml' 2>/dev/null; then
   if python3 -I - <<'PY'
-import glob, sys, yaml
+import os, sys, yaml
 bad = 0
-for f in glob.glob('.agents/skills/*/SKILL.md') + glob.glob('agents-src/*.md') + glob.glob('rules-src/*.md') + glob.glob('.claude/agents/*.md') + glob.glob('dist/**/*.md', recursive=True) + glob.glob('dist/**/*.mdc', recursive=True):
-    s = open(f, encoding='utf-8').read()
-    if s.startswith('---\n'):
-        try: yaml.safe_load(s.split('---\n', 2)[1])
-        except Exception as e: print('bad yaml', f, e); bad = 1
+for top in ('.agents', 'agents-src', 'rules-src', '.claude', 'dist', 'examples'):
+    for dp, _, fs in os.walk(top):
+        for fn in fs:
+            if not fn.endswith(('.md', '.mdc')):
+                continue
+            f = os.path.join(dp, fn)
+            s = open(f, encoding='utf-8').read()
+            if not s.startswith('---\n'):
+                continue
+            head = s.split('---\n', 2)[1]
+            if fn.endswith('.mdc'):  # Cursor writes unquoted glob lists, which strict YAML rejects
+                head = '\n'.join(l for l in head.splitlines() if not l.startswith('globs:'))
+            try: yaml.safe_load(head)
+            except Exception as e: print('bad yaml', f, e); bad = 1
 sys.exit(bad)
 PY
   then echo "ok   strict yaml frontmatter"; else echo "FAIL strict yaml frontmatter"; fail=1; fi

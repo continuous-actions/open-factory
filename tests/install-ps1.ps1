@@ -78,7 +78,9 @@ $linked = $false
 try { New-Item -ItemType SymbolicLink -Path (Join-Path $w15 'CLAUDE.md') -Target 'AGENTS.md' -ErrorAction Stop | Out-Null; $linked = $true } catch { Write-Host 'skip symlink test (no symlink permission)' }
 if ($linked) {
   & $inst $w15 -Tool claude *>&1 | Out-Null
-  Check 'symlinked CLAUDE.md not modified' ((Get-Content (Join-Path $w15 'AGENTS.md') -Raw) -eq 'mine open-factory')
+  $agentsText = Get-Content (Join-Path $w15 'AGENTS.md') -Raw
+  Check 'symlinked CLAUDE.md: no import line written through the link' (-not $agentsText.Contains('@.agents/open-factory.md'))
+  Check 'AGENTS.md got exactly one pointer block' (([regex]::Matches($agentsText, 'open-factory:start')).Count -eq 1)
 }
 
 # a symlink that leads outside the target is never written through

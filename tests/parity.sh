@@ -4,7 +4,7 @@
 set -u
 kit="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 command -v jq >/dev/null || { echo "FAIL jq is required for the parity test"; exit 1; }
-shells=(); for s in pwsh powershell; do command -v "$s" >/dev/null && shells+=("$s"); done
+shells=(); for s in ${PARITY_SHELLS:-pwsh powershell}; do command -v "$s" >/dev/null && shells+=("$s"); done
 [ ${#shells[@]} -gt 0 ] || { echo "FAIL no PowerShell found"; exit 1; }
 winpath() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
 warn_block() { grep -E '^(WARNING: the install is incomplete|  - )' | sed 's/\r$//'; }

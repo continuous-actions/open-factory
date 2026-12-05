@@ -51,5 +51,32 @@ jobs:
           rc=$?
           set -e
           [ "$rc" -eq 2 ] || { echo ".env not blocked (rc=$rc)"; exit 1; }
-      - name: Parity - install.sh and install.ps1 produce identical trees
+  parity:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        ps: [pwsh, powershell]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          auth=$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "${REF}"
+          test "$(git rev-parse FETCH_HEAD)" = "${GITHUB_SHA}" || { echo "ref moved since event; re-run"; exit 1; }
+          git -c core.autocrlf=true checkout --detach FETCH_HEAD
+      - name: Ensure jq
+        run: command -v jq >/dev/null || choco install jq -y --no-progress
+      - name: Parity - install.sh and install.ps1 (${{ matrix.ps }}) produce identical trees
+        env:
+          PARITY_SHELLS: ${{ matrix.ps }}
         run: bash tests/parity.sh

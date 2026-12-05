@@ -32,17 +32,17 @@ $conflicts = New-Object System.Collections.Generic.List[string]
 $warnings = New-Object System.Collections.Generic.List[string]
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
-function Test-Exists([string]$p) { $null -ne (Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue) }
+function Test-PathAny([string]$p) { $null -ne (Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue) }
 
 function Copy-Kit([string]$rel, [string]$outRel) {
   $from = Join-Path $src $rel
   $out = Join-Path $dst $outRel
   $shown = $outRel -replace '\\', '/'
   # instruction files: never leave a .factory-new, Install-Contract wires them up instead
-  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md') -contains $shown -and (Test-Exists $out)) { Write-Host "kept existing $shown"; return }
+  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md') -contains $shown -and (Test-PathAny $out)) { Write-Host "kept existing $shown"; return }
   $parent = Split-Path -Parent $out
   if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-  if (Test-Exists $out) {
+  if (Test-PathAny $out) {
     if ((Test-Path -LiteralPath $out -PathType Leaf) -and (Test-SameContent $from $out)) { Write-Host "unchanged $shown" }
     else {
       Copy-Item -LiteralPath $from -Destination "$out.factory-new" -Force
@@ -87,7 +87,7 @@ function Add-Line([string]$path, [string]$line) {
 # and an existing instruction file gets a pointer to it so the factory still loads.
 function Install-Contract([string]$rel, [string]$style) {
   $f = Join-Path $dst $rel
-  if (-not (Test-Exists $f)) { return }
+  if (-not (Test-PathAny $f)) { return }
   $item = Get-Item -LiteralPath $f -Force
   if ($item.PSObject.Properties['LinkType'] -and $item.LinkType) {
     $t = @($item.Target)[0]
@@ -135,7 +135,7 @@ $e * {
 function Merge-ClaudeConfig {
   $ex = Join-Path $dst '.claude\settings.json'
   $kit = Join-Path $src '.claude\settings.json'
-  if (-not (Test-Exists $ex)) { Copy-Kit '.claude\settings.json' '.claude\settings.json'; return }
+  if (-not (Test-PathAny $ex)) { Copy-Kit '.claude\settings.json' '.claude\settings.json'; return }
   if (Test-SameContent $kit $ex) { Write-Host 'unchanged .claude/settings.json'; return }
   $prog = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N') + '.jq')
   [System.IO.File]::WriteAllText($prog, $MergeFilter, $utf8)
@@ -198,7 +198,7 @@ if ($hookTools.Count -gt 0) {
   if (-not (Get-Command jq -ErrorAction SilentlyContinue)) { $warnings.Add('jq is required by the hook guards; install it (without it the secret guard blocks file access, and on Copilot every tool call).') }
   $cfg = @{ codex = '.codex/hooks.json'; cursor = '.cursor/hooks.json'; gemini = '.gemini/settings.json'; copilot = '.github/hooks/open-factory.json' }
   foreach ($t in $hookTools) {
-    if (Test-Exists (Join-Path $dst ($cfg[$t] + '.factory-new'))) { $warnings.Add("$t hook guards are NOT active: your $($cfg[$t]) already exists; merge $($cfg[$t]).factory-new into it.") }
+    if (Test-PathAny (Join-Path $dst ($cfg[$t] + '.factory-new'))) { $warnings.Add("$t hook guards are NOT active: your $($cfg[$t]) already exists; merge $($cfg[$t]).factory-new into it.") }
   }
 }
 foreach ($f in $conflicts) {

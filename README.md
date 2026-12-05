@@ -246,7 +246,7 @@ Contributions are welcome. Fork the repo, create a branch, edit the sources (`AG
 <!-- LICENSE -->
 ## License
 
-No license has been chosen yet, so all rights are reserved until one is added. (The example workspace's `Cargo.toml` metadata is a placeholder.)
+Open Factory is released under the [MIT License](LICENSE). (The example workspace's `Cargo.toml` metadata is a placeholder.)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

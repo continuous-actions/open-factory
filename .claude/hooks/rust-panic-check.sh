@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # PostToolUse (Edit|Write): flag forbidden panics in non-test Rust code.
 # Allow a justified invariant with a trailing "// factory:allow-panic" comment.
+# Diff-aware: only lines changed since HEAD are flagged (OPEN_FACTORY_FULL_SCAN=1 scans the whole file).
 command -v jq >/dev/null || { echo "open-factory hook: jq is required" >&2; exit 1; }
 f=$(jq -r '.tool_input.file_path // empty') || exit 0
 f=${f//\\//}   # Windows backslashes -> slashes
@@ -20,6 +21,19 @@ else
   done
 fi
 case "/$rel" in */tests/*|*/benches/*|*/examples/*|*/tests.rs|*_test.rs|*_tests.rs) exit 0;; esac
+# Diff-aware: for a tracked file with a HEAD commit, only lines added or changed since HEAD can be
+# flagged, so old unwrap() calls in brownfield code never block. Untracked files, files outside
+# git, or OPEN_FACTORY_FULL_SCAN=1 scan every line. A tracked file identical to HEAD has no new lines.
+RANGES=ALL; dir=${f%/*}; [ "$dir" = "$f" ] && dir=.; base=${f##*/}
+if [ "${OPEN_FACTORY_FULL_SCAN:-}" != 1 ] && command -v git >/dev/null 2>&1 \
+   && git -C "$dir" ls-files --error-unmatch -- "$base" >/dev/null 2>&1 \
+   && git -C "$dir" rev-parse --verify -q HEAD >/dev/null 2>&1; then
+  if d=$(git -C "$dir" diff -U0 --no-color --no-ext-diff HEAD -- "$base" 2>/dev/null); then
+    RANGES=$(printf '%s\n' "$d" | sed -n 's/^@@ -[0-9,]* +\([0-9]*\)\(,\([0-9]*\)\)\{0,1\} @@.*/\1 \3/p')
+    [ -z "$RANGES" ] && exit 0
+  fi
+fi
+export RANGES
 # Tiny Rust lexer: blanks out comments, string/char literals and #[cfg(test)] mod bodies, then
 # scans what is left. Production code after a test module is still scanned.
 hits=$(awk '
@@ -58,7 +72,17 @@ function strip(line,   out, i, n, c, d, h, j, k, ok) {
   }
   return out
 }
-BEGIN { blk = 0; raw = -1; str = 0; pend = 0; depth = 0 }
+BEGIN {
+  blk = 0; raw = -1; str = 0; pend = 0; depth = 0
+  all = (ENVIRON["RANGES"] == "ALL")
+  if (!all) {
+    nr = split(ENVIRON["RANGES"], rl, "\n")
+    for (k = 1; k <= nr; k++) {
+      split(rl[k], pr, " "); len = (pr[2] == "" ? 1 : pr[2])
+      for (m = 0; m < len; m++) chg[pr[1] + m] = 1
+    }
+  }
+}
 {
   s = strip($0)
   if (depth > 0) {                       # inside a #[cfg(test)] mod: only track braces
@@ -76,7 +100,7 @@ BEGIN { blk = 0; raw = -1; str = 0; pend = 0; depth = 0 }
   }
   pend = 0
   if (cmt ~ /factory:allow-panic/) next
-  if (r ~ /\.(unwrap|expect)[[:space:]]*\(|(panic|todo|unimplemented)[[:space:]]*![[:space:]]*[({[]/) print FILENAME":"NR": "$0
+  if (r ~ /\.(unwrap|expect)[[:space:]]*\(|(panic|todo|unimplemented)[[:space:]]*![[:space:]]*[({[]/) { if (all || (NR in chg)) print FILENAME":"NR": "$0 }
 }' "$f")
 if [ -n "$hits" ]; then
   echo "Open Factory policy: avoid unwrap/expect/panic!/todo!/unimplemented! in production code (mark real invariants with // factory:allow-panic). Found:" >&2

@@ -160,6 +160,25 @@ mkdir -p "$tmp/outside/tests/crate/src"; printf '[package]\nname="o"\nversion="0
 err=$(printf '%s' "$(rj "$tmp/outside/tests/crate/src/lib.rs")" | CLAUDE_PROJECT_DIR=/elsewhere bash "$H/$P" 2>&1 >/dev/null); rc=$?
 if [ "$rc" = 2 ]; then ok "out-of-root file under a tests/ ancestor is judged by its crate, not the full path"; else bad "out-of-root tests/ ancestor" "rc=$rc"; fi
 
+# ---- diff-aware panic scan (tracked file with HEAD only flags changed lines)
+if command -v git >/dev/null; then
+  gp="$tmp/gp"; mkdir -p "$gp/src"
+  ( cd "$gp" && git init -q . && git config user.email t@t && git config user.name t &&
+    printf 'fn old() { a.unwrap(); }\nfn keep() {}\n' > src/lib.rs && git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+  gr() { err=$(printf '%s' "$(rj "$gp/src/lib.rs")" | env CLAUDE_PROJECT_DIR="$gp" "$@" bash "$H/$P" 2>&1 >/dev/null); rc=$?; }
+  gr; if [ "$rc" = 0 ]; then ok "diff-aware: unchanged tracked file with old unwrap passes"; else bad "diff-aware unchanged" "rc=$rc $err"; fi
+  printf 'fn old() { a.unwrap(); }\nfn keep() {}\nfn new() { b.expect("x"); }\n' > "$gp/src/lib.rs"
+  gr; if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:3' && ! printf '%s' "$err" | grep -q 'lib.rs:1'; then ok "diff-aware: only the new line is flagged"; else bad "diff-aware new line" "rc=$rc $err"; fi
+  gr OPEN_FACTORY_FULL_SCAN=1; if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:1'; then ok "diff-aware: OPEN_FACTORY_FULL_SCAN=1 flags old lines too"; else bad "full scan" "rc=$rc $err"; fi
+  printf 'fn old() { a.unwrap(); }\nfn keep() {}\nfn new() { b.unwrap_or(1); }\n' > "$gp/src/lib.rs"
+  gr; if [ "$rc" = 0 ]; then ok "diff-aware: clean new line passes despite old unwrap"; else bad "clean new line" "rc=$rc $err"; fi
+  printf 'fn old() { a.unwrap(); } // edited\nfn keep() {}\n' > "$gp/src/lib.rs"
+  gr; if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:1'; then ok "diff-aware: an edited line is flagged"; else bad "edited line" "rc=$rc $err"; fi
+  printf 'fn a() { x.unwrap(); }\n' > "$gp/src/fresh.rs"
+  err=$(printf '%s' "$(rj "$gp/src/fresh.rs")" | env CLAUDE_PROJECT_DIR="$gp" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+  if [ "$rc" = 2 ]; then ok "diff-aware: untracked file is fully scanned"; else bad "untracked file" "rc=$rc"; fi
+fi
+
 # ------------------------------------------------------------------- fmt-check
 F=fmt-check.sh
 stopj='{"hook_event_name":"Stop","stop_hook_active":false}'
@@ -208,6 +227,16 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: unknown STOP_CHECKS entry ignored" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=bogus
   mkdir -p "$tmp/sp ace dir"; mk "$tmp/sp ace dir/p"; printf 'fn   m( ){ }\n' > "$tmp/sp ace dir/p/src/main.rs"
   chkf "fmt: project path with spaces" "$tmp/sp ace dir/p" 2 "cargo fmt --check"
+  # brownfield: unformatted code committed long ago must not block an unrelated edit
+  mk "$tmp/bf"; printf 'fn   old( ){ }\n\nfn main() {}\n' > "$tmp/bf/src/main.rs"; ( cd "$tmp/bf" && git -c commit.gpgsign=false commit -qam old ) >/dev/null 2>&1
+  printf 'fn   old( ){ }\n\nfn main() {\n    let _x = 1;\n}\n' > "$tmp/bf/src/main.rs"
+  chkf "fmt: diff-aware: old unformatted code outside the edit does not block" "$tmp/bf" 0
+  printf 'fn   old( ){ }\n\nfn main() {\n    let   _x = 1;\n}\n' > "$tmp/bf/src/main.rs"
+  chkf "fmt: diff-aware: unformatted line you changed blocks" "$tmp/bf" 2 "cargo fmt --check"
+  printf 'fn   old( ){ }\n\nfn main() {\n    let _x = 1;\n}\n' > "$tmp/bf/src/main.rs"
+  chkf "fmt: OPEN_FACTORY_FULL_SCAN=1 blocks on old unformatted code in a changed file" "$tmp/bf" 2 "cargo fmt --check" "" OPEN_FACTORY_FULL_SCAN=1
+  printf 'fn   old( ){ }\n\nfn main() {\n    let _x = 1;\n}\n' > "$tmp/bf/src/main.rs"; printf 'fn   z( ){ }\n' > "$tmp/bf/src/extra.rs"; printf 'mod extra;\n' >> "$tmp/bf/src/main.rs"
+  chkf "fmt: diff-aware: untracked new unformatted file blocks" "$tmp/bf" 2 "extra.rs"
 else echo "skip  fmt-check cargo cases (cargo/rustfmt/git not available)"; fi
 
 # ------------------------------------------------------------ settings wiring

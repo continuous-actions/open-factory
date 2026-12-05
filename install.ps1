@@ -10,9 +10,8 @@
 [CmdletBinding()]
 param(
   [string]$Target = '.',
-  # Which tool adapters to install: all (default) or a comma-separated list of: agents, claude, cursor, copilot, gemini.
-  # Paths missing from the kit are skipped, so this keeps working as adapters are added or moved.
-  [string[]]$Tool = @('all')
+  # claude,codex,cursor,gemini,copilot | all | auto (default; falls back to claude). Mirrors install.sh --tool.
+  [string[]]$Tool = @('auto')
 )
 $ErrorActionPreference = 'Stop'
 
@@ -22,24 +21,6 @@ $dst = (Resolve-Path -LiteralPath $Target).ProviderPath
 $cmp = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
 function Resolve-Real([string]$p) { $i = Get-Item -LiteralPath $p -Force; if ($i.PSObject.Properties['Target'] -and $i.Target) { $t = @($i.Target)[0]; if (Test-Path -LiteralPath $t) { return (Resolve-Path -LiteralPath $t).ProviderPath } }; $p }
 if ((Resolve-Real $src).TrimEnd('\','/').Equals((Resolve-Real $dst).TrimEnd('\','/'), $cmp)) { [Console]::Error.WriteLine('Target is the kit itself; pass a project directory.'); exit 1 }
-# tool -> kit paths (files or directories, relative to the kit root)
-$Adapters = [ordered]@{
-  agents  = @('AGENTS.md')
-  claude  = @('CLAUDE.md', '.claude\settings.json', '.claude\agents', '.claude\skills', '.claude\hooks', '.claude\rules')
-  cursor  = @('.cursor\rules')
-  copilot = @('.github\copilot-instructions.md', '.github\instructions')
-  gemini  = @('GEMINI.md')
-}
-$sel = @($Tool | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
-if ($sel -contains 'all') { $sel = @($Adapters.Keys) }
-if ($sel.Count -eq 0) { [Console]::Error.WriteLine('error: -Tool is empty'); exit 1 }
-foreach ($t in $sel) { if (-not $Adapters.Contains($t)) { [Console]::Error.WriteLine("error: unknown tool '$t' (choose from: all, $($Adapters.Keys -join ', '))"); exit 1 } }
-$useClaude = ($sel -contains 'claude') -and ((Test-Path -LiteralPath (Join-Path $src '.claude')) -or (Test-Path -LiteralPath (Join-Path $src 'CLAUDE.md')))
-if ($useClaude) {
-  if (-not (Get-Command jq -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('error: jq is required by the Claude Code hooks; install it (winget install jqlang.jq) and re-run.'); exit 1 }
-  if (-not (Get-Command bash -ErrorAction SilentlyContinue)) { Write-Warning 'bash not found on PATH. The hooks run via bash; install Git for Windows (Git Bash) or WSL.' }
-}
-
 function Test-SameBytes([string]$a, [string]$b) {
   $fa = Get-Item -LiteralPath $a; $fb = Get-Item -LiteralPath $b
   if ($fa.Length -ne $fb.Length) { return $false }
@@ -48,13 +29,12 @@ function Test-SameBytes([string]$a, [string]$b) {
   return $true
 }
 
-function Copy-Kit([string]$rel) {
+function Copy-Kit([string]$rel, [string]$outRel) {
   $from = Join-Path $src $rel
-  $out = Join-Path $dst $rel
+  $out = Join-Path $dst $outRel
   $parent = Split-Path -Parent $out
   if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-  $shown = $rel -replace '\\', '/'
-  # -Force so hidden/symlink entries are seen too
+  $shown = $outRel -replace '\\', '/'
   if ($null -ne (Get-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue)) {
     if ((Test-Path -LiteralPath $out -PathType Leaf) -and (Test-SameBytes $from $out)) { Write-Host "unchanged $shown" }
     else {
@@ -67,19 +47,45 @@ function Copy-Kit([string]$rel) {
   }
 }
 
-$srcRoot = $src.TrimEnd('\','/')
-foreach ($t in $sel) {
-  $found = $false
-  foreach ($spec in $Adapters[$t]) {
-    $p = Join-Path $src $spec
-    if (Test-Path -LiteralPath $p) { $found = $true }
-    if (Test-Path -LiteralPath $p -PathType Leaf) { Copy-Kit $spec }
-    elseif (Test-Path -LiteralPath $p -PathType Container) {
-      Get-ChildItem -LiteralPath $p -Recurse -File -Force | Sort-Object FullName | ForEach-Object { Copy-Kit ($_.FullName.Substring($srcRoot.Length + 1)) }
-    }
+function Copy-Tree([string]$dir, [string]$prefix) {
+  $root = Join-Path $src $dir
+  if (-not (Test-Path -LiteralPath $root -PathType Container)) { Write-Warning "kit has no $dir; skipped"; return }
+  $rootLen = $root.TrimEnd('\','/').Length + 1
+  Get-ChildItem -LiteralPath $root -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
+    $r = $_.FullName.Substring($rootLen)
+    Copy-Kit (Join-Path $dir $r) (Join-Path $prefix $r)
   }
-  if (-not $found) { Write-Warning "tool '$t': this kit version ships no files for it; nothing installed." }
 }
+
+$AllTools = @('claude', 'codex', 'cursor', 'gemini', 'copilot')
+$sel = @($Tool | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+if ($sel.Count -eq 0) { [Console]::Error.WriteLine('error: -Tool is empty'); exit 1 }
+if ($sel -contains 'auto') {
+  $sel = @($AllTools[0..3] | Where-Object { (Get-Command $_ -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $dst ".$_") -PathType Container) })
+  if (Test-Path -LiteralPath (Join-Path $dst '.github\instructions') -PathType Container) { $sel += 'copilot' }
+  if ($sel.Count -eq 0) { $sel = @('claude') }
+  Write-Host "auto-detected tools: $($sel -join ',')"
+} elseif ($sel -contains 'all') { $sel = $AllTools }
+foreach ($t in $sel) { if ($AllTools -notcontains $t) { [Console]::Error.WriteLine("error: unknown tool: $t (use claude,codex,cursor,gemini,copilot,all,auto)"); exit 1 } }
+$useClaude = $sel -contains 'claude'
+if ($useClaude) {
+  if (-not (Get-Command jq -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('error: jq is required by the Claude Code hooks; install it (winget install jqlang.jq) and re-run.'); exit 1 }
+  if (-not (Get-Command bash -ErrorAction SilentlyContinue)) { Write-Warning 'bash not found on PATH. The hooks run via bash; install Git for Windows (Git Bash) or WSL.' }
+}
+
+# Portable core, always installed
+Copy-Kit 'AGENTS.md' 'AGENTS.md'
+Copy-Tree '.agents' '.agents'
+Copy-Tree 'rules-src' 'rules-src'
+if ($useClaude) {
+  Copy-Kit 'CLAUDE.md' 'CLAUDE.md'
+  Copy-Kit '.claude\settings.json' '.claude\settings.json'
+  foreach ($d in 'agents', 'skills', 'hooks', 'rules') { Copy-Tree ".claude\$d" ".claude\$d" }
+}
+if ($sel -contains 'codex')   { Copy-Tree 'dist\codex\.codex' '.codex' }
+if ($sel -contains 'cursor')  { Copy-Tree 'dist\cursor\.cursor' '.cursor' }
+if ($sel -contains 'gemini')  { Copy-Kit 'dist\gemini\GEMINI.md' 'GEMINI.md'; Copy-Tree 'dist\gemini\.gemini' '.gemini' }
+if ($sel -contains 'copilot') { Copy-Tree 'dist\copilot\.github' '.github' }
 
 # .gitignore: append .claude/settings.local.json once, never gluing onto a last line without newline.
 if ($useClaude) {
@@ -101,5 +107,5 @@ if (-not $has) {
 }
 }
 
-Write-Host "Done. Open $dst in your coding agent and describe what you want built."
+Write-Host "Done ($($sel -join ',')). Hook guards are enforced for Claude Code only; other tools get instructions, skills and agents."
 if ($useClaude) { Write-Host 'Note: Claude Code hooks are bash scripts; on Windows they need Git Bash (or WSL) on PATH.' }

@@ -22,7 +22,7 @@ In the kit repo (or your fork), edit the sources and run `python3 -I adapters/ge
 |---|---|
 | `AGENTS.md` | `CLAUDE.md` and `GEMINI.md` (one-line `@AGENTS.md` imports) |
 | `.agents/skills/<name>/SKILL.md` | `.claude/skills/` |
-| `agents-src/*.md` | per-tool agent files (`.claude/agents`, `.codex/agents`, `.gemini/agents`, `.github/agents`) |
+| `agents-src/*.md` | per-tool agent files (`.claude/agents`, `.cursor/agents`, `.codex/agents`, `.gemini/agents`, `.github/agents`) |
 | `rules-src/*.md` | `.claude/rules`, `.cursor/rules`, `.github/instructions` |
 
 Claude Code's `.claude/settings.json`, `.claude/hooks/` and `.claude-plugin/` are hand-kept.

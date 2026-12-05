@@ -61,7 +61,7 @@ function Copy-Tree([string]$dir, [string]$prefix) {
   $rootLen = $root.TrimEnd('\','/').Length + 1
   Get-ChildItem -LiteralPath $root -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
     $r = $_.FullName.Substring($rootLen)
-    Copy-Kit (Join-Path $dir $r) (Join-Path $prefix $r)
+    Copy-Kit (Join-Path $dir $r) $(if ($prefix) { Join-Path $prefix $r } else { $r })
   }
 }
 

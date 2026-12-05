@@ -1,0 +1,47 @@
+name: release
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # actions/checkout cannot fetch by SHA in this SHA-256 repository, so fetch by ref name.
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          auth=$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)
+          git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "${REF}"
+          # Annotated tags fetch as a tag object, so also accept the commit it points to.
+          h=$(git rev-parse FETCH_HEAD); c=$(git rev-parse 'FETCH_HEAD^{commit}')
+          [ "${h}" = "${GITHUB_SHA}" ] || [ "${c}" = "${GITHUB_SHA}" ] || { echo "ref moved since event; re-run"; exit 1; }
+          git checkout --detach FETCH_HEAD
+      - name: Check tag matches plugin version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          v=$(python3 -I -c 'import json;print(json.load(open(".claude-plugin/plugin.json"))["version"])')
+          m=$(python3 -I -c 'import json;print([p for p in json.load(open(".claude-plugin/marketplace.json"))["plugins"] if p["name"]=="open-factory"][0]["version"])')
+          test "v${v}" = "${TAG}" || { echo "tag ${TAG} does not match plugin version ${v}"; exit 1; }
+          test "${m}" = "${v}" || { echo "marketplace version ${m} does not match plugin version ${v}"; exit 1; }
+      - name: Extract release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash .github/scripts/release-notes.sh "${TAG}" > "${RUNNER_TEMP}/notes.md"
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          pre=""
+          case "${TAG}" in *-*) pre="--prerelease" ;; esac
+          gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "Open Factory ${TAG}" \
+            --notes-file "${RUNNER_TEMP}/notes.md" --verify-tag ${pre}

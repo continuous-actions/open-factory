@@ -11,7 +11,7 @@
   <h3 align="center">Open Factory</h3>
 
   <p align="center">
-    A plug-and-play software factory: drop it into a repo and let AI coding agents plan, build, verify, review and report with minimal babysitting.
+    A plug-and-play, tool-neutral software factory: drop it into a repo and let AI coding agents (Claude Code, Codex, Cursor, Gemini CLI, Copilot) plan, build, verify, review and report with minimal babysitting.
     <br />
     <a href="docs/README.md"><strong>Explore the docs »</strong></a>
     <br />
@@ -111,16 +111,26 @@ Open Factory packages these parts as files in your repo. CI, branch protection a
 
 | Factory part | In Open Factory |
 |---|---|
-| Contract | `CLAUDE.md`: a short statement of autonomy, workflow and commands |
-| Stations | Skills: `understand-plan`, `implement-verify`, `audit-deliver`, `land-pr` |
+| Contract | `AGENTS.md`: a short statement of autonomy, workflow and commands (Claude Code and Gemini CLI import it) |
+| Stations | Skills in `.agents/skills/`: `understand-plan`, `implement-verify`, `audit-deliver`, `land-pr` |
 | Specialists | Eight subagents with their own models and effort; reviewers are read-only |
 | Quality gates | Independent read-only reviewers and a CI-gated, manual `land-pr` merge |
-| Guard rails | Hooks and deny rules for secrets, production panics and formatting |
+| Guard rails | Hooks and deny rules for secrets, production panics and formatting (enforced on Claude Code only today) |
 | Limits | Per-agent turn limits in the kit; you add run caps (`--max-turns`, `--max-budget-usd`) and branch protection (see [unattended runs](docs/unattended.md)) |
 
 It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs/en/best-practices): judgment goes in prose, only zero-exception rules become hooks.
 
-**Tool support.** Today the kit is built for Claude Code. The direction is tool-neutral, with `AGENTS.md` as the canonical contract and adapters for other agent tools. That work is tracked under [Roadmap](#roadmap) and is not shipped yet.
+**Tool support.** `AGENTS.md` is the canonical contract, and each tool gets thin generated adapters. What you get differs by tool:
+
+| Tool | Instructions | Skills | Agents | Path rules | Hook guards |
+|---|---|---|---|---|---|
+| Claude Code | yes | yes | yes | yes | enforced (hooks and deny rules) |
+| Codex | yes | yes | yes | nested `AGENTS.md` only | advisory |
+| Cursor | yes | yes | no | yes | advisory |
+| Gemini CLI | yes | yes | yes | no | advisory |
+| Copilot | yes | yes | yes | yes | advisory |
+
+"Advisory" means the rule is written in the instructions and agents are told to follow it, but nothing blocks a break. Read-only reviewer roles are enforced by tool lists on Claude Code only. Tool details come from each tool's docs as of Dec 2026; Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI. See [adapters/README.md](adapters/README.md).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -128,7 +138,7 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 
 * Markdown, Bash and [jq](https://jqlang.org/) for the kit itself
 * Targets [![Rust][rust-badge]][rust-url] and WASM workspaces
-* [Claude Code](https://code.claude.com/docs) subagents, skills, hooks and plugins
+* [AGENTS.md](https://agents.md) and [Agent Skills](https://agentskills.io) formats, with generated adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot
 * GitHub Actions for CI
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -138,8 +148,8 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 
 ### Prerequisites
 
-* [Claude Code](https://code.claude.com/docs), installed and signed in
-* `jq` (the hooks and installer need it)
+* An AI coding tool: Claude Code, Codex, Cursor, Gemini CLI or Copilot
+* `jq` if you install the Claude Code adapter (its hooks need it)
 * `git`, plus `cargo` for Rust verification, and the `wasm32-unknown-unknown` target if you build for WASM (`rustup target add wasm32-unknown-unknown`)
 * `gh` (optional), for opening pull requests and `land-pr`
 
@@ -150,17 +160,17 @@ Choose one method, not both: with both, the hooks fire twice.
 1. Installer
    ```sh
    git clone https://github.com/continuous-actions/open-factory
-   ./open-factory/install.sh /path/to/your/rust-project
+   ./open-factory/install.sh --tool auto /path/to/your/rust-project
    ```
-   Existing files are never overwritten. Conflicts land beside them as `*.factory-new`, and `.gitignore` only gets one line appended.
+   `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects tools on your PATH or existing tool folders and falls back to `claude`. `AGENTS.md`, `.agents/skills/` and `rules-src/` always install. Existing files are never overwritten. Conflicts land beside them as `*.factory-new`, and `.gitignore` only gets one line appended.
 2. Or, as a Claude Code plugin
    ```
    /plugin marketplace add continuous-actions/open-factory
    /plugin install open-factory@open-factory
    ```
-3. Run `claude` in the project and ask for something.
+3. Start your tool in the project (for example `claude`) and ask for something.
 
-The plugin provides the agents, skills and hooks. For the contract (`CLAUDE.md`), path rules and the `.env` deny rules, use the installer or copy those files.
+The plugin is Claude Code only and provides the agents, skills and hooks. For the contract (`AGENTS.md`/`CLAUDE.md`), path rules and the `.env` deny rules, use the installer or copy those files. With either method the hooks need `jq`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -186,12 +196,12 @@ See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), 
 <!-- ROADMAP -->
 ## Roadmap
 
-- [x] Claude Code kit: contract, skills, eight agents, hooks, rules
+- [x] Kit: contract, skills, eight agents, hooks, rules
 - [x] Installer and Claude Code plugin
 - [x] CI, hook tests and an example Rust/WASM workspace
 - [x] User docs and comparison
-- [ ] Tool-neutral layout: `AGENTS.md` canonical, adapters for other agent tools
-- [ ] Windows installer
+- [x] Tool-neutral layout: `AGENTS.md` canonical, adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot
+- [ ] Hook guards for tools other than Claude Code (verify each tool's hook schema first)
 - [ ] Choose and add a license
 
 See the [open issues](https://github.com/continuous-actions/open-factory/issues) for proposed features and known problems.
@@ -201,7 +211,7 @@ See the [open issues](https://github.com/continuous-actions/open-factory/issues)
 <!-- CONTRIBUTING -->
 ## Contributing
 
-Contributions are welcome. Fork the repo, create a branch, make your change, run `bash tests/run.sh` and `bash tests/hooks/run.sh` (CI also runs shellcheck and `python3 -I .github/scripts/validate-kit.py`) and open a pull request. Keep the kit small: a new hook needs a rule that truly has no exceptions, and anything with side effects should be a manual skill.
+Contributions are welcome. Fork the repo, create a branch, edit the sources (`AGENTS.md`, `.agents/skills`, `agents-src`, `rules-src`), run `python3 -I adapters/generate.py` (CI fails on stale generated files), run `bash tests/run.sh` and `bash tests/hooks/run.sh` (CI also runs shellcheck and `python3 -I .github/scripts/validate-kit.py`) and open a pull request. Keep the kit small: a new hook needs a rule that truly has no exceptions, and anything with side effects should be a manual skill.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

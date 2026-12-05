@@ -126,7 +126,18 @@ PROJ=/p
 printf 'fn a() { x.unwrap(); }\nfn b() { y.expect("z"); }\n' > "$tmp/two.rs"
 PROJ="$tmp" run $P "$(rj "$tmp/two.rs")"; [ "$(printf '%s\n' "$err" | grep -c 'two.rs:')" = 2 ] && ok "two hits listed" || bad "two hits listed" "$err"
 
-# lexer / scope behaviour
+# lexer / scope behaviour (review findings)
+mkfx() { printf '%b' "$2" > "$FX/$1"; }
+mkfx cfg_testing.rs '#[cfg(testing)]\nmod t { fn p() { x.unwrap(); } }\n'
+t "cfg(testing) is not a test cfg" $P "$(rj "$FX/cfg_testing.rs")" 2 "cfg_testing.rs:2"
+mkfx raw_col1.rs 'r"a\\"; fn ok() {}\nfn q() { y.unwrap(); }\n'
+t "raw string at column 1 is lexed" $P "$(rj "$FX/raw_col1.rs")" 2 "raw_col1.rs:2"
+mkfx spaced.rs 'fn a() { x.unwrap (); }\nfn b() { panic! ("x"); }\n'
+t "whitespace before ( or after ! still flagged" $P "$(rj "$FX/spaced.rs")" 2 "spaced.rs:1"
+mkfx marker_str.rs 'fn a() { let _s = "factory:allow-panic"; x.unwrap(); }\n'
+t "allow-panic inside a string does not exempt" $P "$(rj "$FX/marker_str.rs")" 2 "marker_str.rs:1"
+t "trailing space .env blocked" $S '{"tool_input":{"file_path":"/p/.env "}}' 2 "\.env"
+t "trailing slash .env blocked" $S '{"tool_input":{"file_path":"/p/.env/"}}' 2 "\.env"
 t "mod tests; (external file) does not hide later production code" $P "$(rj "$FX/mod_decl_then_prod.rs")" 2 "mod_decl_then_prod.rs:4"
 t "cfg(test) + other attribute + mod is exempt" $P "$(rj "$FX/cfg_test_attr_between.rs")" 0
 t "production code after a cfg(test) mod is scanned" $P "$(rj "$FX/prod_after_test_mod.rs")" 2 "prod_after_test_mod.rs:4"
@@ -165,6 +176,10 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: unformatted change blocks" "$tmp/c1" 2 "cargo fmt --check"
   chkf "fmt: stop_hook_active=true still blocks unformatted code" "$tmp/c1" 2 "cargo fmt --check" '{"stop_hook_active":true}'
   printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"; printf '#[test]\nfn t() {\n    panic!()\n}\n' > "$tmp/c1/src/lib.rs"
+  printf 'fn main( {\n' > "$tmp/c1/src/main.rs"
+  chkf "fmt: first stop blocks on parse error" "$tmp/c1" 2
+  chkf "fmt: retry does not block forever on parse error" "$tmp/c1" 0 "" '{"stop_hook_active":true}'
+  printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
   chkf "fmt: stop_hook_active=true skips slow checks" "$tmp/c1" 0 "" '{"stop_hook_active":true}' OPEN_FACTORY_STOP_CHECKS=test
   rm "$tmp/c1/src/lib.rs"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/main.rs"
   mkdir -p "$tmp/c1/src/bin"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/bin/new.rs"; printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"

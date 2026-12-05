@@ -6,6 +6,7 @@ in=$(cat)
 f=$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty')
 f=${f//\\//}   # Windows backslashes -> slashes
 lc=$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]')
+while case "$lc" in *[[:space:]/.]) true;; *) false;; esac; do lc=${lc%?}; done   # trailing space/slash/dot
 case "$lc" in
   *.example|*.sample|*.template) ;;
   */.env|*/.env.*|.env|.env.*|*.env|*/.envrc|.envrc)

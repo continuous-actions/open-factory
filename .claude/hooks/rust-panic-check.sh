@@ -24,7 +24,7 @@ case "/$rel" in */tests/*|*/benches/*|*/examples/*|*/tests.rs|*_test.rs|*_tests.
 # scans what is left. Production code after a test module is still scanned.
 hits=$(awk '
 function strip(line,   out, i, n, c, d, h, j, k, ok) {
-  out = ""; n = length(line); i = 1
+  out = ""; cmt = ""; n = length(line); i = 1
   while (i <= n) {
     c = substr(line, i, 1); d = substr(line, i + 1, 1)
     if (blk > 0) {
@@ -42,10 +42,10 @@ function strip(line,   out, i, n, c, d, h, j, k, ok) {
       if (c == "\\") i += 2; else { if (c == "\"") str = 0; i++ }
       continue
     }
-    if (c == "/" && d == "/") break
+    if (c == "/" && d == "/") { cmt = substr(line, i); break }
     if (c == "/" && d == "*") { blk++; i += 2; continue }
     if (c == "\"") { str = 1; out = out " "; i++; continue }
-    if ((c == "r" || (c == "b" && d == "r")) && substr(line, i - 1, 1) !~ /[A-Za-z0-9_]/) {
+    if ((c == "r" || (c == "b" && d == "r")) && (i == 1 || substr(line, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
       j = i + (c == "b" ? 2 : 1); h = 0
       while (substr(line, j, 1) == "#") { h++; j++ }
       if (substr(line, j, 1) == "\"") { raw = h; out = out " "; i = j + 1; continue }
@@ -66,7 +66,7 @@ BEGIN { blk = 0; raw = -1; str = 0; pend = 0; depth = 0 }
     if (depth < 0) depth = 0
     next
   }
-  if (s ~ /#\[cfg\((all\(|any\()?test/) pend = 1
+  if (s ~ /#\[cfg\((all\()?test[,)]/) pend = 1
   r = s; gsub(/#\[[^]]*\]/, "", r)       # drop attributes on this line
   if (r ~ /^[[:space:]]*$/) next         # attribute-only line: keep pending state
   if (pend && r ~ /^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?mod[[:space:]]/) {
@@ -75,8 +75,8 @@ BEGIN { blk = 0; raw = -1; str = 0; pend = 0; depth = 0 }
     next
   }
   pend = 0
-  if ($0 ~ /factory:allow-panic/) next
-  if (r ~ /\.unwrap\(\)|\.expect\(|panic!\(|todo!\(|unimplemented!\(/) print FILENAME":"NR": "$0
+  if (cmt ~ /factory:allow-panic/) next
+  if (r ~ /\.(unwrap|expect)[[:space:]]*\(|(panic|todo|unimplemented)[[:space:]]*![[:space:]]*[({[]/) print FILENAME":"NR": "$0
 }' "$f")
 if [ -n "$hits" ]; then
   echo "Open Factory policy: avoid unwrap/expect/panic!/todo!/unimplemented! in production code (mark real invariants with // factory:allow-panic). Found:" >&2

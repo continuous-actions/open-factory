@@ -13,7 +13,12 @@ command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 || exit 0
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 [ -f Cargo.toml ] || exit 0
 top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-changed=$({ git diff --name-only --diff-filter=d HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep '\.rs$' | sort -u)
+unset GIT_DIFF_OPTS
+proj=$PWD
+ed=$(sed -n 's/^[[:space:]]*edition[[:space:]]*=[[:space:]]*"\([0-9]*\)".*/\1/p' Cargo.toml | head -1)
+cd "$top" || exit 0   # git paths below are all relative to the repo top
+G="git -c core.quotePath=false -c diff.interHunkContext=0"
+changed=$({ $G diff --name-only --diff-filter=d HEAD 2>/dev/null; $G ls-files --others --exclude-standard 2>/dev/null; } | grep '\.rs$' | sort -u)
 [ -n "$changed" ] || exit 0
 fail() { echo "$1 failed:" >&2; printf '%s\n' "$2" | head -30 >&2; exit 2; }
 
@@ -26,7 +31,7 @@ while IFS= read -r rel; do
     spec="$spec$abs	ALL
 "
   else
-    rg=$(git diff -U0 --no-color --no-ext-diff HEAD -- "$rel" | sed -n 's/^@@ -[0-9,]* +\([0-9]*\)\(,\([0-9]*\)\)\{0,1\} @@.*/\1:\3/p' | tr '\n' ';')
+    rg=$($G diff -U0 --text --no-textconv --no-color --no-ext-diff HEAD -- "$rel" | sed -n 's/^@@ -[0-9,]* +\([0-9]*\)\(,\([0-9]*\)\)\{0,1\} @@.*/\1:\3/p' | tr '\n' ';')
     spec="$spec$abs	$rg
 "
   fi
@@ -35,7 +40,6 @@ $changed
 EOT
 [ ${#files[@]} -gt 0 ] || exit 0
 
-ed=$(sed -n 's/^[[:space:]]*edition[[:space:]]*=[[:space:]]*"\([0-9]*\)".*/\1/p' Cargo.toml | head -1)
 out=$(rustfmt --check --color never --edition "${ed:-2021}" "${files[@]}" 2>&1); rc=$?
 if [ "$rc" -ne 0 ]; then
   # keep only hunks whose removed/added lines touch changed lines of a changed file
@@ -48,7 +52,7 @@ if [ "$rc" -ne 0 ]; then
         split(sl[i], kv, "\t"); f = kv[1]
         if (kv[2] == "ALL") { all[f] = 1; continue }
         m = split(kv[2], rg, ";")
-        for (j = 1; j <= m; j++) { if (rg[j] == "") continue; split(rg[j], p, ":"); len = (p[2] == "" ? 1 : p[2]); for (k = 0; k < len; k++) chg[f, p[1] + k] = 1 }
+        for (j = 1; j <= m; j++) { if (rg[j] == "") continue; split(rg[j], p, ":"); len = (p[2] == "" ? 1 : p[2]); if (len == 0) { chg[f, p[1]] = 1; chg[f, p[1] + 1] = 1 } for (k = 0; k < len; k++) chg[f, p[1] + k] = 1 }
       }
     }
     function flush() { if (hdr != "" && hit) { print hdr; printf "%s", body } hdr = ""; body = ""; hit = 0 }
@@ -58,20 +62,20 @@ if [ "$rc" -ne 0 ]; then
       if (match(line, /(:| at line )[0-9]+:?$/)) {
         file = substr(line, 1, RSTART - 1); num = substr(line, RSTART, RLENGTH); gsub(/[^0-9]/, "", num)
       } else { file = line; num = 0 }
-      hdr = $0; cur = num + 0; hf = file; body = ""; hit = 0; next
+      hdr = $0; del = 0; cur = num + 0; hf = file; body = ""; hit = 0; next
     }
     hdr != "" {
       body = body $0 "\n"
       c = substr($0, 1, 1)
-      if (c == "-") { if (all[hf] || ((hf, cur) in chg)) hit = 1; cur++ }
-      else if (c == "+") { if (all[hf] || ((hf, cur) in chg) || ((hf, cur - 1) in chg)) hit = 1 }
-      else cur++
+      if (c == "-") { del = 1; if (all[hf] || ((hf, cur) in chg)) hit = 1; cur++ }
+      else if (c == "+") { if (!del && (all[hf] || ((hf, cur) in chg) || ((hf, cur - 1) in chg))) hit = 1 }
+      else { del = 0; cur++ }
       next
     }
     END { flush() }')
   if [ -n "$hits" ]; then
     # a retry only blocks on a real formatting diff, never on stale/other-file noise
-    fail "cargo fmt --check, on lines you changed (run cargo fmt --all)" "$hits"
+    fail "cargo fmt --check, on lines you changed (fix just these hunks; do not reformat unrelated old code)" "$hits"
   fi
   # rustfmt failed without a diff touching changed lines: parse/config error (block once, not on retry)
   if ! printf '%s' "$out" | grep -q '^Diff in '; then
@@ -80,6 +84,7 @@ if [ "$rc" -ne 0 ]; then
   fi
 fi
 [ "$active" = "true" ] && exit 0
+cd "$proj" || exit 0
 for c in ${OPEN_FACTORY_STOP_CHECKS:-}; do
   case "$c" in
     clippy) out=$(cargo clippy --workspace --all-targets -- -D warnings 2>&1) || fail "cargo clippy" "$out";;

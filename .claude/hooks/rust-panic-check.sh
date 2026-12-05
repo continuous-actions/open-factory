@@ -31,11 +31,12 @@ case "/$rel" in */tests/*|*/benches/*|*/examples/*|*/tests.rs|*_test.rs|*_tests.
 # Diff-aware: for a tracked file with a HEAD commit, only lines added or changed since HEAD can be
 # flagged, so old unwrap() calls in brownfield code never block. Untracked files, files outside
 # git, or OPEN_FACTORY_FULL_SCAN=1 scan every line. A tracked file identical to HEAD has no new lines.
+unset GIT_DIFF_OPTS
 RANGES=ALL; dir=${f%/*}; [ "$dir" = "$f" ] && dir=.; base=${f##*/}
 if [ "${OPEN_FACTORY_FULL_SCAN:-}" != 1 ] && command -v git >/dev/null 2>&1 \
    && git -C "$dir" ls-files --error-unmatch -- "$base" >/dev/null 2>&1 \
    && git -C "$dir" rev-parse --verify -q HEAD >/dev/null 2>&1; then
-  if d=$(git -C "$dir" diff -U0 --no-color --no-ext-diff HEAD -- "$base" 2>/dev/null); then
+  if d=$(git -C "$dir" -c diff.interHunkContext=0 diff -U0 --text --no-textconv --no-color --no-ext-diff HEAD -- "$base" 2>/dev/null); then
     RANGES=$(printf '%s\n' "$d" | sed -n 's/^@@ -[0-9,]* +\([0-9]*\)\(,\([0-9]*\)\)\{0,1\} @@.*/\1 \3/p')
     [ -z "$RANGES" ] && exit 0
   fi
@@ -43,7 +44,7 @@ fi
 export RANGES
 # Tiny Rust lexer: blanks out comments, string/char literals and #[cfg(test)] mod bodies, then
 # scans what is left. Production code after a test module is still scanned.
-hits=$(awk '
+lex() { awk '
 function strip(line,   out, i, n, c, d, h, j, k, ok) {
   out = ""; cmt = ""; n = length(line); i = 1
   while (i <= n) {
@@ -120,8 +121,34 @@ BEGIN {
   }
   pend = 0
   if (cmt ~ /factory:allow-panic/) next
-  if (r ~ /\.(unwrap|expect)[[:space:]]*\(|(panic|todo|unimplemented)[[:space:]]*![[:space:]]*[({[]/) { if (all || (NR in chg)) print FILENAME":"NR": "$0 }
-}' "$f")
+  if (r ~ /\.(unwrap|expect)[[:space:]]*\(|(panic|todo|unimplemented)[[:space:]]*![[:space:]]*[({[]/) print ((all || (NR in chg)) ? "C" : "O") "\t" NR "\t" $0
+}' "$1"; }
+cur=$(lex "$f")
+[ -z "$cur" ] && exit 0
+# A hit counts as new if its line changed, or if its text now occurs more often than in HEAD
+# (e.g. an edit removed a #[cfg(test)] or comment opener and exposed old code). Pure moves of
+# old panics (same text, same count) are not flagged. Untracked files have no HEAD baseline.
+headhits=""
+if [ "$RANGES" != ALL ]; then
+  tmp=$(mktemp "${TMPDIR:-/tmp}/ofhead.XXXXXX") && {
+    git -C "$dir" show "HEAD:./$base" > "$tmp" 2>/dev/null && headhits=$(RANGES=ALL lex "$tmp" | sed 's/^[CO]\t[0-9]*\t//')
+    rm -f "$tmp"; }
+fi
+hits=$(HEADHITS="$headhits" FILE="$f" awk -F'\t' '
+  function trim(x) { sub(/^[[:space:]]+/, "", x); sub(/[[:space:]]+$/, "", x); return x }
+  BEGIN { n = split(ENVIRON["HEADHITS"], hl, "\n"); for (i = 1; i <= n; i++) if (hl[i] != "") hc[trim(hl[i])]++ ; all = (ENVIRON["RANGES"] == "ALL") }
+  { k = trim($3); cnt[k]++; ln[NR] = $2; kind[NR] = $1; txt[NR] = $3; key[NR] = k; tot = NR }
+  END {
+    if (all) { for (i = 1; i <= tot; i++) print ENVIRON["FILE"] ":" ln[i] ": " txt[i]; exit }
+    for (i = 1; i <= tot; i++) left[key[i]] = cnt[key[i]] - hc[key[i]]    # new occurrences to attribute
+    for (pass = 1; pass <= 2; pass++)                                   # changed lines first, then exposed old ones
+      for (i = 1; i <= tot; i++)
+        if (!done[i] && left[key[i]] > 0 && (pass == 2 || kind[i] == "C")) { left[key[i]]--; done[i] = 1; out[i] = 1 }
+    for (i = 1; i <= tot; i++) if (out[i]) print ENVIRON["FILE"] ":" ln[i] ": " txt[i]
+  }' <<EOF2
+$cur
+EOF2
+)
 if [ -n "$hits" ]; then
   echo "Open Factory policy: avoid unwrap/expect/panic!/todo!/unimplemented! in production code (mark real invariants with // factory:allow-panic). Found:" >&2
   echo "$hits" >&2

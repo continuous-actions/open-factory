@@ -131,6 +131,14 @@ PROJ=/p
 printf 'fn a() { x.unwrap(); }\nfn b() { y.expect("z"); }\n' > "$tmp/two.rs"
 PROJ="$tmp" run $P "$(rj "$tmp/two.rs")"; [ "$(printf '%s\n' "$err" | grep -c 'two.rs:')" = 2 ] && ok "two hits listed" || bad "two hits listed" "$err"
 
+# Bash command coverage
+bj() { jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}'; }
+for cmd in "cat .env" "cat ./.env.local" "cat sub/.env.production | head" "echo K=1 > .env" "source .env" "grep -r KEY /p/.env" "FOO=1 cat .envrc" "cp ~/.ssh/id_rsa /tmp/x" "cat ~/.aws/credentials" "head -n1 \"/p/.env\"" "echo ok && cat .env" "(cat .env)"; do
+  t "bash blocks: $cmd" $S "$(bj "$cmd")" 2 "off-limits"
+done
+for cmd in "cat .env.example" "cat .env.sample" "git add .env.example" "grep -r process.env src" "cat prod.env.ts" "ls -la" "cargo test" "echo environment" "cat id_rsa.pub" "grep envelope README.md"; do
+  t "bash allows: $cmd" $S "$(bj "$cmd")" 0
+done
 # follow-up gaps
 mkfx() { printf '%b' "$2" > "$FX/$1"; }
 mkfx oneline_mod.rs '#[cfg(test)] mod t { fn p() { a.unwrap(); } } fn prod() { y.unwrap(); }\n'
@@ -158,6 +166,22 @@ if [ "$rc" = 2 ]; then ok "leading .. relative path still scanned"; else bad "le
 mkdir -p "$tmp/sl/awsreal"; printf 'x' > "$tmp/sl/awsreal/credentials"; mkdir -p "$tmp/sl2/.aws"; printf 'x' > "$tmp/sl2/.aws/credentials"; ln -sfn "$tmp/sl2/.aws" "$tmp/sl/awsl"
 t "symlinked directory to .aws blocked" $S "$(fp "$tmp/sl/awsl/credentials")" 2 "off-limits"
 t "ya29 identifier prefix not a token" $S "$(c "x = foo_ya29.$(printf 'a%.0s' $(seq 45))")" 0
+# diff-aware review fixes
+gs="$tmp/gs"; mkdir -p "$gs/app/src"
+( cd "$gs" && git init -q . && git config user.email t@t && git config user.name t &&
+  printf 'fn old() { a.unwrap(); }\n' > app/src/lib.rs && git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+printf 'fn old() { a.unwrap(); }\nfn n() { b.unwrap(); }\n' > "$gs/app/src/lib.rs"
+err=$(printf '%s' "$(rj "$gs/app/src/lib.rs")" | env CLAUDE_PROJECT_DIR="$gs/app" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:2' && ! printf '%s' "$err" | grep -q 'lib.rs:1:'; then ok "diff-aware: project in a git subdirectory"; else bad "subdir project" "rc=$rc $err"; fi
+hd="$tmp/hd"; mkdir -p "$hd/src"
+( cd "$hd" && git init -q . && git config user.email t@t && git config user.name t &&
+  printf 'pub fn f() {}\n#[cfg(test)]\nmod tests {\n    fn h() { x.unwrap(); }\n}\n' > src/lib.rs && git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+printf 'pub fn f() {}\nmod tests {\n    fn h() { x.unwrap(); }\n}\n' > "$hd/src/lib.rs"
+err=$(printf '%s' "$(rj "$hd/src/lib.rs")" | env CLAUDE_PROJECT_DIR="$hd" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 2 ]; then ok "diff-aware: removing #[cfg(test)] exposes old unwrap and is flagged"; else bad "exposed old unwrap" "rc=$rc $err"; fi
+printf 'pub fn f() {}\n#[cfg(test)]\nmod tests {\n    fn h() { x.unwrap(); }\n}\n// moved\n' > "$hd/src/lib.rs"
+err=$(printf '%s' "$(rj "$hd/src/lib.rs")" | env CLAUDE_PROJECT_DIR="$hd" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 0 ]; then ok "diff-aware: unrelated change next to old test code passes"; else bad "unrelated change" "rc=$rc $err"; fi
 # lexer / scope behaviour (review findings)
 mkfx cfg_testing.rs '#[cfg(testing)]\nmod t { fn p() { x.unwrap(); } }\n'
 t "cfg(testing) is not a test cfg" $P "$(rj "$FX/cfg_testing.rs")" 2 "cfg_testing.rs:2"
@@ -264,6 +288,21 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: OPEN_FACTORY_FULL_SCAN=1 blocks on old unformatted code in a changed file" "$tmp/bf" 2 "cargo fmt --check" "" OPEN_FACTORY_FULL_SCAN=1
   printf 'fn   old( ){ }\n\nfn main() {\n    let _x = 1;\n}\n' > "$tmp/bf/src/main.rs"; printf 'fn   z( ){ }\n' > "$tmp/bf/src/extra.rs"; printf 'mod extra;\n' >> "$tmp/bf/src/main.rs"
   chkf "fmt: diff-aware: untracked new unformatted file blocks" "$tmp/bf" 2 "extra.rs"
+  # monorepo: Cargo project in a subdirectory of the git repo
+  mkdir -p "$tmp/mr/app/src"; ( cd "$tmp/mr" && git init -q . && git config user.email t@t && git config user.name t &&
+    printf '[package]\nname="p"\nversion="0.1.0"\nedition="2021"\n' > app/Cargo.toml && printf 'fn   old( ){ }\n\nfn main() {}\n' > app/src/main.rs && git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+  printf 'fn   old( ){ }\n\nfn main() {\n    let _x = 1;\n}\n' > "$tmp/mr/app/src/main.rs"
+  chkf "fmt: monorepo subdir: old unformatted code does not block" "$tmp/mr/app" 0
+  printf 'fn   z( ){ }\n' > "$tmp/mr/app/src/new.rs"; printf 'mod new;\n' >> "$tmp/mr/app/src/main.rs"
+  chkf "fmt: monorepo subdir: new unformatted file blocks" "$tmp/mr/app" 2 "new.rs"
+  # deleting a line can leave a double blank line (rustfmt wants one)
+  mk "$tmp/dl"; printf 'fn a() {}\n\nfn b() {}\n\nfn main() {}\n' > "$tmp/dl/src/main.rs"; ( cd "$tmp/dl" && git -c commit.gpgsign=false commit -qam two ) >/dev/null 2>&1
+  printf 'fn a() {}\n\n\nfn main() {}\n' > "$tmp/dl/src/main.rs"
+  chkf "fmt: deleting a line that leaves a double blank line blocks" "$tmp/dl" 2 "cargo fmt --check"
+  # an old unformatted line directly above a newly inserted line must not block
+  mk "$tmp/ab"; printf 'fn main() {\n    let   y=2;\n}\n' > "$tmp/ab/src/main.rs"; ( cd "$tmp/ab" && git -c commit.gpgsign=false commit -qam old ) >/dev/null 2>&1
+  printf 'fn main() {\n    let   y=2;\n    let z = 3;\n}\n' > "$tmp/ab/src/main.rs"
+  chkf "fmt: old unformatted line right above an inserted line does not block" "$tmp/ab" 0
 else echo "skip  fmt-check cargo cases (cargo/rustfmt/git not available)"; fi
 
 # ------------------------------------------------------------ settings wiring

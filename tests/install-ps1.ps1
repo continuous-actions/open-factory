@@ -71,6 +71,16 @@ Set-Content (Join-Path $w13 '.claude\settings.json') '{ not json' -NoNewline
 & $inst $w13 -Tool claude *>&1 | Out-Null
 Check 'invalid settings.json: kit copy beside it' (Test-Path (Join-Path $w13 '.claude\settings.json.factory-new'))
 
+# symlinked CLAUDE.md -> AGENTS.md is left alone (skipped where symlinks are not permitted)
+$w15 = NewDir
+Set-Content (Join-Path $w15 'AGENTS.md') 'mine open-factory' -NoNewline
+$linked = $false
+try { New-Item -ItemType SymbolicLink -Path (Join-Path $w15 'CLAUDE.md') -Target 'AGENTS.md' -ErrorAction Stop | Out-Null; $linked = $true } catch { Write-Host 'skip symlink test (no symlink permission)' }
+if ($linked) {
+  & $inst $w15 -Tool claude *>&1 | Out-Null
+  Check 'symlinked CLAUDE.md not modified' ((Get-Content (Join-Path $w15 'AGENTS.md') -Raw) -eq 'mine open-factory')
+}
+
 # hook guards for non-claude tools
 $w14 = NewDir
 & $inst $w14 -Tool codex *>&1 | Out-Null

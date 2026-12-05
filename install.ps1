@@ -3,7 +3,7 @@
   Install the Open Factory kit into a target Rust project (Windows; PowerShell 5.1+ or 7+).
 .DESCRIPTION
   Mirrors install.sh. Never overwrites: existing files are kept and the kit's version is written
-  beside them as *.factory-new. Safe to re-run. Tool names are matched case-insensitively and trimmed (slightly looser than install.sh).
+  beside them as *.factory-new. Safe to re-run. Differences from install.sh: tool names are matched case-insensitively and trimmed, and CRLF line endings in .gitignore and instruction files are preserved and recognised.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\install.ps1 C:\path\to\project
 #>
@@ -19,7 +19,15 @@ $src = $PSScriptRoot
 if (-not (Test-Path -LiteralPath $Target -PathType Container)) { [Console]::Error.WriteLine("error: target directory not found: $Target"); exit 1 }
 $dst = (Resolve-Path -LiteralPath $Target).ProviderPath
 $cmp = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
-function Resolve-Real([string]$p) { $i = Get-Item -LiteralPath $p -Force; if ($i.PSObject.Properties['Target'] -and $i.Target) { $t = @($i.Target)[0]; if (Test-Path -LiteralPath $t) { return (Resolve-Path -LiteralPath $t).ProviderPath } }; $p }
+function Resolve-Real([string]$p) {
+  $i = Get-Item -LiteralPath $p -Force
+  if ($i.PSObject.Properties['Target'] -and $i.Target) {
+    $t = @($i.Target)[0]
+    if (-not [System.IO.Path]::IsPathRooted($t)) { $t = Join-Path (Split-Path -Parent $p) $t }
+    if (Test-Path -LiteralPath $t) { return (Resolve-Path -LiteralPath $t).ProviderPath }
+  }
+  $p
+}
 if ((Resolve-Real $src).TrimEnd('\','/').Equals((Resolve-Real $dst).TrimEnd('\','/'), $cmp)) { [Console]::Error.WriteLine('Target is the kit itself; pass a project directory.'); exit 1 }
 function Test-SameContent([string]$a, [string]$b) {
   $ba = [System.IO.File]::ReadAllBytes($a); $bb = [System.IO.File]::ReadAllBytes($b)
@@ -88,11 +96,9 @@ function Add-Line([string]$path, [string]$line) {
 function Install-Contract([string]$rel, [string]$style) {
   $f = Join-Path $dst $rel
   if (-not (Test-PathAny $f)) { return }
-  $item = Get-Item -LiteralPath $f -Force
-  if ($item.PSObject.Properties['LinkType'] -and $item.LinkType) {
-    $t = @($item.Target)[0]
-    if ($t -and (Test-Path -LiteralPath $t -PathType Leaf) -and ([System.IO.File]::ReadAllText($t).Contains('open-factory'))) { return }
-  }
+  # .NET file APIs follow links, so a CLAUDE.md -> AGENTS.md link reads (and is left alone) like its target
+  if ((Test-Path -LiteralPath $f -PathType Leaf) -and ([System.IO.File]::ReadAllText($f).Contains('open-factory'))) { return }
+  if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return }
   if (Test-SameContent (Join-Path $src 'AGENTS.md') $f) { return }
   $text = [System.IO.File]::ReadAllText($f)
   if ($text.TrimEnd("`r", "`n") -ceq '@AGENTS.md') { return }
@@ -109,7 +115,7 @@ function Install-Contract([string]$rel, [string]$style) {
 # Run jq and return its raw stdout bytes (null on failure).
 function Invoke-JqRaw([string[]]$jqArgs) {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = (Get-Command jq).Source
+  $psi.FileName = (Get-Command jq -CommandType Application -TotalCount 1).Source
   $psi.Arguments = ($jqArgs | ForEach-Object { '"' + $_ + '"' }) -join ' '
   $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
   $p = [System.Diagnostics.Process]::Start($psi)
@@ -138,7 +144,7 @@ function Merge-ClaudeConfig {
   if (-not (Test-PathAny $ex)) { Copy-Kit '.claude\settings.json' '.claude\settings.json'; return }
   if (Test-SameContent $kit $ex) { Write-Host 'unchanged .claude/settings.json'; return }
   $prog = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N') + '.jq')
-  [System.IO.File]::WriteAllText($prog, $MergeFilter, $utf8)
+  [System.IO.File]::WriteAllText($prog, $MergeFilter.Replace("`r", ''), $utf8)
   try { $merged = Invoke-JqRaw @('-s', '-f', $prog, $ex, $kit) } finally { Remove-Item -LiteralPath $prog -Force -ErrorAction SilentlyContinue }
   if ($null -ne $merged) {
     $old = [System.IO.File]::ReadAllBytes($ex)
@@ -167,8 +173,8 @@ foreach ($t in $sel) { if ($AllTools -notcontains $t) { [Console]::Error.WriteLi
 $useClaude = $sel -contains 'claude'
 if ($useClaude) {
   if (-not (Get-Command jq -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('error: jq is required by the Claude Code hooks; install it (winget install jqlang.jq) and re-run.'); exit 1 }
-  if (-not (Get-Command bash -ErrorAction SilentlyContinue)) { Write-Warning 'bash not found on PATH. The hooks run via bash; install Git for Windows (Git Bash).' }
-}
+  }
+if ($sel.Count -gt 0 -and -not (Get-Command bash -ErrorAction SilentlyContinue)) { Write-Warning 'bash not found on PATH. The hooks run via bash; install Git for Windows (Git Bash).' }
 
 # Portable core, always installed
 Copy-Kit 'AGENTS.md' 'AGENTS.md'
@@ -191,7 +197,7 @@ if ($sel -contains 'copilot') { Copy-Tree 'dist\copilot\.github' '.github' }
 
 # Hook guards for the other tools: the shared wrapper (.agents/hooks/factory-guard.sh, installed above with
 # .agents) runs the same guard scripts as Claude Code, so copy them beside it, plus each tool's hook config.
-$hookTools = @($sel | Where-Object { @('codex', 'cursor', 'gemini', 'copilot') -contains $_ })
+$hookTools = @(@('codex', 'cursor', 'gemini', 'copilot') | Where-Object { $sel -contains $_ })
 foreach ($t in $hookTools) { Copy-Tree "adapters\hooks\$t" '' }
 if ($hookTools.Count -gt 0) {
   foreach ($h in 'secret-guard', 'rust-panic-check', 'fmt-check') { Copy-Kit ".claude\hooks\$h.sh" ".agents\hooks\$h.sh" }
@@ -212,4 +218,4 @@ if ($warnings.Count -gt 0) {
 }
 $guarded = (@(if ($useClaude) { 'claude' }) + $hookTools) -join ' '
 Write-Host "Done ($($sel -join ',')). Hook guards installed for: $(if ($guarded) { $guarded } else { '(none)' }) (see adapters/README.md for what each enforces)."
-if ($useClaude) { Write-Host 'Note: Claude Code hooks are bash scripts; on Windows they need Git Bash on PATH.' }
+Write-Host 'Note: hooks are bash scripts; on Windows they need Git Bash on PATH.'

@@ -9,6 +9,8 @@ Open Factory is tool-neutral. Edit the sources, then run `python3 -I adapters/ge
 | `agents-src/*.md` (`access`, `tier`, `effort`, `max_turns`) | `.claude/agents/*.md`, `dist/codex/.codex/agents/*.toml`, `dist/gemini/.gemini/agents/*.md`, `dist/cursor/.cursor/agents/*.md`, `dist/copilot/.github/agents/*.agent.md` |
 | `rules-src/*.md` (`paths:` globs) | `.claude/rules/`, `dist/cursor/.cursor/rules/*.mdc`, `dist/copilot/.github/instructions/*.instructions.md` |
 
+Frontmatter in `agents-src/` and `rules-src/` is read by a small strict stdlib-only parser (the generator runs as `python3 -I`, no PyYAML). It accepts plain, single- and double-quoted scalars with trailing `# comments`, CRLF, `|` and `>` block scalars (`-` chomping; trailing newlines dropped), plain scalars continued on indented lines, and `- item` lists. Anything else (flow `[a, b]`, nested mappings, anchors, multi-line quoted scalars, duplicate keys, tabs, `: ` in an unquoted value, `|+`, indent digits) stops the generator with `file:line: reason` rather than guessing. Tests: `python3 -I tests/generate_test.py`.
+
 Hand-kept pieces (not generated): `.claude/settings.json`, `.claude/hooks/`, `.claude-plugin/`, `adapters/hooks/<tool>/` (per-tool hook configs, installed by `install.sh`) and `.agents/hooks/factory-guard.sh` (shared wrapper).
 
 ## Hook guards for other tools
@@ -30,12 +32,14 @@ Codex, Cursor and Copilot read `AGENTS.md` natively. Claude Code reads `CLAUDE.m
 | Tool | Instructions | Skills | Agents | Path rules | Hook guards |
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes (model/effort/tools) | yes | enforced (hooks + deny rules) |
-| Codex | yes | yes | yes (reasoning effort; no per-agent sandbox and only coarse feature toggles, so read-only is prompt-only) | nested AGENTS.md only | enforced via hooks (secret, panic, fmt), UNVERIFIED at runtime; trust once with /hooks |
+| Codex | yes | yes | yes (reasoning effort; no per-agent sandbox and only coarse feature toggles, so read-only is prompt-only and the prompt says so) | nested AGENTS.md only | enforced via hooks (secret, panic, fmt), UNVERIFIED at runtime; trust once with /hooks |
 | Cursor | yes | yes | yes (`.cursor/agents`, `readonly` for read-only roles; docs only) | yes (.mdc) | enforced via hooks, UNVERIFIED at runtime |
 | Gemini CLI | yes (via GEMINI.md) | yes | yes (`tools:` list emitted) | no | enforced via hooks (secret, panic, fmt), UNVERIFIED at runtime |
 | Copilot | yes | yes | yes (`tools:` aliases emitted) | yes (instructions) | secret guard only, UNVERIFIED at runtime |
 
-Read-only agent roles are limited by tool lists on Claude Code, and (from docs, unverified at runtime) on Gemini CLI and Copilot, whose agents get a `tools:` list (Gemini: `read_file`, `list_directory`, `glob`, `grep_search`, plus `run_shell_command` for read-execute; Copilot: `read`, `search`, plus `execute`). Codex subagents inherit the parent sandbox and have no per-agent tool list, so Codex read-only roles rely on a prompt note. Cursor subagents (`.cursor/agents`, `readonly: true` on read-only roles) and the skills locations for Cursor, Gemini and Copilot come from docs reads and are unverified at runtime. Gemini CLI may be superseded by Antigravity CLI; re-verify before relying on it.
+Read-only agent roles are limited by tool lists on Claude Code, and (from docs, unverified at runtime) on Gemini CLI and Copilot, whose agents get a `tools:` list (Gemini: `read_file`, `list_directory`, `glob`, `grep_search`, plus `run_shell_command` for read-execute; Copilot: `read`, `search`, plus `execute`). Codex subagents inherit the parent sandbox and have no per-agent tool list, so Codex read-only roles rely on a prompt note.
+
+The generator ends each non-Claude agent prompt with a `Tool limits.` paragraph that says what that tool enforces, so no prompt claims a limit the adapter did not emit: Gemini and Copilot read-only roles state their tool list; Codex (all limited roles), Cursor read-only (`readonly` is documented as a write restriction, shell not documented) and every read-execute role (a shell can write files) say the rule is an instruction, not enforced, and that any "cannot run commands or edit files" wording in the role text means that rule. Full-access roles get no note. Claude Code agents are unchanged. Wording lives in `TOOL_NOTE` in `adapters/generate.py`. Cursor subagents (`.cursor/agents`, `readonly: true` on read-only roles) and the skills locations for Cursor, Gemini and Copilot come from docs reads and are unverified at runtime. Gemini CLI may be superseded by Antigravity CLI; re-verify before relying on it.
 
 ## Verified at runtime (`tests/smoke/run.sh`, CI job `tool-smoke`, Dec 2026)
 Install with `--tool all`, then inspect with no login or key (Claude Code validates the kit source, not the install):

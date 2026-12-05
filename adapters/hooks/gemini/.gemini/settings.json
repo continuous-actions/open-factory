@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "BeforeTool": [
+      { "matcher": "write_file|replace|read_file|read_many_files",
+        "hooks": [{ "name": "open-factory-secret-guard", "type": "command", "command": "bash \"$GEMINI_PROJECT_DIR/.agents/hooks/factory-guard.sh\" gemini secret", "timeout": 30000 }] }
+    ],
+    "AfterTool": [
+      { "matcher": "write_file|replace",
+        "hooks": [{ "name": "open-factory-panic-check", "type": "command", "command": "bash \"$GEMINI_PROJECT_DIR/.agents/hooks/factory-guard.sh\" gemini panic", "timeout": 30000 }] }
+    ],
+    "AfterAgent": [
+      { "hooks": [{ "name": "open-factory-fmt-check", "type": "command", "command": "bash \"$GEMINI_PROJECT_DIR/.agents/hooks/factory-guard.sh\" gemini fmt", "timeout": 120000 }] }
+    ]
+  }
+}

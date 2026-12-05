@@ -99,11 +99,12 @@ def acc(prims, ink, accent, sw, mode):
             out += f'<circle cx="{p[1]}" cy="{p[2]}" r="{p[3]}" fill="none" stroke="{ink}" stroke-width="{sw}"/>'
     return out
 
-def wrap(name, state, bg, body, label_style):
+def wrap(name, state, bg, body, label_style, style=""):
     t = CAST[name][0]
     label = f"{t}, the {name.replace('-', ' ')} agent" + ("" if state == "idle" else f" ({state})")
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="{label}">'
-           f'<title>{label}</title>{bg}{body}</svg>\n')
+    vb = "-6 -12 140 140" if style else "0 0 128 128"  # animated avatars get headroom for hops
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" width="128" height="128" role="img" aria-label="{label}">'
+           f'<title>{label}</title>{style}{bg}{body}</svg>\n')
     ET.fromstring(svg)
     return svg
 
@@ -118,19 +119,65 @@ IDLE_MOUTH = {  # signature expression per agent
 }
 EYE_R = {"dependency-scout": 8.5, "test-engineer": 6, "adversarial-reviewer": 6.5, "security-auditor": 6}
 
+ANIM_COMMON = """
+@media (prefers-reduced-motion:no-preference){
+.b{transform-origin:64px 118px}
+.ey{transform-origin:64px 68px;animation:blink 4.6s infinite}
+.pr>*{transform-box:fill-box;transform-origin:center}
+@keyframes blink{0%,93%,100%{transform:scaleY(1)}96%{transform:scaleY(.08)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes rise{0%{transform:translateY(0);opacity:0}20%{opacity:1}100%{transform:translateY(-10px);opacity:0}}
+@keyframes pop{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}
+"""
+ANIM_STATE = {
+    "idle": ".b{animation:breathe 3.4s ease-in-out infinite}@keyframes breathe{50%{transform:scale(1.045,.95) rotate(1.5deg)}}",
+    "working": ".b{animation:work .7s ease-in-out infinite}@keyframes work{50%{transform:translateY(-3px)}}"
+               ".sp{transform-origin:108px 22px;animation:spin .9s linear infinite}"
+               ".mk{animation:dash .8s linear infinite}@keyframes dash{0%{transform:translateX(0);opacity:.8}100%{transform:translateX(-8px);opacity:0}}",
+    "done": ".b{animation:hop 1s ease-in-out 3 forwards}@keyframes hop{0%{transform:scale(1.05,.94)}40%{transform:translateY(-9px) scale(.97,1.04)}70%{transform:translateY(0)scale(1.05,.94)}100%{transform:none}}"
+            ".cf{animation:rise 1.4s ease-out infinite}.cf:nth-child(2){animation-delay:.35s}.cf:nth-child(3){animation-delay:.7s}.cf:nth-child(4){animation-delay:1s}"
+            ".bd{transform-origin:108px 22px;animation:pop 1s ease-in-out infinite}",
+    "blocked": ".b{animation:shake 1.6s ease-in-out infinite}@keyframes shake{0%,40%,100%{transform:translateX(0) rotate(0)}10%{transform:translateX(-4px) rotate(-2deg)}20%{transform:translateX(4px) rotate(2deg)}30%{transform:translateX(-3px) rotate(-1deg)}}"
+               ".dr{animation:drip 1.6s ease-in infinite}@keyframes drip{0%{transform:translateY(-4px);opacity:0}25%{opacity:1}100%{transform:translateY(14px);opacity:0}}"
+               ".bd{transform-origin:108px 22px;animation:pop .8s ease-in-out infinite}",
+}
+# the busy action tied to each role's prop (children of .pr, 1-based) while working; subtle loops when idle
+ANIM_PROP = {
+    "architecture-researcher": {"working": ".pr>:nth-child(3){animation:pop .8s ease-in-out infinite}.pr>:nth-child(4){animation:pop .8s ease-in-out .4s infinite}.pr>:nth-child(2){animation:pop .4s ease-in-out infinite}",
+                                "idle": ".pr>:nth-child(2){animation:pop 1.6s ease-in-out infinite}"},
+    "rust-specialist": {"idle": ".pr>:nth-child(1){animation:pop 3s ease-in-out infinite}", "working": ".sh{transform-origin:64px 72px;animation:spin 3s linear infinite}"},
+    "wasm-specialist": {"working": ".pr>:nth-child(1){animation:lt .6s ease-in-out infinite}.pr>:nth-child(2){animation:rt .6s ease-in-out infinite}@keyframes lt{50%{transform:translateX(-6px) rotate(-8deg)}}@keyframes rt{50%{transform:translateX(6px) rotate(8deg)}}",
+                        "idle": ".pr>:nth-child(1){animation:lt 2.4s ease-in-out infinite}.pr>:nth-child(2){animation:rt 2.4s ease-in-out infinite}@keyframes lt{50%{transform:translateX(-3px)}}@keyframes rt{50%{transform:translateX(3px)}}"},
+    "security-auditor": {"idle": ".pr{animation:nudge 3s ease-in-out infinite}@keyframes nudge{50%{transform:translate(-3px,-2px)}}", "working": ".pr{animation:scan 1.4s ease-in-out infinite}@keyframes scan{0%,100%{transform:translate(0,0)}50%{transform:translate(-26px,-22px)}}"},
+    "test-engineer": {"working": ".pr>:nth-child(n+2){animation:rise .9s ease-out infinite}.pr>:nth-child(3){animation-delay:.3s}.pr>:nth-child(4){animation-delay:.6s}",
+                      "idle": ".pr>:nth-child(n+2){animation:rise 2.4s ease-out infinite}.pr>:nth-child(3){animation-delay:.8s}.pr>:nth-child(4){animation-delay:1.6s}"},
+    "adversarial-reviewer": {"working": ".pr>:nth-child(-n+2){transform-origin:50% 100%;animation:wig .35s ease-in-out infinite}@keyframes wig{50%{transform:rotate(7deg)}}.pr>:nth-child(3){animation:brow .8s ease-in-out infinite}@keyframes brow{50%{transform:translateY(-4px)}}",
+                             "idle": ".pr>:nth-child(3){animation:brow 3s ease-in-out infinite}@keyframes brow{50%{transform:translateY(-3px)}}"},
+    "pr-reviewer": {"working": ".pr{animation:stamp .8s ease-in infinite}@keyframes stamp{0%,60%,100%{transform:translateY(0)}75%{transform:translateY(8px)}}.b{animation:stampb .8s ease-in infinite}@keyframes stampb{0%,60%,100%{transform:scale(1)}75%{transform:scale(1.05,.93)}}",
+                    "idle": ".pr{animation:lift 3s ease-in-out infinite}@keyframes lift{50%{transform:translateY(-2px)}}"},
+    "dependency-scout": {"working": ".pr{transform-origin:64px 50px;animation:tilt 1.4s ease-in-out infinite}@keyframes tilt{0%,100%{transform:translateX(-3px) rotate(-4deg)}50%{transform:translateX(3px) rotate(4deg)}}.ey{animation:look 1.4s ease-in-out infinite}@keyframes look{0%,100%{transform:translateX(-3px)}50%{transform:translateX(3px)}}",
+                         "idle": ".pr{transform-origin:64px 50px;animation:tilt 4s ease-in-out infinite}@keyframes tilt{0%,100%{transform:rotate(-2deg)}50%{transform:rotate(2deg)}}"},
+}
+
+def anim_css(name, state):
+    k = list(CAST).index(name)
+    sync = f".b{{animation-delay:-{(k * 0.37) % 3:.2f}s}}.ey{{animation-duration:{3.9 + 0.2 * k:.1f}s;animation-delay:-{k * 0.6:.1f}s}}" if state in ("idle", "working") and not (name == "dependency-scout" and state == "working") else ""
+    return "<style>" + ANIM_COMMON + ANIM_STATE[state] + ANIM_PROP.get(name, {}).get(state, "") + sync + "}</style>"
+
+
 def flat(name, state):
     t, col, pts, prims = CAST[name]
     s = poly(pts)
     lean = {"working": ' transform="rotate(-4 64 118)"', "blocked": ' transform="translate(0 5) scale(1 .95)"'}.get(state, "")
-    body = f'<g{lean}><path d="{s}" fill="{col}" stroke="{col}" stroke-width="8" stroke-linejoin="round"/>'
-    body += acc(prims, INK, "#ffe14d", 5, "solid")
+    body = f'<g{lean}><g class="b"><path class="sh" d="{s}" fill="{col}" stroke="{col}" stroke-width="8" stroke-linejoin="round"/>'
+    body += '<g class="pr">' + acc(prims, INK, "#ffe14d", 5, "solid") + '</g>'
     ex = {"idle": (0, 0), "working": (3, -3), "done": (0, 0), "blocked": (0, 2)}[state]
     if state == "done":
         body += f'<g fill="none" stroke="{INK}" stroke-width="6" stroke-linecap="round"><path d="M38 70Q46 60 54 70"/><path d="M74 70Q82 60 90 70"/></g>'
     else:
         r = EYE_R.get(name, 7)
         r = r if state != "blocked" else r - 2
-        body += f'<circle cx="{46 + ex[0]}" cy="{68 + ex[1]}" r="{r}" fill="{INK}"/><circle cx="{82 + ex[0]}" cy="{68 + ex[1]}" r="{r}" fill="{INK}"/>'
+        body += f'<g class="ey"><circle cx="{46 + ex[0]}" cy="{68 + ex[1]}" r="{r}" fill="{INK}"/><circle cx="{82 + ex[0]}" cy="{68 + ex[1]}" r="{r}" fill="{INK}"/></g>'
         if state == "working":  # focused brows
             body += f'<g stroke="{INK}" stroke-width="5" stroke-linecap="round"><path d="M36 54L54 58"/><path d="M92 54L74 58"/></g>'
         if state == "blocked":  # worried brows
@@ -139,19 +186,20 @@ def flat(name, state):
          "working": f'<circle cx="64" cy="90" r="5" fill="{INK}"/>',
          "done": f'<path d="M50 84H78A14 14 0 0 1 50 84Z" fill="{INK}"/>',
          "blocked": f'<path d="M52 92L58 87L64 92L70 87L76 92" fill="none" stroke="{INK}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>'}[state]
-    body += m + "</g>"
+    body += m + "</g></g>"
     if state == "working":  # motion marks
-        body += f'<g stroke="{INK}" stroke-width="4" stroke-linecap="round" opacity=".55"><path d="M8 60H18"/><path d="M4 74H16"/><path d="M8 88H18"/></g>'
+        body += f'<g class="mk" stroke="{INK}" stroke-width="4" stroke-linecap="round" opacity=".55"><path d="M8 60H18"/><path d="M4 74H16"/><path d="M8 88H18"/></g>'
     if state == "done":
-        body += '<g><circle cx="12" cy="34" r="5" fill="#ffe14d"/><circle cx="24" cy="12" r="4.5" fill="#f472b6"/><circle cx="118" cy="70" r="4.5" fill="#60a5fa"/><path d="M6 66l7 7M13 66l-7 7" stroke="#fb923c" stroke-width="3.5" stroke-linecap="round"/></g>'
+        body += ('<g><circle class="cf" cx="12" cy="34" r="5" fill="#ffe14d"/><circle class="cf" cx="24" cy="14" r="4.5" fill="#f472b6"/>'
+                 '<circle class="cf" cx="118" cy="70" r="4.5" fill="#60a5fa"/><path class="cf" d="M6 66l7 7M13 66l-7 7" stroke="#fb923c" stroke-width="3.5" stroke-linecap="round"/></g>')
     if state == "blocked":
-        body += '<path d="M30 44q-8 12 0 18q8-6 0-18z" fill="#7dd3fc" stroke="#fff" stroke-width="2"/>'
-    bd = {"working": ("#ffe14d", f'<path d="M108 13A10 10 0 1 1 98 24" fill="none" stroke="{INK}" stroke-width="5.5" stroke-linecap="round"/>'),
+        body += '<path class="dr" d="M30 44q-8 12 0 18q8-6 0-18z" fill="#7dd3fc" stroke="#fff" stroke-width="2"/>'
+    bd = {"working": ("#ffe14d", f'<path class="sp" d="M108 13A10 10 0 1 1 98 24" fill="none" stroke="{INK}" stroke-width="5.5" stroke-linecap="round"/>'),
           "done": ("#22c55e", '<path d="M99 22l6 6 11-12" fill="none" stroke="#fff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>'),
           "blocked": ("#ef4444", '<path d="M108 12V25" stroke="#fff" stroke-width="5.5" stroke-linecap="round"/><circle cx="108" cy="33" r="3.2" fill="#fff"/>')}.get(state)
     if bd:
-        body += f'<circle cx="108" cy="22" r="19" fill="{bd[0]}" stroke="#fff" stroke-width="3"/>{bd[1]}'
-    return wrap(name, state, "", body, "flat")
+        body += f'<g class="bd"><circle cx="108" cy="22" r="19" fill="{bd[0]}" stroke="#fff" stroke-width="3"/>{bd[1]}</g>'
+    return wrap(name, state, "", body, "flat", anim_css(name, state))
 
 
 # ---------- B: pixel-art bots ----------

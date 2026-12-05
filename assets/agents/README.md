@@ -24,6 +24,10 @@ For every agent `<name>`: `<name>.svg` (idle), `<name>.working.svg`, `<name>.don
 | done | Happy eyes, grin, confetti, green check badge |
 | blocked | Worried brows, wobbly mouth, sweat drop, slumped, red "!" badge |
 
+## Motion
+
+Every SVG animates itself with CSS inside the file, so it works in a plain `<img>` tag on GitHub, in docs and in the dashboard. Idle breathes and blinks (each agent on its own rhythm), working runs a busy action tied to the role's prop (Rusty's gear spins, Warden sweeps the magnifier, Stamp stamps, Beaker's bubbles rise, Nitpick's horns wiggle, Wassa's brackets pulse, Archie's lenses blink, Scout looks around), done hops three times with confetti then settles, blocked shakes in bursts and drips a sweat drop. Everything sits inside `@media (prefers-reduced-motion: no-preference)`, so reduced-motion viewers get the still poses. Only `transform` and `opacity` animate. Files are 1.5 to 4 KB each.
+
 Red and green are reserved for state. Regenerate everything with `python3 scripts/gen-directions.py` (stdlib only; it validates every SVG as XML).
 
 ## Adding an agent

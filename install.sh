@@ -1,21 +1,63 @@
 #!/usr/bin/env bash
 # Install the Open Factory kit into a target project.
-# Usage: ./install.sh [--tool claude,codex,cursor,gemini,copilot|all|auto] [target-dir]
-# Never overwrites: existing files are kept and the kit's version is written beside them as *.factory-new.
+# Usage: ./install.sh [--tool claude,codex,cursor,gemini,copilot|all|auto] [--workflow] [--uninstall] [target-dir]
+# Never overwrites your edits: a file that differs from the kit is kept and the kit's version is written beside it as *.factory-new.
+# A manifest (.open-factory/manifest.json) records what was installed, so re-running updates files you have not touched
+# and --uninstall removes only unmodified kit files. --workflow also installs the opt-in issue-to-PR workflow (needs secrets).
 set -euo pipefail
 src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-tools=auto; dst=.
+tools=auto; dst=.; uninstall=0; workflow=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tool) tools="${2:?--tool needs a value}"; shift 2;;
     --tool=*) tools="${1#--tool=}"; shift;;
-    -h|--help) sed -n 2,4p "$0"; exit 0;;
+    --uninstall) uninstall=1; shift;;
+    --workflow) workflow=1; shift;;
+    -h|--help) sed -n 2,6p "$0"; exit 0;;
     -*) echo "unknown option: $1" >&2; exit 1;;
     *) dst="$1"; shift;;
   esac
 done
 dst="$(cd "$dst" && pwd)"
 [ "$src" = "$dst" ] && { echo "Target is the kit itself; pass a project directory." >&2; exit 1; }
+
+manifest=.open-factory/manifest.json
+old_manifest="$dst/$manifest"
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+old_hash() { [ -f "$old_manifest" ] || return 0; { grep -F "    \"$1\": \"" "$old_manifest" || true; } | head -1 | sed 's/.*": "\([0-9a-f]*\)".*/\1/'; }
+manifest_files() { [ -f "$old_manifest" ] && sed -n 's/^    "\([^"]*\)": "\([0-9a-f]*\)",\{0,1\}$/\1 \2/p' "$old_manifest"; return 0; }
+manifest_links() { [ -f "$old_manifest" ] && sed -n 's/^    "\([^"]*:[a-z]*\)",\{0,1\}$/\1/p' "$old_manifest"; return 0; }
+
+if [ "$uninstall" = 1 ]; then
+  [ -f "$old_manifest" ] || { echo "nothing to uninstall: $manifest not found in $dst (installed by an older installer? remove the kit files by hand)" >&2; exit 1; }
+  rm_if_unmodified=0; kept_any=0
+  while read -r p h; do
+    f="$dst/$p"
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    if [ -L "$f" ] || [ "$(sha256 "$f")" != "$h" ]; then echo "kept $p (modified since install)"; kept_any=1; continue; fi
+    rm -f "$f"; rm_if_unmodified=$((rm_if_unmodified+1)); echo "removed $p"
+    if [ "$p" = .claude/settings.json ] && [ -f "$f.factory-backup" ]; then mv "$f.factory-backup" "$f"; echo "restored .claude/settings.json from .claude/settings.json.factory-backup"; fi
+    d="$(dirname "$p")"; while [ "$d" != . ] && rmdir "$dst/$d" 2>/dev/null; do d="$(dirname "$d")"; done
+  done < <(manifest_files)
+  while read -r l; do
+    lf="${l%%:*}"; style="${l##*:}"; f="$dst/$lf"
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    tmp="$(mktemp)"
+    if [ "$style" = import ]; then grep -vxF "@.agents/open-factory.md" "$f" > "$tmp" || true
+    else awk '{l[NR]=$0} END{s=0;e=0;for(i=1;i<=NR;i++){if(!s&&l[i]=="<!-- open-factory:start -->")s=i;if(s&&!e&&l[i]=="<!-- open-factory:end -->")e=i}
+      if(!s||!e){for(i=1;i<=NR;i++)print l[i];exit}
+      if(s>1&&l[s-1]=="")s--
+      for(i=1;i<=NR;i++)if(i<s||i>e)print l[i]}' "$f" > "$tmp"; fi
+    cp "$tmp" "$f"; rm -f "$tmp"; echo "unlinked $lf from the kit contract"
+  done < <(manifest_links)
+  if grep -qF '"gitignore": true' "$old_manifest" && [ -f "$dst/.gitignore" ]; then
+    tmp="$(mktemp)"; grep -vxF '.claude/settings.local.json' "$dst/.gitignore" > "$tmp" || true; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp"
+  fi
+  rm -f "$old_manifest"; rmdir "$dst/.open-factory" 2>/dev/null || true
+  echo "Uninstalled: removed $rm_if_unmodified unmodified kit file(s)."
+  [ "$kept_any" = 1 ] && echo "Files you changed were kept; delete them by hand if you no longer want them."
+  exit 0
+fi
 
 if [ "$tools" = auto ]; then
   tools=""
@@ -49,16 +91,27 @@ safe_write() { # target-relative path; true when its nearest existing ancestor (
 refuse() { warn "$1 is, or sits inside, a symlink that points outside the target, so the installer did not write it"; echo "skipped $1 (symlink leads outside the target)"; }
 has() { local t; for t in "${tool_list[@]}"; do [ "$t" = "$1" ] && return 0; done; return 1; }
 
+new_entries="$(mktemp)"; new_links="$(mktemp)"; gi_added=0
+trap 'rm -f "$new_entries" "$new_links"' EXIT
+record() { printf '%s %s\n' "$1" "$2" >> "$new_entries"; }
 copy() { # kit-relative source path, target-relative path
-  local rel="$1" out="$dst/$2"
+  local rel="$1" out="$dst/$2" want old have
   if ! safe_write "$2" || ! safe_write "$2.factory-new"; then refuse "$2"; return; fi
-  case "$2" in AGENTS.md|CLAUDE.md|GEMINI.md) # instruction files: never leave a .factory-new, link_contract wires them up instead
-    if [ -e "$out" ] || [ -L "$out" ]; then echo "kept existing $2"; return; fi;; esac
-  mkdir -p "$(dirname "$out")"
+  want="$(sha256 "$src/$rel")"; old="$(old_hash "$2")"
   if [ -e "$out" ] || [ -L "$out" ]; then
-    if cmp -s "$src/$rel" "$out"; then echo "unchanged $2"
-    else cp "$src/$rel" "$out.factory-new"; conflicts+=("$2"); echo "kept existing $2 (kit version: $2.factory-new, merge by hand)"; fi
-  else cp "$src/$rel" "$out"; echo "installed $2"; fi
+    have=""; [ -f "$out" ] && have="$(sha256 "$out")"
+    if [ -n "$have" ] && [ "$have" = "$want" ]; then
+      echo "unchanged $2"; if [ -n "$old" ]; then record "$2" "$want"; fi
+    elif [ -n "$have" ] && [ -n "$old" ] && [ "$have" = "$old" ]; then # we installed it and you have not touched it: update
+      cp "$src/$rel" "$out"; record "$2" "$want"; echo "updated $2"
+    else
+      case "$2" in AGENTS.md|CLAUDE.md|GEMINI.md) # instruction files: never leave a .factory-new, link_contract wires them up instead
+        echo "kept existing $2"; return;; esac
+      cp "$src/$rel" "$out.factory-new"; conflicts+=("$2"); echo "kept existing $2 (kit version: $2.factory-new, merge by hand)"
+    fi
+  else
+    mkdir -p "$(dirname "$out")"; cp "$src/$rel" "$out"; record "$2" "$want"; echo "installed $2"
+  fi
 }
 copy_tree() { # kit-relative dir, target-relative prefix ("" for same)
   local dir="$1" prefix="$2" f
@@ -88,10 +141,11 @@ link_contract() { # target-relative file, style: import|pointer
   copy AGENTS.md .agents/open-factory.md   # the kit contract, only written when an existing file needs a link to it
   if [ "$2" = import ]; then
     grep -qxF "@.agents/open-factory.md" "$f" && return 0
-    append_line "$f" "@.agents/open-factory.md"
+    append_line "$f" "@.agents/open-factory.md"; echo "$1:import" >> "$new_links"
   else
     grep -qF "open-factory:start" "$f" && return 0
     printf '\n<!-- open-factory:start -->\nOpen Factory contract: read .agents/open-factory.md and follow it for all engineering work in this repo.\n<!-- open-factory:end -->\n' >> "$f"
+    echo "$1:pointer" >> "$new_links"
   fi
   echo "linked $1 to .agents/open-factory.md"
 }
@@ -102,7 +156,8 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one 
   for f in "$ex" "$dst/.claude/settings.local.json"; do
     [ -f "$f" ] && [ "$(jq -r '.disableAllHooks // false' "$f" 2>/dev/null)" = true ] && warn "${f#"$dst"/} sets disableAllHooks: all hooks, including the kit's guards, are OFF until you remove it"
   done
-  if cmp -s "$kit" "$ex"; then echo "unchanged .claude/settings.json"; return; fi
+  local old have; old="$(old_hash .claude/settings.json)"; have="$(sha256 "$ex")"
+  if cmp -s "$kit" "$ex"; then echo "unchanged .claude/settings.json"; if [ "$have" = "$old" ]; then record .claude/settings.json "$have"; fi; return; fi
   tmp="$(mktemp)"
   if jq -s '
       .[0] as $e | .[1] as $k |
@@ -124,8 +179,11 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one 
           | .[$ev] = ($w + [ $k.hooks[$ev][]
             | select(. as $kx | ($w | map(select(.matcher == $kx.matcher) | .hooks[]?.command) | index($kx.hooks[0].command)) == null) ])))
       }' "$ex" "$kit" > "$tmp" 2>/dev/null; then
-    if cmp -s "$tmp" "$ex"; then echo "unchanged .claude/settings.json (kit guards already present)"
-    else cp "$ex" "$ex.factory-backup"; cp "$tmp" "$ex"; echo "merged kit hooks and deny rules into .claude/settings.json (backup: .claude/settings.json.factory-backup)"; fi
+    if cmp -s "$tmp" "$ex"; then echo "unchanged .claude/settings.json (kit guards already present)"; if [ "$have" = "$old" ]; then record .claude/settings.json "$have"; fi
+    else
+      # keep the backup of your original: only take a new one when this file is not our own earlier merge
+      if [ ! -e "$ex.factory-backup" ] || [ "$have" != "$old" ]; then cp "$ex" "$ex.factory-backup"; fi
+      cp "$tmp" "$ex"; record .claude/settings.json "$(sha256 "$ex")"; echo "merged kit hooks and deny rules into .claude/settings.json (backup: .claude/settings.json.factory-backup)"; fi
   else
     cp "$kit" "$ex.factory-new"
     warn ".claude/settings.json is not valid JSON, so the kit's hooks and .env deny rules are NOT active. Merge .claude/settings.json.factory-new by hand."
@@ -156,7 +214,7 @@ if has claude; then
   elif touch "$dst/.gitignore" && ! grep -qxF '.claude/settings.local.json' "$dst/.gitignore"; then
     # make sure the last line ends with a newline so we never glue onto an existing entry
     [ -s "$dst/.gitignore" ] && [ -n "$(tail -c1 "$dst/.gitignore")" ] && printf '\n' >> "$dst/.gitignore"
-    echo '.claude/settings.local.json' >> "$dst/.gitignore"
+    echo '.claude/settings.local.json' >> "$dst/.gitignore"; gi_added=1
   fi
 fi
 has codex   && copy_tree dist/codex/.codex ".codex/"
@@ -181,6 +239,34 @@ if [ -n "$hook_tools" ]; then
     [ -e "$dst/$c.factory-new" ] && warn "$t hook guards are NOT active: your $c already exists; merge $c.factory-new into it."
   done
 fi
+if [ "$workflow" = 1 ]; then
+  copy .github/workflows/factory.yml .github/workflows/factory.yml
+  copy scripts/factory-publish.sh scripts/factory-publish.sh
+  safe_exec scripts/factory-publish.sh
+  warn "issue-to-PR workflow installed but NOT active until you: add the ANTHROPIC_API_KEY secret, create a 'factory' label, enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', and edit --allowedTools for your stack. See docs/issue-to-pr.md in the kit."
+fi
+
+# Manifest: what this installer wrote (kit version, tools, content hashes), merged with what earlier runs recorded.
+kit_version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$src/.claude-plugin/plugin.json" 2>/dev/null | head -1)"
+old_tools="$(sed -n 's/^  "tools": "\(.*\)",$/\1/p' "$old_manifest" 2>/dev/null || true)"
+all_tools=""; for t in claude codex cursor gemini copilot; do
+  if has "$t" || case ",$old_tools," in *",$t,"*) true;; *) false;; esac; then all_tools="$all_tools,$t"; fi
+done; all_tools="${all_tools#,}"
+{ cat "$new_entries"; manifest_files; } | LC_ALL=C sort -k1,1 -s | awk '!seen[$1]++' > "$new_entries.sorted"
+{ cat "$new_links"; manifest_links; } | LC_ALL=C sort -u > "$new_links.sorted"
+grep -qF '"gitignore": true' "$old_manifest" 2>/dev/null && gi_added=1
+if safe_write "$manifest"; then
+  mkdir -p "$dst/.open-factory"
+  {
+    printf '{\n  "kit": "open-factory",\n  "version": "%s",\n  "tools": "%s",\n  "files": {\n' "$kit_version" "$all_tools"
+    awk 'NR>1{printf ",\n"} {printf "    \"%s\": \"%s\"", $1, $2} END{if(NR)printf "\n"}' "$new_entries.sorted"
+    printf '  },\n  "links": ['
+    if [ -s "$new_links.sorted" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$new_links.sorted"; fi
+    printf '],\n  "gitignore": %s\n}\n' "$([ "$gi_added" = 1 ] && echo true || echo false)"
+  } > "$dst/$manifest.tmp" && mv "$dst/$manifest.tmp" "$dst/$manifest"
+fi
+rm -f "$new_entries.sorted" "$new_links.sorted"
+
 for f in "${conflicts[@]:-}"; do
   case "$f" in
     .agents/open-factory.md) warn "your $f differs from the kit's contract, so the kit's contract is not what is loaded; review $f.factory-new";;
@@ -195,7 +281,7 @@ if [ ${#warnings[@]} -gt 0 ]; then
 fi
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
 if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
-  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh .gitignore; do [ -e "$dst/$p" ] && kit+=("$p"); done
+  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh .open-factory .gitignore; do [ -e "$dst/$p" ] && kit+=("$p"); done
   echo "Next: commit the kit on its own (cd $dst && git add ${kit[*]} && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 else
   echo "Next: start your tool in $dst and describe an outcome."

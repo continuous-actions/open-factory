@@ -12,6 +12,13 @@ function Run($t, $tool = 'all') {
   $LASTEXITCODE
 }
 
+function RunU($t) {
+  $ErrorActionPreference = 'Continue'
+  $exe = (Get-Process -Id $PID).Path
+  & $exe -NoProfile -ExecutionPolicy Bypass -File $inst $t -Uninstall *>&1 | Out-Null
+  $LASTEXITCODE
+}
+
 $w = NewDir
 & $inst $w -Tool claude *>&1 | Out-Null
 Check 'AGENTS.md installed' (Test-Path (Join-Path $w 'AGENTS.md'))
@@ -156,6 +163,68 @@ Check 'refuses missing dir' ((Run (Join-Path $w 'nope')) -eq 1)
 $w5 = Join-Path (NewDir) 'my project'; New-Item -ItemType Directory $w5 | Out-Null
 & $inst $w5 -Tool claude *>&1 | Out-Null
 Check 'path with spaces' (Test-Path (Join-Path $w5 '.claude\settings.json'))
+
+
+# ---- manifest, update, uninstall, workflow
+function Count-Files($dir) { @(Get-ChildItem -LiteralPath $dir -Recurse -Force -File | Where-Object { $_.Name -ne '.gitignore' }).Count }
+$m1 = NewDir
+& $inst $m1 -Tool claude,codex *>&1 | Out-Null
+$mf = Join-Path $m1 '.open-factory\manifest.json'
+Check 'manifest written' (Test-Path $mf)
+Check 'manifest records version and a hash' ((Get-Content $mf -Raw) -match '"version": "[0-9]' -and (Get-Content $mf -Raw) -match '"AGENTS.md": "[0-9a-f]{64}"')
+$before = [System.IO.File]::ReadAllBytes($mf)
+& $inst $m1 -Tool claude,codex *>&1 | Out-Null
+Check 'manifest idempotent' ([System.Linq.Enumerable]::SequenceEqual($before, [System.IO.File]::ReadAllBytes($mf)))
+Check 'rerun no .factory-new' (@(Get-ChildItem $m1 -Recurse -Force -Filter '*.factory-new').Count -eq 0)
+
+# update from a modified copy of the kit
+$k2 = NewDir
+Get-ChildItem -LiteralPath $kit -Force | Where-Object { $_.Name -ne '.git' } | Copy-Item -Destination $k2 -Recurse -Force
+Add-Content -LiteralPath (Join-Path $k2 '.claude\agents\rust-specialist.md') "`n<!-- kit v2 -->" -NoNewline
+Add-Content -LiteralPath (Join-Path $k2 '.claude\agents\test-engineer.md') "`n<!-- kit v2 -->" -NoNewline
+Add-Content -LiteralPath (Join-Path $m1 '.claude\agents\test-engineer.md') "`n<!-- my edit -->" -NoNewline
+& (Join-Path $k2 'install.ps1') $m1 -Tool claude,codex *>&1 | Out-Null
+Check 'update overwrites untouched file' ((Get-Content (Join-Path $m1 '.claude\agents\rust-specialist.md') -Raw).Contains('kit v2'))
+Check 'update keeps edited file' ((Get-Content (Join-Path $m1 '.claude\agents\test-engineer.md') -Raw).Contains('my edit') -and -not (Get-Content (Join-Path $m1 '.claude\agents\test-engineer.md') -Raw).Contains('kit v2'))
+Check 'update leaves kit copy of edited file' (Test-Path (Join-Path $m1 '.claude\agents\test-engineer.md.factory-new'))
+Check 'update: only one .factory-new' (@(Get-ChildItem $m1 -Recurse -Force -Filter '*.factory-new').Count -eq 1)
+
+# uninstall
+$ur = & $inst $m1 -Uninstall *>&1 | Out-String
+Check 'uninstall keeps edited file' ((Test-Path (Join-Path $m1 '.claude\agents\test-engineer.md')) -and $ur.Contains('kept .claude/agents/test-engineer.md'))
+Check 'uninstall removes unmodified files' (-not (Test-Path (Join-Path $m1 'AGENTS.md')) -and -not (Test-Path (Join-Path $m1 '.codex')))
+Check 'uninstall removes manifest dir' (-not (Test-Path (Join-Path $m1 '.open-factory')))
+Check 'uninstall leaves edit and its .factory-new only' ((Count-Files $m1) -eq 2)
+Check 'uninstall without a manifest fails' ((RunU $m1) -eq 1)
+
+# uninstall restores your own files
+$m2 = NewDir
+New-Item -ItemType Directory (Join-Path $m2 '.claude') | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $m2 'AGENTS.md'), "# mine`n")
+[System.IO.File]::WriteAllText((Join-Path $m2 'CLAUDE.md'), "x`n")
+[System.IO.File]::WriteAllText((Join-Path $m2 '.gitignore'), "target`n")
+[System.IO.File]::WriteAllText((Join-Path $m2 '.claude\settings.json'), "{`"permissions`":{`"deny`":[`"Bash(rm -rf /)`"]}}`n")
+$orig = @{}
+foreach ($n in 'AGENTS.md', 'CLAUDE.md', '.gitignore', '.claude\settings.json') { $orig[$n] = [System.IO.File]::ReadAllBytes((Join-Path $m2 $n)) }
+& $inst $m2 -Tool claude *>&1 | Out-Null
+Check 'installer linked your instruction files' ((Get-Content (Join-Path $m2 'AGENTS.md') -Raw).Contains('open-factory') -and (Get-Content (Join-Path $m2 'CLAUDE.md') -Raw).Contains('open-factory'))
+& $inst $m2 -Uninstall *>&1 | Out-Null
+foreach ($n in 'AGENTS.md', 'CLAUDE.md', '.gitignore', '.claude\settings.json') {
+  Check "uninstall restores $n" ([System.Linq.Enumerable]::SequenceEqual($orig[$n], [System.IO.File]::ReadAllBytes((Join-Path $m2 $n))))
+}
+Check 'only original files remain' (@(Get-ChildItem $m2 -Recurse -Force -File).Count -eq 4)
+
+# GNU-style flags and the opt-in workflow
+$m3 = NewDir
+& $inst $m3 --tool codex *>&1 | Out-Null
+Check 'GNU-style --tool works' (Test-Path (Join-Path $m3 '.codex'))
+Check 'workflow off by default' (-not (Test-Path (Join-Path $m3 '.github\workflows\factory.yml')))
+$wout = & $inst $m3 --tool=codex --workflow *>&1 | Out-String
+Check '--workflow installs workflow and publish script' ((Test-Path (Join-Path $m3 '.github\workflows\factory.yml')) -and (Test-Path (Join-Path $m3 'scripts\factory-publish.sh')))
+Check '--workflow warns setup is needed' ($wout.Contains('NOT active until you'))
+Check 'workflow files in manifest' ((Get-Content (Join-Path $m3 '.open-factory\manifest.json') -Raw).Contains('workflows/factory.yml'))
+& $inst $m3 --uninstall *>&1 | Out-Null
+Check '--uninstall removes workflow' (-not (Test-Path (Join-Path $m3 '.github\workflows\factory.yml')))
 
 if ($script:fail) { exit 1 }
 exit 0

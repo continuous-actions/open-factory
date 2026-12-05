@@ -86,7 +86,7 @@ BASH_BIN=$(command -v bash)
 err=$(printf '{"tool_input":{"file_path":"/p/.env"}}' | PATH="$nojq" "$BASH_BIN" "$H/secret-guard.sh" 2>&1 >/dev/null); rc=$?
 if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q jq; then ok "secret-guard fails closed without jq"; else bad "secret-guard fails closed without jq" "rc=$rc $err"; fi
 err=$(printf '{"tool_input":{"file_path":"/p/a.rs"}}' | PATH="$nojq" "$BASH_BIN" "$H/rust-panic-check.sh" 2>&1 >/dev/null); rc=$?
-if [ "$rc" = 1 ] && printf '%s' "$err" | grep -q jq; then ok "rust-panic-check reports missing jq (non-blocking rc=1)"; else bad "rust-panic-check without jq" "rc=$rc $err"; fi
+if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q jq; then ok "rust-panic-check reports missing jq (blocking rc=2)"; else bad "rust-panic-check without jq" "rc=$rc $err"; fi
 if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1; then
   mkdir -p "$tmp/nj/src"; printf '[package]\nname="p"\nversion="0.1.0"\nedition="2021"\n' > "$tmp/nj/Cargo.toml"; printf 'fn   main( ){ }\n' > "$tmp/nj/src/main.rs"; git -C "$tmp/nj" init -q >/dev/null 2>&1
   err=$(printf '{}' | CLAUDE_PROJECT_DIR="$tmp/nj" bash "$H/fmt-check.sh" 2>&1 >/dev/null); rcj=$?

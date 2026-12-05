@@ -29,6 +29,10 @@ g="$d/gi"; mkdir -p "$g"; printf '.env' > "$g/.gitignore"; bash install.sh "$g" 
 if [ "$(sed -n 1p "$g/.gitignore")" = ".env" ] && grep -qxF '.claude/settings.local.json' "$g/.gitignore"; then echo "ok   gitignore newline"; else echo "FAIL gitignore newline"; fail=1; fi
 # example workspace must not drift from the kit's agents
 if diff -r .claude/agents examples/task-board/.claude/agents >/dev/null 2>&1 || [ ! -d examples/task-board ]; then echo "ok   example agents match kit"; else echo "FAIL example agents drifted from .claude/agents"; fail=1; fi
+# side-effect skills must stay manual-only
+for s in land-pr address-review; do
+  if grep -q '^disable-model-invocation: true' ".agents/skills/$s/SKILL.md"; then echo "ok   $s is manual-only"; else echo "FAIL $s lost disable-model-invocation"; fail=1; fi
+done
 # executable bits (git mode must be 100755 so ./install.sh works after clone)
 for f in install.sh .claude/hooks/*.sh; do
   if [ "$(git ls-files -s "$f" | cut -c1-6)" = 100755 ] || [ ! -d .git ]; then echo "ok   exec $f"; else echo "FAIL exec bit $f"; fail=1; fi

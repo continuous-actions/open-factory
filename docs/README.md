@@ -7,6 +7,7 @@
 | [Running unattended](unattended.md) | You are about to leave it running overnight or in CI |
 | [Customizing](customizing.md) | You want to change policy, add agents or skills, or relax a hook |
 | [Runbooks](runbooks/README.md) | You want a short step-by-step for prompting, troubleshooting, reviewing a PR or running overnight |
+| [Run evidence](run-evidence.md) | You want to audit a run, or know what the agent records and what review costs |
 | [Comparison](comparison.md) | You are choosing between Open Factory and other tools |
 
 Open Factory follows Anthropic's [Claude Code best practices](https://code.claude.com/docs/en/best-practices): a short `AGENTS.md` for judgment, hooks and deny rules only for rules with no exceptions, and read-only reviewers.

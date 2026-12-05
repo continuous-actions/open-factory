@@ -1,3 +1,0 @@
-# Codex: keep this skill manual-only (it merges PRs). Claude Code uses disable-model-invocation in SKILL.md.
-policy:
-  allow_implicit_invocation: false

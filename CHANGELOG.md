@@ -6,7 +6,10 @@ All notable changes to Open Factory are recorded here. The format follows
 
 ## [Unreleased]
 
-Nothing yet. Everything merged so far ships in 0.1.0: the v0.1.0 tag has not been pushed, so these changes belong in 0.1.0, not a 0.2.0.
+- Run evidence: `audit-deliver` writes `.factory/runs/*.json` and a PR "Run evidence" section (docs/run-evidence.md).
+- Cost control: review depth scales with diff size (one cheaper reviewer for small, non-sensitive diffs) and every report ends with a usage line.
+
+Everything merged so far ships in 0.1.0: the v0.1.0 tag has not been pushed, so these changes belong in 0.1.0, not a 0.2.0.
 
 ## [0.1.0] - 2026-12-05
 

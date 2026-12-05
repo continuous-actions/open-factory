@@ -16,7 +16,7 @@ copy() { # rel path
   else cp "$src/$rel" "$out"; echo "installed $rel"; fi
 }
 for f in CLAUDE.md .claude/settings.json; do copy "$f"; done
-(cd "$src" && find .claude/agents .claude/skills .claude/hooks -type f) | while read -r f; do copy "$f"; done
+(cd "$src" && find .claude/agents .claude/skills .claude/hooks .claude/rules -type f) | while read -r f; do copy "$f"; done
 chmod +x "$dst"/.claude/hooks/*.sh 2>/dev/null || true
 touch "$dst/.gitignore"; grep -qxF '.claude/settings.local.json' "$dst/.gitignore" || echo '.claude/settings.local.json' >> "$dst/.gitignore"
 echo "Done. Start Claude Code in $dst and describe what you want built."

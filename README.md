@@ -7,7 +7,7 @@ A drop-in Claude Code kit that turns Claude into a ~99%-autonomous engineering t
 git clone https://github.com/continuous-actions/open-factory
 ./open-factory/install.sh /path/to/your/rust-project
 ```
-Needs `jq` (the installer checks). Existing files are never overwritten; conflicts land beside them as `*.factory-new`.
+Needs `jq` (the installer checks). Existing files are never overwritten (`.gitignore` only gets one line appended); conflicts land beside them as `*.factory-new`.
 Then run `claude` in your project and ask for something.
 
 ## What you get
@@ -15,9 +15,23 @@ Then run `claude` in your project and ask for something.
 |---|---|
 | `CLAUDE.md` | Short contract: when to ask, workflow, commands, gotchas |
 | `.claude/rules/` | Path-scoped Rust and core-crate rules, loaded only when matching files are touched |
-| `.claude/agents/` | architecture-researcher, rust-specialist, wasm-specialist, security-auditor, test-engineer, adversarial-reviewer, pr-reviewer (merge gate) |
+| `.claude/agents/` | dependency-scout, architecture-researcher, rust-specialist, wasm-specialist, security-auditor, test-engineer, adversarial-reviewer, pr-reviewer (merge gate); each tuned, see below |
 | `.claude/skills/` | `understand-plan`, `implement-verify`, `audit-deliver`, `land-pr` (self-merge after CI + independent review) |
 | `.claude/settings.json` + `hooks/` | Light guards: block `.env`/secret writes, flag production `unwrap`/`panic!` (opt out per line with `// factory:allow-panic`), `cargo fmt --check` on stop |
+
+## Agent tuning
+Each agent has its own `model`, `effort` and `maxTurns` (frontmatter fields from the [subagents docs](https://code.claude.com/docs/en/sub-agents); levels and defaults from [model config](https://code.claude.com/docs/en/model-config)). The docs suggest `haiku` for cheap read-heavy lookups, `sonnet` for balanced daily coding, `opus` for complex reasoning and review, and `low`/`medium` effort for search, `high` or above where verification matters. The table applies that guidance; retune for your budget.
+
+| Agent | Model | Effort | Tools | Why |
+|---|---|---|---|---|
+| dependency-scout | haiku | low | Read, Glob, Grep | Fact lookup, no judgment |
+| architecture-researcher | sonnet | medium | Read, Glob, Grep | Broad read-only exploration |
+| rust-specialist | sonnet | high | all | Implementation where correctness matters |
+| test-engineer | sonnet | high | all | Edge cases and failure paths |
+| wasm-specialist | sonnet | high | + Bash | Needs `cargo check` for targets |
+| security-auditor | opus | xhigh | + Bash | Adversarial reasoning, `cargo audit` |
+| adversarial-reviewer | opus | xhigh | Read, Glob, Grep | Independent defect hunting |
+| pr-reviewer | opus | xhigh | Read, Glob, Grep | Merge gate |
 
 ## Design
 - Autonomy by default; the agent asks only on ambiguous product behavior, scope growth, destructive/external actions, or consequential architecture.

@@ -20,6 +20,10 @@ printf '/// a.unwrap()\nfn a(){ b.unwrap(); } // factory:allow-panic\n#[cfg(test
 chk "panic flagged"          rust-panic-check.sh "{\"tool_input\":{\"file_path\":\"$d/y.rs\"}}" 2
 chk "allow marker/tests ok"  rust-panic-check.sh "{\"tool_input\":{\"file_path\":\"$d/z.rs\"}}" 0
 chk "non-rust ignored"       rust-panic-check.sh '{"tool_input":{"file_path":"/p/a.md"}}' 0
+# every agent declares model, effort and maxTurns
+for f in .claude/agents/*.md; do
+  if grep -q '^model:' "$f" && grep -q '^effort:' "$f" && grep -q '^maxTurns:' "$f"; then echo "ok   tuned $f"; else echo "FAIL untuned $f"; fail=1; fi
+done
 # executable bits (git mode must be 100755 so ./install.sh works after clone)
 for f in install.sh .claude/hooks/*.sh; do
   if [ "$(git ls-files -s "$f" | cut -c1-6)" = 100755 ] || [ ! -d .git ]; then echo "ok   exec $f"; else echo "FAIL exec bit $f"; fail=1; fi
@@ -27,6 +31,9 @@ done
 # installer
 t="$d/target dir"; mkdir -p "$t"
 if bash install.sh "$t" >/dev/null 2>&1 && [ -x "$t/.claude/hooks/secret-guard.sh" ] && [ -f "$t/CLAUDE.md" ]; then echo "ok   install"; else echo "FAIL install"; fail=1; fi
+if [ -f "$t/.claude/rules/rust.md" ] && [ -f "$t/.claude/rules/wasm-core.md" ]; then echo "ok   rules installed"; else echo "FAIL rules installed"; fail=1; fi
+chk "stop hook: active flag"  fmt-check.sh '{"stop_hook_active":true}' 0
+chk "stop hook: no Cargo.toml" fmt-check.sh '{}' 0
 echo custom > "$t/CLAUDE.md"; bash install.sh "$t" >/dev/null 2>&1
 if [ "$(cat "$t/CLAUDE.md")" = custom ] && [ -f "$t/CLAUDE.md.factory-new" ]; then echo "ok   no clobber"; else echo "FAIL no clobber"; fail=1; fi
 if jq -e . .claude/settings.json >/dev/null; then echo "ok   settings json"; else echo "FAIL settings json"; fail=1; fi

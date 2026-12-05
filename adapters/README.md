@@ -18,7 +18,7 @@ Codex, Cursor and Copilot read `AGENTS.md` natively. Claude Code reads `CLAUDE.m
 | Tool | Instructions | Skills | Agents | Path rules | Hook guards |
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes (model/effort/tools) | yes | enforced (hooks + deny rules) |
-| Codex | yes | yes | yes (reasoning effort; no per-agent tool or sandbox limits exist, so prompt-only) | nested AGENTS.md only | not yet (advisory) |
+| Codex | yes | yes | yes (reasoning effort; no per-agent sandbox and only coarse feature toggles, so read-only is prompt-only) | nested AGENTS.md only | not yet (advisory) |
 | Cursor | yes | yes | no | yes (.mdc) | not yet (advisory) |
 | Gemini CLI | yes (via GEMINI.md) | yes | yes (`tools:` list emitted) | no | not yet (advisory) |
 | Copilot | yes | yes | yes (`tools:` aliases emitted) | yes (instructions) | not yet (advisory) |

@@ -2,6 +2,8 @@
 """Unit tests for adapters/generate.py frontmatter parsing. Run: python3 -I tests/generate_test.py"""
 import importlib.util, os, sys, tempfile
 
+sys.dont_write_bytecode = True
+
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("generate", os.path.join(root, "adapters", "generate.py"))
 gen = importlib.util.module_from_spec(spec)
@@ -38,6 +40,14 @@ m, body = parse("---\r\nname: a\r\ndescription: crlf\r\n---\r\nline\r\n")
 check("CRLF", (m["description"], body), ("crlf", "line\n"))
 m, _ = parse("---\nname: a\ndescription: >\n  folded text\n  continues here\nmax_turns: 5\n---\nB\n")
 check("folded block scalar", (m["description"], m["max_turns"]), ("folded text continues here", "5"))
+m, _ = parse("---\nname: a\ndescription: >-\n  a\n\n  b\n---\nB\n")
+check("folded blank line is a newline", m["description"], "a\nb")
+m, _ = parse("---\nname: a\ndescription: |\n  - item\n    nested\n  more\n---\nB\n")
+check("literal block keeps dash line and indentation", m["description"], "- item\n  nested\nmore")
+m, _ = parse("---\nname: a\ndescription: |+ # keep\n  x\n---\nB\n")
+check("block indicator with chomp and comment", m["description"], "x")
+m, _ = parse("---\nname: a\ndescription: # only a comment\nmax_turns: 3\n---\nB\n")
+check("empty value with comment", (m["description"], m["max_turns"]), ("", "3"))
 m, _ = parse("---\nname: a\ndescription: |\n  line one\n  line two\n---\nB\n")
 check("literal block scalar", m["description"], "line one\nline two")
 m, _ = parse('---\npaths:\n  - "**/*.rs"\n  - \'a/**\'\n---\nB\n')

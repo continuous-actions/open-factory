@@ -43,31 +43,50 @@ def scalar(v):
     return re.sub(r"\s+#.*$", "", v)
 
 
+def _block(lines, style):
+    """Join the lines of a | (literal) or > (folded) block scalar, keeping relative indentation."""
+    body = [l for l in lines]
+    while body and not body[-1].strip():
+        body.pop()
+    indents = [len(l) - len(l.lstrip()) for l in body if l.strip()]
+    base = min(indents) if indents else 0
+    body = [l[base:] if l.strip() else "" for l in body]
+    if style == "|":
+        return "\n".join(body)
+    out, para = [], []
+    for l in body:
+        if l:
+            para.append(l)
+        else:
+            out.append(" ".join(para)); para = []
+    out.append(" ".join(para))
+    return "\n".join(p for p in out)
+
+
 def split(path):
     s = open(path, encoding="utf-8").read().replace("\r\n", "\n")
     _, head, body = s.split("---\n", 2)
-    meta, key, block = {}, None, None
-    lines = head.split("\n")
-    for line in lines:
-        if block is not None:  # inside a | or > block scalar: indented continuation lines
-            if line.startswith((" ", "\t")) and not line.strip().startswith("- "):
-                block.append(line.strip()); continue
-            if not line.strip():
-                block.append(""); continue
-            meta[key] = ("\n" if block_style == "|" else " ").join(block).strip()
-            block = None
+    meta, key, block, style = {}, None, None, None
+    for line in head.split("\n"):
+        if block is not None:  # inside a | or > block: any indented (or blank) line belongs to it
+            if not line.strip() or line.startswith((" ", "\t")):
+                block.append(line); continue
+            meta[key] = _block(block, style); block = None
         m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$", line)
         if m:
             key, v = m.group(1), m.group(2).strip()
-            if v in ("|", ">", "|-", ">-"):
-                block, block_style = [], v[0]; meta[key] = ""
+            bm = re.match(r"^([|>])[+-]?\d*\s*(#.*)?$", v)
+            if bm:
+                block, style = [], bm.group(1); meta[key] = ""
+            elif v.startswith("#"):
+                meta[key] = ""
             else:
                 meta[key] = scalar(v) if v else ""
         elif line.strip().startswith("- ") and key:
             item = scalar(line.strip()[2:])
             meta[key] = (meta[key] + "\n" if meta[key] else "") + item
     if block is not None:
-        meta[key] = ("\n" if block_style == "|" else " ").join(block).strip()
+        meta[key] = _block(block, style)
     return meta, body
 
 

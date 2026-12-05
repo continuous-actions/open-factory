@@ -24,6 +24,7 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "${GITHUB_SHA}" || { echo "ref moved since event; re-run"; exit 1; }
           git checkout --detach FETCH_HEAD
       - run: shellcheck install.sh .claude/hooks/*.sh tests/run.sh tests/hooks/run.sh
+      - run: python3 -I adapters/generate.py --check
       - run: bash tests/run.sh
       - run: bash tests/hooks/run.sh
       - name: Validate JSON, agent and skill frontmatter, hook references
@@ -35,8 +36,9 @@ jobs:
           printf '[workspace]\nresolver = "2"\nmembers = ["crates/core"]\n' > "$w/Cargo.toml"
           printf '[package]\nname = "core"\nversion = "0.1.0"\nedition = "2021"\n' > "$w/crates/core/Cargo.toml"
           printf 'pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n' > "$w/crates/core/src/lib.rs"
-          bash install.sh "$w"
+          bash install.sh --tool claude "$w"
           (cd .claude && find agents skills hooks rules -type f 2>/dev/null | sort) > /tmp/kit.txt
+          test -f "$w/AGENTS.md" && test -f "$w/.agents/skills/land-pr/SKILL.md"
           while read -r f; do
             test -f "$w/.claude/$f" || { echo "missing $f in target"; exit 1; }
           done < /tmp/kit.txt
@@ -45,7 +47,7 @@ jobs:
           for h in "$w"/.claude/hooks/*.sh; do test -x "$h" || { echo "$h not executable"; exit 1; }; done
           grep -qxF .claude/settings.local.json "$w/.gitignore"
           # idempotent: second run must not create .factory-new files
-          bash install.sh "$w" >/dev/null
+          bash install.sh --tool claude "$w" >/dev/null
           test -z "$(find "$w" -name '*.factory-new')" || { echo "reinstall not idempotent"; exit 1; }
           # hooks work from the installed copy
           set +e

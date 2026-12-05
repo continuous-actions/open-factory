@@ -17,6 +17,7 @@ mutant "gh allowed"                 's/Bash\(git commit \*\)/Bash(git commit *),
 mutant "bypass flag"                's/--max-turns 60/--max-turns 60 --dangerously-skip-permissions/'
 mutant "budget cap removed"         's/--max-budget-usd 10//'
 mutant "agent write token"          '0,/issues: read/s//issues: write/'
+# shellcheck disable=SC2016
 mutant "issue body in prompt"       's/Follow AGENTS.md\./Follow AGENTS.md. ${{ github.event.issue.body }}/'
 mutant "merge"                      's/gh pr create --draft/gh pr create --draft; gh pr merge/'
 exit $fail

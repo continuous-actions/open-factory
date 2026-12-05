@@ -6,7 +6,7 @@ Open Factory is tool-neutral. Edit the sources, then run `python3 -I adapters/ge
 |---|---|
 | `AGENTS.md` (canonical policy, the agents.md standard) | `CLAUDE.md` (`@AGENTS.md`), `dist/gemini/GEMINI.md` (`@AGENTS.md`) |
 | `.agents/skills/<name>/SKILL.md` (agentskills.io format) | `.claude/skills/` |
-| `agents-src/*.md` (`access`, `tier`, `effort`, `max_turns`) | `.claude/agents/*.md`, `dist/codex/.codex/agents/*.toml`, `dist/gemini/.gemini/agents/*.md`, `dist/copilot/.github/agents/*.agent.md` |
+| `agents-src/*.md` (`access`, `tier`, `effort`, `max_turns`) | `.claude/agents/*.md`, `dist/codex/.codex/agents/*.toml`, `dist/gemini/.gemini/agents/*.md`, `dist/cursor/.cursor/agents/*.md`, `dist/copilot/.github/agents/*.agent.md` |
 | `rules-src/*.md` (`paths:` globs) | `.claude/rules/`, `dist/cursor/.cursor/rules/*.mdc`, `dist/copilot/.github/instructions/*.instructions.md` |
 
 Hand-kept Claude Code pieces: `.claude/settings.json`, `.claude/hooks/`, `.claude-plugin/`.
@@ -18,15 +18,15 @@ Codex, Cursor and Copilot read `AGENTS.md` natively. Claude Code reads `CLAUDE.m
 | Tool | Instructions | Skills | Agents | Path rules | Hook guards |
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes (model/effort/tools) | yes | enforced (hooks + deny rules) |
-| Codex | yes | yes | yes (reasoning effort; adapter emits no tool limits) | nested AGENTS.md only | not yet (advisory) |
+| Codex | yes | yes | yes (reasoning effort; read-only sandbox for read-only roles) | nested AGENTS.md only | not yet (advisory) |
 | Cursor | yes | yes | yes (`.cursor/agents`, `readonly`) | yes (.mdc) | not yet (advisory) |
-| Gemini CLI | yes (via GEMINI.md) | yes | yes (adapter emits no tool limits) | no | not yet (advisory) |
-| Copilot | yes | yes | yes (adapter emits no tool limits) | yes (instructions) | not yet (advisory) |
+| Gemini CLI | yes (via GEMINI.md) | yes | yes (`tools` list) | no | not yet (advisory) |
+| Copilot | yes | yes | yes (`tools` list) | yes (instructions) | not yet (advisory) |
 
-Read-only roles carry tool limits on every tool that supports them: Claude Code `tools`, Codex `sandbox_mode = "read-only"` (read-only role only), Gemini `tools`, Copilot `tools`, Cursor `readonly: true`. Hook guards are Claude Code only; hook schemas for the other tools differ and are not claimed until an adapter is verified. Gemini CLI may be superseded by Antigravity CLI; re-verify before relying on it.
+Read-only roles carry tool limits on every tool that supports them: Claude Code `tools`, Codex `sandbox_mode = "read-only"` (read-only role only), Gemini `tools`, Copilot `tools`, Cursor `readonly: true` (read-only role only, so read-execute roles can still run cargo). Hook guards are Claude Code only; hook schemas for the other tools differ and are not claimed until an adapter is verified. Gemini CLI may be superseded by Antigravity CLI; re-verify before relying on it.
 
 ## Verified at runtime (`tests/smoke/run.sh`, CI job `tool-smoke`, Dec 2026)
-Run against an install with `--tool all`, using no login or key:
+Install with `--tool all`, then inspect with no login or key (Claude Code validates the kit source, not the install):
 | Tool (pinned) | Evidence |
 |---|---|
 | Codex 0.174.0 | `codex debug prompt-input` contains the AGENTS.md text and all skills; agent TOML parsed against the fields Codex requires (`developer_instructions`, not blank) |

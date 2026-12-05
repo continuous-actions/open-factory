@@ -18,7 +18,7 @@ Always installed: `AGENTS.md`, `.agents/skills/` and `rules-src/`. Per tool:
 |---|---|
 | Claude Code | `CLAUDE.md` (imports `AGENTS.md`), `.claude/` (settings, hooks, agents, skills, rules); adds `.claude/settings.local.json` to `.gitignore` |
 | Codex | `.codex/agents/` (agent TOML files) |
-| Cursor | `.cursor/rules/` |
+| Cursor | `.cursor/rules/`, `.cursor/agents/` |
 | Gemini CLI | `GEMINI.md`, `.gemini/` |
 | Copilot | `.github/agents/`, `.github/instructions/` |
 
@@ -47,7 +47,7 @@ Delete only what the installer printed as `installed`, never what it printed as 
 - `AGENTS.md`, `rules-src/` and the four skills in `.agents/skills/` (`understand-plan`, `implement-verify`, `audit-deliver`, `land-pr`)
 - Claude Code: `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/` (three scripts), the eight agents, four skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
 - Codex: the eight files in `.codex/agents/`
-- Cursor: the two files in `.cursor/rules/`
+- Cursor: the two files in `.cursor/rules/` and the eight files in `.cursor/agents/`
 - Gemini CLI: `GEMINI.md` and the eight files in `.gemini/agents/`
 - Copilot: the eight `*.agent.md` files in `.github/agents/` and two `*.instructions.md` files in `.github/instructions/`
 - Any `*.factory-new` files

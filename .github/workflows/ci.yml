@@ -74,7 +74,7 @@ jobs:
           diff /tmp/plugin-agents.txt /tmp/kit-agents.txt
   tool-smoke:
     # Asks the real Codex, Gemini and Claude Code CLIs what they load from an installed kit.
-    # Offline inspection only: no logins, no API keys. Versions are pinned; bump them deliberately.
+    # Offline inspection only: no logins, no API keys. Versions are pinned; bump them deliberately (tests/smoke/gemini-agents.mjs uses the Gemini bundle's internal exports).
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

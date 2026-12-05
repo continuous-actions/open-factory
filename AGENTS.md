@@ -7,7 +7,7 @@ Ask one focused question only when product behavior is materially ambiguous, sco
 
 ## Workflow
 Use the skills in `.agents/skills/` (Claude Code reads the copy in `.claude/skills/`): `understand-plan`, then `implement-verify`, then `audit-deliver`. Collapse them for small tasks. `land-pr` merges your own PR after CI and independent review; it only runs when the user invokes it.
-Delegate to the specialist agents (`.claude/agents/`, `.codex/agents/`, `.gemini/agents/` or `.github/agents/`, depending on your tool) for broad exploration, parallel independent work and independent review. Give each agent a specific task and own distinct files. Treat their output as unverified until you check it.
+Delegate to the specialist agents (`.claude/agents/`, `.cursor/agents/`, `.codex/agents/`, `.gemini/agents/` or `.github/agents/`, depending on your tool) for broad exploration, parallel independent work and independent review. Give each agent a specific task and own distinct files. Treat their output as unverified until you check it.
 
 ## Commands (adapt to the repo, report only checks you ran; mark the rest UNVERIFIED)
 - `cargo fmt --all -- --check`

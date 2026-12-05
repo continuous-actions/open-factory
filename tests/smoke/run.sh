@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015  # ok/bad always return 0, so A && ok || bad is a safe if/else here
 # Smoke test: install the kit for every tool, then ask each real CLI what it loaded.
 # No logins or API keys are used; every check is an offline inspection command.
 # Usage: tests/smoke/run.sh   (STRICT=1 makes a missing CLI a failure instead of a skip)
@@ -14,13 +15,13 @@ skip() { if [ "${STRICT:-0}" = 1 ]; then bad "$1 not installed"; else echo "skip
 
 git init -q "$w"
 bash "$kit/install.sh" --tool all "$w" >/dev/null || { echo "install failed"; exit 1; }
-cd "$w"
+cd "$w" || exit 1
 roles=$(find "$kit/agents-src" -name '*.md' | wc -l)
 skills=$(find "$kit/.agents/skills" -name SKILL.md | wc -l)
 
 # Codex: prompt assembly must contain AGENTS.md and every skill; agent files must parse.
 if command -v codex >/dev/null; then
-  out=$(codex debug prompt-input 2>/dev/null)
+  out=$(codex debug prompt-input 2>&1)
   grep -q 'Open Factory: autonomous Rust software factory' <<<"$out" && ok "codex loads AGENTS.md" || bad "codex does not load AGENTS.md"
   n=$(for s in "$kit"/.agents/skills/*/; do grep -c -F -- "- $(basename "$s"):" <<<"$out"; done | awk "{s+=\$1} END{print s}")
   [ "$n" -eq "$skills" ] && ok "codex lists $skills skills" || bad "codex lists $n of $skills skills"
@@ -39,11 +40,11 @@ P
 if command -v gemini >/dev/null; then
   mkdir -p "$home/.gemini"; printf '{"%s":"TRUST_FOLDER"}' "$w" > "$home/.gemini/trustedFolders.json"
   out=$(gemini skills list 2>&1)
-  n=$(grep -c '\[Enabled\]' <<<"$out")
+  n=$(for s in "$kit"/.agents/skills/*/; do grep -c -E "^$(basename "$s") \\[Enabled\\]" <<<"$out"; done | awk "{s+=\$1} END{print s}")
   [ "$n" -eq "$skills" ] && ok "gemini discovers $skills skills" || { bad "gemini discovers $n of $skills skills"; echo "$out"; }
   bundle="$(dirname "$(readlink -f "$(command -v gemini)")")/../bundle"
   [ -d "$bundle" ] || bundle="$(npm root -g)/@google/gemini-cli/bundle"
-  res=$(node "$kit/tests/smoke/gemini-agents.mjs" "$bundle" "$w/.gemini/agents" 2>/dev/null | tail -1)
+  res=$(node "$kit/tests/smoke/gemini-agents.mjs" "$bundle" "$w/.gemini/agents" 2>&1 | tail -1)
   echo "$res" | python3 -I -c "import sys,json; d=json.loads(sys.stdin.read()); sys.exit(1 if d['errors'] or len(d['agents'])!=$roles else 0)" \
     && ok "gemini loads $roles agents" || bad "gemini agent load: $res"
   grep -q '^@AGENTS.md' GEMINI.md && ok "GEMINI.md imports AGENTS.md" || bad "GEMINI.md import"
@@ -67,6 +68,13 @@ for f in ca:
 ga = sorted((w/".github/agents").glob("*.agent.md")); assert len(ga) == want
 for f in ga:
     m = fm(f); assert m["description"] and set(m) <= {"name","description","target","tools","model","disable-model-invocation","user-invocable"}, f
+# read-only roles must carry limits in every adapter that supports them
+for r in ("pr-reviewer","adversarial-reviewer","architecture-researcher","dependency-scout"):
+    assert "readonly: true" in (w/f".cursor/agents/{r}.md").read_text(), r
+    assert 'sandbox_mode = "read-only"' in (w/f".codex/agents/{r}.toml").read_text(), r
+    for tf in (w/f".gemini/agents/{r}.md", w/f".github/agents/{r}.agent.md"):
+        t = tf.read_text()
+        assert "tools:" in t and not re.search(r"run_shell_command|execute|edit|write", t.split("---")[1]), tf
 for f in (w/".cursor/rules").glob("*.mdc"):
     m = fm(f); assert {"description","globs","alwaysApply"} <= set(m), f
 for f in (w/".github/instructions").glob("*.instructions.md"):

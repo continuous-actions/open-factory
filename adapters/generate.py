@@ -68,7 +68,7 @@ def build(out):
               (f"tools: {json.dumps(ct)}\n" if ct else "") + f"---\n{body}")
         write(out, f"dist/cursor/.cursor/agents/{fn}",
               f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n" +
-              ("readonly: true\n" if meta["access"] != "full" else "") + f"---\n{body}")
+              ("readonly: true\n" if meta["access"] == "read-only" else "") + f"---\n{body}")
     # path-scoped rules
     for fn in sorted(os.listdir(src("rules-src"))):
         meta, body = split(src("rules-src", fn))

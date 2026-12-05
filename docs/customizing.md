@@ -11,7 +11,7 @@ Principle from Anthropic's best practices: write down only what the agent cannot
 |---|---|---|
 | Contract | `AGENTS.md` (not the generated `CLAUDE.md` / `GEMINI.md` imports) | `AGENTS.md` |
 | Skills | `.agents/skills/<name>/SKILL.md`, plus the copy in `.claude/skills/` for Claude Code | `.agents/skills/` |
-| Agents | the per-tool file: `.claude/agents/`, `.codex/agents/`, `.gemini/agents/`, `.github/agents/` | `agents-src/` |
+| Agents | the per-tool file: `.claude/agents/`, `.cursor/agents/`, `.codex/agents/`, `.gemini/agents/`, `.github/agents/` | `agents-src/` |
 | Path rules | `.claude/rules/<x>.md`, `.cursor/rules/<x>.mdc` (`globs:`), `.github/instructions/<x>.instructions.md` (`applyTo:`) | `rules-src/` |
 | Hooks and deny rules | `.claude/settings.json`, `.claude/hooks/` (Claude Code only) | the same, hand-kept |
 
@@ -37,7 +37,7 @@ In a kit fork, add `agents-src/<name>.md` with this front matter, then regenerat
 - `effort`: `low`, `medium`, `high`, `xhigh` or `max`
 - `max_turns`
 
-Claude Code enforces `access` with a tool list. Other tools get no tool limits from the adapter, so read-only roles there rely on the prompt. Mark reviewers and researchers `read-only`; implementers `full`, and tell them which files they own.
+Claude Code enforces `access` with a tool list. Other tools get the closest equivalent (Codex sandbox, Gemini and Copilot tool lists, Cursor `readonly`), still weaker than hooks. Mark reviewers and researchers `read-only`; implementers `full`, and tell them which files they own.
 
 ## Skills
 Add `<name>/SKILL.md` with a `description` that states when it applies. For anything with side effects (merging, deploying, publishing) set `disable-model-invocation: true`. That is honored on Claude Code, so only you can start it; on other tools treat it as a written instruction, not a guarantee.

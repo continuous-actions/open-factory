@@ -126,7 +126,7 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes | yes | enforced (hooks and deny rules) |
 | Codex | yes | yes | yes | none from the kit | advisory |
-| Cursor | yes | yes | no | yes | advisory |
+| Cursor | yes | yes | yes | yes | advisory |
 | Gemini CLI | yes | yes | yes | no | advisory |
 | Copilot | yes | yes | yes | yes | advisory |
 

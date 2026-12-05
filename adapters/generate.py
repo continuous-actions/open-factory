@@ -10,20 +10,64 @@ import json, os, re, shutil, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLAUDE_TIER = {"fast": "haiku", "balanced": "sonnet", "deep": "opus"}
 CLAUDE_TOOLS = {"read-only": "Read, Glob, Grep", "read-execute": "Read, Glob, Grep, Bash", "full": None}
+GEMINI_TOOLS = {  # ids from geminicli.com/docs/reference/tools
+    "read-only": ["read_file", "list_directory", "glob", "grep_search"],
+    "read-execute": ["read_file", "list_directory", "glob", "grep_search", "run_shell_command"],
+    "full": None,
+}
+COPILOT_TOOLS = {  # aliases from docs.github.com custom-agents-configuration
+    "read-only": ["read", "search"],
+    "read-execute": ["read", "search", "execute"],
+    "full": None,
+}
+# Codex subagents inherit the parent sandbox and have no per-agent tool list, so read-only is prompt-only there.
+CODEX_NOTE = {
+    "read-only": "\n\nStay read-only: do not edit files or run commands that change state.",
+    "read-execute": "\n\nStay read-only: run commands only to inspect or verify; do not edit files.",
+    "full": "",
+}
 CODEX_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
 
 
+def scalar(v):
+    """Parse a YAML-ish scalar: double-quoted (JSON escapes), single-quoted, or plain; trailing ' #' comments dropped."""
+    v = v.strip()
+    if v.startswith('"'):
+        val, _ = json.JSONDecoder().raw_decode(v)
+        return val
+    if v.startswith("'"):
+        m = re.match(r"^'((?:[^']|'')*)'", v)
+        if not m:
+            raise ValueError(f"unterminated single-quoted scalar: {v}")
+        return m.group(1).replace("''", "'")
+    return re.sub(r"\s+#.*$", "", v)
+
+
 def split(path):
-    s = open(path, encoding="utf-8").read()
+    s = open(path, encoding="utf-8").read().replace("\r\n", "\n")
     _, head, body = s.split("---\n", 2)
-    meta, key = {}, None
-    for line in head.splitlines():
-        m = re.match(r"^([A-Za-z_]+):\s*(.*)$", line)
+    meta, key, block = {}, None, None
+    lines = head.split("\n")
+    for line in lines:
+        if block is not None:  # inside a | or > block scalar: indented continuation lines
+            if line.startswith((" ", "\t")) and not line.strip().startswith("- "):
+                block.append(line.strip()); continue
+            if not line.strip():
+                block.append(""); continue
+            meta[key] = ("\n" if block_style == "|" else " ").join(block).strip()
+            block = None
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$", line)
         if m:
-            key = m.group(1); v = m.group(2)
-            meta[key] = json.loads(v) if v.startswith('"') else v
+            key, v = m.group(1), m.group(2).strip()
+            if v in ("|", ">", "|-", ">-"):
+                block, block_style = [], v[0]; meta[key] = ""
+            else:
+                meta[key] = scalar(v) if v else ""
         elif line.strip().startswith("- ") and key:
-            meta[key] = (meta[key] + "\n" if meta[key] else "") + line.strip()[2:].strip().strip('"')
+            item = scalar(line.strip()[2:])
+            meta[key] = (meta[key] + "\n" if meta[key] else "") + item
+    if block is not None:
+        meta[key] = ("\n" if block_style == "|" else " ").join(block).strip()
     return meta, body
 
 
@@ -53,11 +97,15 @@ def build(out):
         write(out, f"dist/codex/.codex/agents/{n}.toml",
               f'name = "{n}"\ndescription = {json.dumps(d, ensure_ascii=False)}\n'
               f'model_reasoning_effort = "{CODEX_EFFORT[meta["effort"]]}"\n'
-              f"developer_instructions = '''\n{body.strip()}\n'''\n")
+              f"developer_instructions = '''\n{body.strip()}{CODEX_NOTE[meta['access']]}\n'''\n")
         write(out, f"dist/gemini/.gemini/agents/{fn}",
-              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\nmax_turns: {meta['max_turns']}\n---\n{body}")
+              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\nmax_turns: {meta['max_turns']}\n"
+              + (("tools:\n" + "".join(f"  - {t}\n" for t in GEMINI_TOOLS[meta["access"]])) if GEMINI_TOOLS[meta["access"]] else "")
+              + f"---\n{body}")
         write(out, f"dist/copilot/.github/agents/{n}.agent.md",
-              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n---\n{body}")
+              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n"
+              + (f"tools: {json.dumps(COPILOT_TOOLS[meta['access']])}\n" if COPILOT_TOOLS[meta["access"]] else "")
+              + f"---\n{body}")
     # path-scoped rules
     for fn in sorted(os.listdir(src("rules-src"))):
         meta, body = split(src("rules-src", fn))

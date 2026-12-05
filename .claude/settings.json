@@ -10,9 +10,7 @@
       "Edit(./.env.*)",
       "Edit(**/.env)",
       "Edit(**/.env.*)",
-      "Edit(**/.envrc)",
-      "Edit(.claude/settings.json)",
-      "Edit(.claude/hooks/**)"
+      "Edit(**/.envrc)"
     ]
   },
   "hooks": {

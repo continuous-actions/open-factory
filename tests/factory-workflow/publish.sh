@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016
 # Behavior tests for scripts/factory-publish.sh with a local bare remote and a stub gh. Usage: bash tests/factory-workflow/publish.sh
 set -u
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd); fail=0
@@ -19,7 +20,7 @@ run() { # name want(0|1) expect-grep-in-gh-log
 bundle() { (cd "$d/work" && git bundle create "$d/art/result.bundle" "$base..HEAD" 2>/dev/null); }
 mkrepo; (cd "$d/work" && echo b >> src/a && git commit -qam change); bundle; echo body > "$d/art/pr-body.md"
 run "clean change publishes a draft PR" 0 "pr create --draft"
-git -C "$d/remote.git" rev-parse -q --verify refs/heads/factory/issue-7 >/dev/null && echo "ok   branch pushed" || { echo "FAIL branch not pushed"; fail=1; }
+if git -C "$d/remote.git" rev-parse -q --verify refs/heads/factory/issue-7 >/dev/null; then echo "ok   branch pushed"; else echo "FAIL branch not pushed"; fail=1; fi
 mkrepo; (cd "$d/work" && git mv .claude/hooks/h.sh src/h.sh && git commit -qm mv); bundle
 run "rename out of .claude/hooks is refused" 1 "protected paths"
 mkrepo; (cd "$d/work" && mkdir -p ".github/wörkflows" .github && echo x > .github/w.yml && git add -A && git commit -qm gh); bundle

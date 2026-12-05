@@ -9,9 +9,9 @@ Label an issue `factory` and Claude Code works it and a separate job opens a **d
 - A person with write access to apply the label. PRs opened with the workflow token do not start your CI on their own (see below).
 
 ## Set up
-1. Copy `.github/workflows/factory.yml` into your repository (`install.sh` does not install it).
+1. Install the workflow with `install.sh --tool claude --workflow` (or `install.ps1 -Tool claude -Workflow`). It is off by default because it needs the secret and settings below. Or copy `.github/workflows/factory.yml` by hand.
 2. Enable Settings, Actions, General, "Allow GitHub Actions to create and approve pull requests" (off by default; without it the draft PR cannot be opened). Add a repository secret `ANTHROPIC_API_KEY` and a label `factory`.
-3. Also copy `scripts/factory-publish.sh`. The checkout steps detect SHA-1 or SHA-256 repositories themselves. Edit the `--allowedTools` list for your stack (it is Rust and `cargo` here).
+3. `--workflow` also installs `scripts/factory-publish.sh` (copy it by hand otherwise); commit it to the default branch. The checkout steps detect SHA-1 or SHA-256 repositories themselves. Edit the `--allowedTools` list for your stack (it is Rust and `cargo` here).
 4. Write an issue with a goal and acceptance criteria, then add the label.
 
 The pull request is created with the workflow token, so GitHub does not start your CI on it. After reading the diff, close and reopen the PR (or push to it) to start CI (it runs agent-written code with repository secrets), or switch the publish job to a GitHub App token.

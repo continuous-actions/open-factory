@@ -219,7 +219,9 @@ $m3 = NewDir
 & $inst $m3 --tool codex *>&1 | Out-Null
 Check 'GNU-style --tool works' (Test-Path (Join-Path $m3 '.codex'))
 Check 'workflow off by default' (-not (Test-Path (Join-Path $m3 '.github\workflows\factory.yml')))
-$wout = & $inst $m3 --tool=codex --workflow *>&1 | Out-String
+$ErrorActionPreference = 'Continue'
+$wout = & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File $inst $m3 --tool=codex --workflow *>&1 | Out-String
+$ErrorActionPreference = 'Stop'
 Check '--workflow installs workflow and publish script' ((Test-Path (Join-Path $m3 '.github\workflows\factory.yml')) -and (Test-Path (Join-Path $m3 'scripts\factory-publish.sh')))
 Check '--workflow warns setup is needed' ($wout.Contains('NOT active until you'))
 Check 'workflow files in manifest' ((Get-Content (Join-Path $m3 '.open-factory\manifest.json') -Raw).Contains('workflows/factory.yml'))

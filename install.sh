@@ -66,6 +66,7 @@ link_contract() { # target-relative file, style: import|pointer
   fi
   cmp -s "$src/AGENTS.md" "$f" && return 0
   [ "$(cat "$f")" = "@AGENTS.md" ] && return 0
+  copy AGENTS.md .agents/open-factory.md   # the kit contract, only written when an existing file needs a link to it
   if [ "$2" = import ]; then
     grep -qxF "@.agents/open-factory.md" "$f" && return 0
     append_line "$f" "@.agents/open-factory.md"
@@ -82,10 +83,18 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one 
   tmp="$(mktemp)"
   if jq -s '
       .[0] as $e | .[1] as $k |
+      # old kit rules that also denied .env.example; the kit now names the real secret files instead
+      ["Read(./.env.*)","Read(**/.env.*)","Edit(./.env.*)","Edit(**/.env.*)","Write(./.env.*)","Write(**/.env.*)"] as $stale |
       $e * {
-        permissions: (($e.permissions // {}) * {deny: ((($e.permissions.deny // []) + ($k.permissions.deny // [])) | unique)}),
+        permissions: (($e.permissions // {}) * {deny: (((($e.permissions.deny // []) - $stale) + ($k.permissions.deny // [])) | unique)}),
         hooks: (reduce ($k.hooks | keys[]) as $ev (($e.hooks // {});
-          .[$ev] = ((.[$ev] // []) + [ $k.hooks[$ev][]
+          # an existing kit entry (same command) gains any matcher tools the kit added since (e.g. Bash)
+          .[$ev] = (((.[$ev] // []) | map(. as $x |
+              ((($k.hooks[$ev] // []) | map(select(.hooks[0].command == $x.hooks[0].command and .matcher != null)) | first) // null) as $kk
+              | if $kk != null and $x.matcher != null
+                then ($x.matcher | split("|")) as $a | ($kk.matcher | split("|")) as $b | .matcher = (($a + ($b - $a)) | join("|"))
+                else . end))
+            + [ $k.hooks[$ev][]
             | select((.hooks[0].command) as $c | ((($e.hooks[$ev] // []) | map(.hooks[]?.command)) | index($c) | not)) ])))
       }' "$ex" "$kit" > "$tmp" 2>/dev/null; then
     if cmp -s "$tmp" "$ex"; then echo "unchanged .claude/settings.json (kit guards already present)"
@@ -99,12 +108,15 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one 
 
 if has claude && ! command -v jq >/dev/null; then echo "error: jq is required by the Claude Code hooks; install it and re-run." >&2; exit 1; fi
 
-# Portable core, always installed
+# One source per thing: Claude Code reads .claude/skills and .claude/rules, so a Claude-only install does not also
+# get .agents/skills or rules-src. Other tools read .agents/skills; Codex and Gemini read rules-src.
+nonclaude=0; for t in "${tool_list[@]}"; do [ "$t" != claude ] && nonclaude=1; done
 copy AGENTS.md AGENTS.md
-copy AGENTS.md .agents/open-factory.md
 link_contract AGENTS.md pointer
-copy_tree .agents ".agents/"
-copy_tree rules-src "rules-src/"
+[ "$nonclaude" = 1 ] && copy_tree .agents ".agents/"
+if has codex || has gemini; then copy_tree rules-src "rules-src/"; fi
+copy scripts/factory-check.sh scripts/factory-check.sh   # tool-neutral gate for CI and pre-commit
+chmod +x "$dst/scripts/factory-check.sh" 2>/dev/null || true
 
 if has claude; then
   copy CLAUDE.md CLAUDE.md
@@ -154,3 +166,9 @@ if [ ${#warnings[@]} -gt 0 ]; then
   for w in "${warnings[@]}"; do echo "  - $w" >&2; done
 fi
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
+if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
+  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents rules-src .gitignore; do [ -e "$dst/$p" ] && kit+=("$p"); done
+  echo "Next: commit the kit on its own (cd $dst && git add ${kit[*]} && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
+else
+  echo "Next: start your tool in $dst and describe an outcome."
+fi

@@ -45,7 +45,7 @@ for fx in empty existing detected contracts atagents linked settings kitsettings
     done
     if [ "$rc_a" != "$rc_b" ]; then echo "FAIL $name exit codes differ (sh=$rc_a ps1=$rc_b)"; fail=1; rm -rf "$a" "$b"; continue; fi
     if [ "$rc_a" != 0 ]; then echo "FAIL $name installer failed (rc=$rc_a): $(printf '%s' "$out_a" | tail -2)"; fail=1; rm -rf "$a" "$b"; continue; fi
-    if [ ! -f "$a/.agents/open-factory.md" ] || [ ! -f "$b/.agents/open-factory.md" ]; then echo "FAIL $name installed nothing"; fail=1; rm -rf "$a" "$b"; continue; fi
+    if [ ! -f "$a/AGENTS.md" ] || [ ! -f "$b/AGENTS.md" ]; then echo "FAIL $name installed nothing"; fail=1; rm -rf "$a" "$b"; continue; fi
     if d=$(diff -r "$a" "$b" 2>&1); then echo "ok   $name"; else echo "FAIL $name trees differ:"; echo "$d" | head -20; fail=1; fi
     rm -rf "$a" "$b"
   done

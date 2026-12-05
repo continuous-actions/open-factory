@@ -22,7 +22,7 @@ In the kit repo (or your fork), edit the sources and run `python3 -I adapters/ge
 |---|---|
 | `AGENTS.md` | `CLAUDE.md` and `GEMINI.md` (one-line `@AGENTS.md` imports) |
 | `.agents/skills/<name>/SKILL.md` | `.claude/skills/` |
-| `agents-src/*.md` | per-tool agent files (`.claude/agents`, `.codex/agents`, `.gemini/agents`, `.github/agents`) |
+| `agents-src/*.md` | per-tool agent files (`.claude/agents`, `.cursor/agents`, `.codex/agents`, `.gemini/agents`, `.github/agents`) |
 | `rules-src/*.md` | `.claude/rules`, `.cursor/rules`, `.github/instructions` |
 
 Claude Code's `.claude/settings.json`, `.claude/hooks/` and `.claude-plugin/` are hand-kept.
@@ -32,11 +32,11 @@ Claude Code's `.claude/settings.json`, `.claude/hooks/` and `.claude-plugin/` ar
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes | yes | enforced |
 | Codex | yes | yes | yes | none from the kit (Codex supports nested `AGENTS.md`) | advisory |
-| Cursor | yes | yes | no | yes | advisory |
+| Cursor | yes | yes | yes | yes | advisory |
 | Gemini CLI | yes | yes | yes | no | advisory |
 | Copilot | yes | yes | yes | yes | advisory |
 
-The hook, deny-rule and read-only-tool sections below describe Claude Code. On other tools the same rules are written in `AGENTS.md` but nothing blocks a break, and read-only agent roles are limited by tool lists on Claude Code and, per the docs but unverified at runtime, on Gemini CLI and Copilot. On Codex (subagents inherit the parent sandbox) and Cursor (no agents) they rely on the prompt. Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI.
+The hook, deny-rule and read-only-tool sections below describe Claude Code. On other tools the same rules are written in `AGENTS.md` but nothing blocks a break, and read-only agent roles are limited by tool lists on Claude Code and, per the docs but unverified at runtime, on Gemini CLI and Copilot. On Codex (subagents inherit the parent sandbox) they rely on the prompt; Cursor agents get `readonly: true` for read-only roles (docs only). Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI.
 
 ## AGENTS.md
 The short contract (Claude Code and Gemini CLI import it from `CLAUDE.md` and `GEMINI.md`): when to stop and ask, the workflow, the verification commands, the default architecture, and a few gotchas. The agent acts as principal engineer and asks only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API, architecture or persistent-data choice is not reversible. Otherwise it picks a reversible default and records the assumption.
@@ -72,17 +72,20 @@ Registered in `.claude/settings.json`; scripts live in `.claude/hooks/`. They ne
 
 | Hook | Event | Behavior |
 |---|---|---|
-| `secret-guard.sh` | PreToolUse on Read, Edit, Write, MultiEdit, NotebookEdit | Blocks `.env`/`.envrc` paths (the hook allows `*.example`, `*.sample`, `*.template`, but the deny rule `Read(./.env.*)` still blocks a root `.env.example`) and blocks writes whose content looks like a secret (AWS keys, private keys, GitHub and Slack tokens, `sk-` style keys). Fails closed without `jq` |
-| `rust-panic-check.sh` | PostToolUse on Edit, Write, MultiEdit | After an edit to a non-test `.rs` file, flags `unwrap()`, `expect(`, `panic!(`, `todo!(`, `unimplemented!(`. It runs after the edit lands and feeds the finding back to Claude to fix. It skips tests, benches and examples, and ignores `#[cfg(test)]` module bodies, comments and string literals; production code after a test module is still scanned. Comment lines are ignored, and a line containing `// factory:allow-panic` is allowed |
-| `fmt-check.sh` | Stop | If Rust files changed, blocks the first stop if `cargo fmt --all -- --check` fails and sends the failure to Claude. On the retry stop it still blocks on a real formatting diff but skips the slower opt-in checks, and it passes silently if `jq`, `cargo` or `git` is missing or `Cargo.toml` is not at the project root. It guards formatting only; CI is the gate. Opt in to more checks with `OPEN_FACTORY_STOP_CHECKS` |
+| `secret-guard.sh` | PreToolUse on Read, Edit, Write, MultiEdit, NotebookEdit, Grep, Bash | Blocks `.env`/`.envrc` paths (the hook allows `*.example`, `*.sample`, `*.template`; the deny rules name the real secret files so `.env.example` stays readable) and blocks writes whose content looks like a secret (AWS keys, private keys, GitHub and Slack tokens, `sk-` style keys). Fails closed without `jq` |
+| `rust-panic-check.sh` | PostToolUse on Edit, Write, MultiEdit | After an edit to a non-test `.rs` file, flags `unwrap()`, `expect(`, `panic!(`, `todo!(`, `unimplemented!(`. It runs after the edit lands and feeds the finding back to Claude to fix. It skips tests, benches and examples, and ignores `#[cfg(test)]` module bodies, comments and string literals; production code after a test module is still scanned. Comment lines are ignored, and a line with `// factory:allow-panic <reason>` is allowed. Only lines changed since `HEAD` are flagged, so old code never blocks (`OPEN_FACTORY_FULL_SCAN=1` scans the whole file) |
+| `fmt-check.sh` | Stop | If Rust files changed, blocks the first stop if `cargo fmt --all -- --check` reports a formatting difference on a line you changed (old unformatted code elsewhere is ignored; `OPEN_FACTORY_FULL_SCAN=1` checks whole changed files) and sends the failure to Claude. It then runs `cargo test` scoped to the crates whose files changed and the workspace crates that depend on them (300 s cap by `OPEN_FACTORY_STOP_TIMEOUT`; a timeout blocks once with guidance to scope down or raise the cap, and the retry is let through) and blocks on failure; the retry stop re-runs the tests, and after 3 blocks it lets the agent stop. Clippy is opt in. Set `OPEN_FACTORY_STOP_CHECKS` to `none` (or empty) to turn the test run off, or to `test clippy` to add clippy. It passes silently if `cargo` or `git` is missing or `Cargo.toml` is not at the project root, and warns if `jq` is missing. CI is still the real gate |
 
 A blocking hook exits with code 2 and its message goes back to Claude, which fixes the cause.
 
 ## Deny rules
-`permissions.deny` blocks Read, Edit and Write of `.env` and `.env.*`. Together with the hook this covers Claude's file tools. **Bash is only partly covered**: Claude Code recognizes simple file commands like `cat` and applies the deny rules, but scripts, subprocesses that open files themselves and commands like `grep -r` that read without naming the file are not covered, and the hook never sees Bash at all. If that matters, add Bash deny rules or run in a sandbox (see [Running unattended](unattended.md)).
+`permissions.deny` blocks Read and Edit of `.env`, `.envrc` and the usual `.env.local`/`.env.production`-style names (not `.env.example`). Together with the hook this covers Claude's file tools. **Bash is only partly covered**: Claude Code recognizes simple file commands like `cat` and applies the deny rules, but scripts, subprocesses that open files themselves and commands like `grep -r` that read without naming the file are not covered, and the hook only checks Bash commands by their words (`cat .env`, `> .env`, `source .env`, `~/.ssh/id_rsa`), so variables and globs can still get around it. If that matters, add Bash deny rules or run in a sandbox (see [Running unattended](unattended.md)).
 
 ## Rules
 The rule sources are `rules-src/rust.md` and `rules-src/wasm-core.md`. They are generated into `.claude/rules/`, `.cursor/rules/` and `.github/instructions/`, where they load only when the agent touches matching files (`**/*.rs`, and `crates/core` or `core/src`). They hold the Rust conventions (no production panics, safe Rust, injected clocks, path validation) and the rule that the core crate must build for native and `wasm32-unknown-unknown`.
 
 ## Default architecture
 `crates/core` (platform-independent logic), `crates/platform` (OS, filesystem, browser adapters behind `cfg`), and a UI or app crate with no business logic. This is a guideline: on an established repo the factory adapts to your layout and does not restructure it.
+
+## Tool-neutral gate
+Hooks are fast feedback inside one agent tool. The gate that works with any tool, in CI and in git, is `scripts/factory-check.sh`: it runs the same production-panic scan as the hooks, `cargo fmt --check` and `cargo clippy -D warnings`. Run it with `--all` (default) or `--staged`, add `--quick` to skip clippy and `--max-allow N` to cap `// factory:allow-panic <reason>` markers (a marker without a reason does not exempt its line; the count includes every marker line). `scripts/factory-check.sh --install-hook` writes a git pre-commit hook that runs `--staged --quick` and never overwrites an existing hook. For clippy to be the real gate, put `[workspace.lints.clippy]` with `unwrap_used`, `expect_used` and `panic` set to `deny` in your workspace `Cargo.toml`, as `examples/task-board` does, with `[lints] workspace = true` in each member crate. It needs `jq`, and `--staged` reads working-tree files.

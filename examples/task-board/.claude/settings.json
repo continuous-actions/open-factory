@@ -1,18 +1,104 @@
 {
   "permissions": {
-    "deny": ["Read(./.env)", "Read(./.env.*)", "Edit(./.env)", "Edit(./.env.*)", "Write(./.env)", "Write(./.env.*)"]
+    "deny": [
+      "Read(./.env)",
+      "Read(**/.env)",
+      "Read(**/.envrc)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Read(**/.env.production)",
+      "Read(**/.env.prod)",
+      "Read(**/.env.development)",
+      "Read(**/.env.dev)",
+      "Read(**/.env.staging)",
+      "Read(**/.env.test)",
+      "Read(**/.env.bak)",
+      "Read(**/.env.backup)",
+      "Read(**/.env.uat)",
+      "Read(**/.env.qa)",
+      "Read(**/.env.ci)",
+      "Edit(./.env)",
+      "Edit(**/.env)",
+      "Edit(**/.envrc)",
+      "Edit(**/.env.local)",
+      "Edit(**/.env.*.local)",
+      "Edit(**/.env.production)",
+      "Edit(**/.env.prod)",
+      "Edit(**/.env.development)",
+      "Edit(**/.env.dev)",
+      "Edit(**/.env.staging)",
+      "Edit(**/.env.test)",
+      "Edit(**/.env.bak)",
+      "Edit(**/.env.backup)",
+      "Edit(**/.env.uat)",
+      "Edit(**/.env.qa)",
+      "Edit(**/.env.ci)",
+      "Bash(cat .env)",
+      "Bash(cat ./.env)",
+      "Bash(cat * .env)",
+      "Bash(less .env)",
+      "Bash(less ./.env)",
+      "Bash(less * .env)",
+      "Bash(more .env)",
+      "Bash(more ./.env)",
+      "Bash(more * .env)",
+      "Bash(head .env)",
+      "Bash(head ./.env)",
+      "Bash(head * .env)",
+      "Bash(tail .env)",
+      "Bash(tail ./.env)",
+      "Bash(tail * .env)",
+      "Bash(source .env)",
+      "Bash(source ./.env)",
+      "Bash(source * .env)",
+      "Bash(grep .env)",
+      "Bash(grep ./.env)",
+      "Bash(grep * .env)",
+      "Bash(rg .env)",
+      "Bash(rg ./.env)",
+      "Bash(rg * .env)",
+      "Bash(cp .env)",
+      "Bash(cp ./.env)",
+      "Bash(cp * .env)",
+      "Bash(mv .env)",
+      "Bash(mv ./.env)",
+      "Bash(mv * .env)",
+      "Bash(. .env)",
+      "Bash(. ./.env)"
+    ]
   },
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read",
-        "hooks": [{ "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/secret-guard.sh" }] }
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/secret-guard.sh"
+          }
+        ]
+      }
     ],
     "PostToolUse": [
-      { "matcher": "Edit|Write|MultiEdit",
-        "hooks": [{ "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/rust-panic-check.sh" }] }
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/rust-panic-check.sh"
+          }
+        ]
+      }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fmt-check.sh" }] }
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fmt-check.sh"
+          }
+        ]
+      }
     ]
   }
 }

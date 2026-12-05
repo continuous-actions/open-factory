@@ -12,13 +12,13 @@ git clone https://github.com/continuous-actions/open-factory
 ```
 `--tool` takes a comma list of `claude,codex,cursor,gemini,copilot`, or `all`, or `auto` (detects `claude`, `codex`, `cursor` and `gemini` on your PATH or as existing folders, and Copilot by an existing `.github/instructions/`; falls back to `claude`).
 
-Always installed: `AGENTS.md`, `.agents/skills/` and `rules-src/`. Per tool:
+Always installed: `AGENTS.md`. Every other file has a single copy per tool: `.agents/skills/` for tools other than Claude Code, and `rules-src/` for Codex and Gemini. Per tool:
 
 | Tool | Extra files |
 |---|---|
 | Claude Code | `CLAUDE.md` (imports `AGENTS.md`), `.claude/` (settings, hooks, agents, skills, rules); adds `.claude/settings.local.json` to `.gitignore` |
 | Codex | `.codex/agents/` (agent TOML files) |
-| Cursor | `.cursor/rules/` |
+| Cursor | `.cursor/rules/`, `.cursor/agents/` |
 | Gemini CLI | `GEMINI.md`, `.gemini/` |
 | Copilot | `.github/agents/`, `.github/instructions/` |
 
@@ -41,15 +41,15 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 
 ## Check it is installed
 - Claude Code: run `/hooks` and `/agents`; you should see the three hooks and the eight agents. Ask it to create `.env` with a dummy value; it must be refused.
-- Other tools: check that the tool lists the skills from `.agents/skills/` (and agents, where it supports them: Cursor has none). Guards are advisory there.
+- Other tools: check that the tool lists the skills from `.agents/skills/` (and agents in `.cursor/agents`, `.codex/agents`, `.gemini/agents` or `.github/agents`). Guards are advisory there.
 
 ## Uninstall
 Delete only what the installer printed as `installed`, never what it printed as `kept existing`: your tool folders (`.codex/`, `.cursor/`, `.gemini/`, `.claude/`) and `AGENTS.md` may hold your own files. The factory files are:
 
-- `AGENTS.md`, `rules-src/` and the six skills in `.agents/skills/` (`understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review`, `land-pr`)
+- `AGENTS.md`, plus for non-Claude tools `rules-src/` (Codex, Gemini) and the six skills in `.agents/skills/` (`understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review`, `land-pr`)
 - Claude Code: `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/` (three scripts), the eight agents, six skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
 - Codex: the eight files in `.codex/agents/`
-- Cursor: the two files in `.cursor/rules/`
+- Cursor: the two files in `.cursor/rules/` and the eight files in `.cursor/agents/`
 - Gemini CLI: `GEMINI.md` and the eight files in `.gemini/agents/`
 - Copilot: the eight `*.agent.md` files in `.github/agents/` and two `*.instructions.md` files in `.github/instructions/`
 - Any `*.factory-new` files

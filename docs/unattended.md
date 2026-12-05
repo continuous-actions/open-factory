@@ -46,11 +46,11 @@ Do this before any scheduled run:
 - Let the agent push to a feature branch and open a PR. Merging is a decision you make, or one you delegate by invoking `land-pr`.
 
 ## Optional stricter stop checks (Claude Code)
-Put this in `.claude/settings.local.json` so the Stop hook sends clippy and test failures back to Claude. On a retry it skips these slower checks, so keep CI as the real gate:
+The Stop hook already runs the tests of the crates you changed (plus the crates that depend on them; CI stays the real gate). To also run clippy, put this in `.claude/settings.local.json`; clippy is skipped on a retry:
 ```json
-{ "env": { "OPEN_FACTORY_STOP_CHECKS": "clippy test" } }
+{ "env": { "OPEN_FACTORY_STOP_CHECKS": "test clippy" } }
 ```
-This makes every stop slower, so enable it for unattended runs, not interactive ones.
+Clippy makes every stop slower, so add it for unattended runs, not interactive ones. To turn the test run off, set `OPEN_FACTORY_STOP_CHECKS` to `none`. A test run over `OPEN_FACTORY_STOP_TIMEOUT` seconds (default 300) blocks once with guidance to scope down, then lets the retry stop.
 
 ## Self-merge with land-pr
 On Claude Code, `land-pr` is never triggered by the model (on other tools the same rule is written instructions only). When you invoke it, it confirms green CI on the PR head, runs `pr-reviewer` (which did not author the change), fixes valid findings, re-confirms CI on the final commit and squash-merges pinned to that SHA so a moved head fails the merge. It never skips tests or bypasses checks. Use it only for work you have authorized to self-merge.

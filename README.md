@@ -103,7 +103,7 @@ Open Factory packages these parts as files in your repo. CI, branch protection a
 |---|---|
 | Contract | `AGENTS.md`: a short statement of autonomy, workflow and commands (Claude Code and Gemini CLI import it) |
 | Stations | Skills in `.agents/skills/`: `understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review` (manual), `land-pr` (manual) |
-| Specialists | Eight subagents; Claude Code gets per-agent models, effort and tool limits; Gemini CLI and Copilot get tool lists; Codex gets effort only |
+| Specialists | Eight subagents; Claude Code gets per-agent models, effort and tool limits; Gemini CLI and Copilot get tool lists, Cursor `readonly`; Codex gets effort only |
 | Quality gates | Independent read-only reviewers and a CI-gated, manual `land-pr` merge |
 | Guard rails | Hooks and deny rules for secrets, production panics and formatting (enforced on Claude Code only today) |
 | Limits | Per-agent turn limits in the kit; you add run caps (`--max-turns`, `--max-budget-usd`) and branch protection (see [unattended runs](docs/unattended.md)) |
@@ -116,11 +116,11 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes | yes | enforced (hooks and deny rules) |
 | Codex | yes | yes | yes | none from the kit | advisory |
-| Cursor | yes | yes | no | yes | advisory |
+| Cursor | yes | yes | yes | yes | advisory |
 | Gemini CLI | yes | yes | yes | no | advisory |
 | Copilot | yes | yes | yes | yes | advisory |
 
-"Advisory" means the rule is written in the instructions and agents are told to follow it, but nothing blocks a break. Read-only reviewer roles are limited by tool lists on Claude Code, and (per the docs, unverified at runtime) on Gemini CLI and Copilot; on Codex and Cursor they rely on the prompt. Tool details come from each tool's docs as of Dec 2026; Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI. See [adapters/README.md](adapters/README.md).
+"Advisory" means the rule is written in the instructions and agents are told to follow it, but nothing blocks a break. Read-only reviewer roles are limited by tool lists on Claude Code, and (per the docs, unverified at runtime) on Gemini CLI, Copilot and Cursor (`readonly`); on Codex they rely on the prompt. Tool details come from each tool's docs as of Dec 2026; Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI. See [adapters/README.md](adapters/README.md).
 
 <sub>All diagrams are generated from the text files in [`assets/diagrams/`](assets/diagrams/); re-render with `assets/diagrams/render.sh`.</sub>
 
@@ -154,7 +154,7 @@ Choose one method, not both: with both, the hooks fire twice.
    git clone https://github.com/continuous-actions/open-factory
    ./open-factory/install.sh --tool auto /path/to/your/rust-project
    ```
-   `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects `claude`, `codex`, `cursor` and `gemini` on your PATH or as existing folders, and Copilot by an existing `.github/instructions/`, and falls back to `claude`. `AGENTS.md`, `.agents/skills/` and `rules-src/` always install. Existing files are never overwritten. Conflicts land beside them as `*.factory-new`, and, for the Claude Code adapter, `.gitignore` gets one line appended.
+   `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects `claude`, `codex`, `cursor` and `gemini` on your PATH or as existing folders, and Copilot by an existing `.github/instructions/`, and falls back to `claude`. `AGENTS.md` always installs. Each thing has one source: Claude Code gets `.claude/skills` and `.claude/rules`; the other tools get `.agents/skills`, and Codex and Gemini also get `rules-src/`. Existing files are never overwritten. Conflicts land beside them as `*.factory-new`, and, for the Claude Code adapter, `.gitignore` gets one line appended.
 2. Or, as a Claude Code plugin
    ```
    /plugin marketplace add continuous-actions/open-factory

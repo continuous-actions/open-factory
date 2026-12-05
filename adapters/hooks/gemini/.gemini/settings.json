@@ -9,7 +9,7 @@
         "hooks": [{ "name": "open-factory-panic-check", "type": "command", "command": "bash \"$GEMINI_PROJECT_DIR/.agents/hooks/factory-guard.sh\" gemini panic", "timeout": 30000 }] }
     ],
     "AfterAgent": [
-      { "hooks": [{ "name": "open-factory-fmt-check", "type": "command", "command": "bash \"$GEMINI_PROJECT_DIR/.agents/hooks/factory-guard.sh\" gemini fmt", "timeout": 120000 }] }
+      { "hooks": [{ "name": "open-factory-fmt-check", "type": "command", "command": "bash \"$GEMINI_PROJECT_DIR/.agents/hooks/factory-guard.sh\" gemini fmt", "timeout": 330000 }] }
     ]
   }
 }

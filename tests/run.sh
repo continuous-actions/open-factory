@@ -16,7 +16,7 @@ chk "plain code allowed"     secret-guard.sh '{"tool_input":{"file_path":"/p/a.r
 chk "multiedit secret"       secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","edits":[{"new_string":"AKIAABCDEFGHIJKLMNOP"}]}}' 2
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 printf '#[cfg(test)]\nuse x::y;\nfn a(){ b.unwrap(); }\n' > "$d/y.rs"
-printf '/// a.unwrap()\nfn a(){ b.unwrap(); } // factory:allow-panic\n#[cfg(test)]\nmod t { fn z(){ q.unwrap(); } }\n' > "$d/z.rs"
+printf '/// a.unwrap()\nfn a(){ b.unwrap(); } // factory:allow-panic: invariant\n#[cfg(test)]\nmod t { fn z(){ q.unwrap(); } }\n' > "$d/z.rs"
 chk "panic flagged"          rust-panic-check.sh "{\"tool_input\":{\"file_path\":\"$d/y.rs\"}}" 2
 chk "allow marker/tests ok"  rust-panic-check.sh "{\"tool_input\":{\"file_path\":\"$d/z.rs\"}}" 0
 chk "non-rust ignored"       rust-panic-check.sh '{"tool_input":{"file_path":"/p/a.md"}}' 0
@@ -28,7 +28,10 @@ done
 g="$d/gi"; mkdir -p "$g"; printf '.env' > "$g/.gitignore"; bash install.sh "$g" >/dev/null 2>&1
 if [ "$(sed -n 1p "$g/.gitignore")" = ".env" ] && grep -qxF '.claude/settings.local.json' "$g/.gitignore"; then echo "ok   gitignore newline"; else echo "FAIL gitignore newline"; fail=1; fi
 # example workspace must not drift from the kit's agents
-if diff -r .claude/agents examples/task-board/.claude/agents >/dev/null 2>&1 || [ ! -d examples/task-board ]; then echo "ok   example agents match kit"; else echo "FAIL example agents drifted from .claude/agents"; fail=1; fi
+if [ -d examples/task-board ]; then
+  ex=examples/task-board
+  if diff -r -x settings.local.json .claude "$ex/.claude" >/dev/null 2>&1 && diff -r .agents "$ex/.agents" >/dev/null 2>&1 && diff AGENTS.md "$ex/AGENTS.md" >/dev/null 2>&1 && diff -r rules-src "$ex/rules-src" >/dev/null 2>&1; then echo "ok   example matches kit"; else echo "FAIL example drifted from kit (copy .claude, .agents, AGENTS.md, rules-src into examples/task-board)"; fail=1; fi
+fi
 # side-effect skills must stay manual-only
 for s in land-pr address-review; do
   if grep -q '^disable-model-invocation: true' ".agents/skills/$s/SKILL.md"; then echo "ok   $s is manual-only"; else echo "FAIL $s lost disable-model-invocation"; fail=1; fi
@@ -46,7 +49,7 @@ for s in .agents/skills/*/SKILL.md; do
   if [ "$n" = "$(basename "$(dirname "$s")")" ]; then echo "ok   skill name $n"; else echo "FAIL skill name mismatch $s"; fail=1; fi
 done
 # generated frontmatter descriptions must be quoted (they contain ": ")
-for f in .claude/agents/*.md dist/gemini/.gemini/agents/*.md dist/copilot/.github/agents/*.md; do
+for f in .claude/agents/*.md dist/gemini/.gemini/agents/*.md dist/copilot/.github/agents/*.md dist/cursor/.cursor/agents/*.md; do
   if grep -q '^description: "' "$f"; then echo "ok   quoted description $f"; else echo "FAIL unquoted description $f"; fail=1; fi
 done
 # strict YAML parse of all frontmatter when PyYAML is available
@@ -80,11 +83,17 @@ if [ "$(sed -n 1p "$b/CLAUDE.md")" = "my rules" ] && grep -qxF '@.agents/open-fa
   && grep -q 'open-factory:start' "$b/AGENTS.md" && [ -f "$b/.agents/open-factory.md" ] && [ ! -e "$b/CLAUDE.md.factory-new" ] \
   && jq -e '(.permissions.deny | index("Read(./secrets/**)")) and (.permissions.deny | index("Read(./.env)")) and ([.hooks.PreToolUse[].hooks[].command] | any(. == "echo hi")) and ([.hooks.PreToolUse[].hooks[].command] | any(test("secret-guard")))' "$b/.claude/settings.json" >/dev/null \
   && [ "$(jq '.hooks.PreToolUse | length' "$b/.claude/settings.json")" = 2 ]; then echo "ok   brownfield install"; else echo "FAIL brownfield install"; fail=1; fi
+# upgrade: an older kit install gains the Bash matcher and drops the deny rules that blocked .env.example
+up="$d/upgrade"; mkdir -p "$up/.claude"
+# shellcheck disable=SC2016  # literal $CLAUDE_PROJECT_DIR belongs in the JSON
+printf '{"permissions":{"deny":["Read(./.env)","Read(./.env.*)","Edit(**/.env.*)"]},"hooks":{"PreToolUse":[{"matcher":"Edit|Write|MultiEdit|NotebookEdit|Read|Grep","hooks":[{"type":"command","command":"bash \\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/secret-guard.sh"}]}]}}' > "$up/.claude/settings.json"
+bash install.sh --tool claude "$up" >/dev/null 2>&1; bash install.sh --tool claude "$up" >/dev/null 2>&1
+if jq -e '(.hooks.PreToolUse | length) == 1 and (.hooks.PreToolUse[0].matcher | test("Bash")) and ((.permissions.deny | index("Read(./.env.*)")) == null) and ((.permissions.deny | index("Edit(**/.env.*)")) == null) and (.permissions.deny | index("Read(./.env)"))' "$up/.claude/settings.json" >/dev/null; then echo "ok   upgrade merges matcher and deny rules"; else echo "FAIL upgrade merge"; fail=1; fi
 bj="$d/badjson"; mkdir -p "$bj/.claude"; echo '{bad' > "$bj/.claude/settings.json"
 if bash install.sh --tool claude "$bj" 2>&1 | grep -q 'NOT active' && [ "$(cat "$bj/.claude/settings.json")" = '{bad' ]; then echo "ok   invalid settings warns loudly"; else echo "FAIL invalid settings warning"; fail=1; fi
 # multi-tool install
 m="$d/multi"; mkdir -p "$m"
-if bash install.sh --tool codex,cursor,gemini,copilot "$m" >/dev/null 2>&1 && [ -f "$m/AGENTS.md" ] && [ -f "$m/.agents/skills/land-pr/SKILL.md" ] && [ -f "$m/.codex/agents/pr-reviewer.toml" ] && [ -f "$m/.cursor/rules/rust.mdc" ] && [ -f "$m/GEMINI.md" ] && [ -f "$m/.github/agents/pr-reviewer.agent.md" ] && [ ! -e "$m/.claude" ]; then echo "ok   multi-tool install"; else echo "FAIL multi-tool install"; fail=1; fi
+if bash install.sh --tool codex,cursor,gemini,copilot "$m" >/dev/null 2>&1 && [ -f "$m/AGENTS.md" ] && [ -f "$m/.agents/skills/land-pr/SKILL.md" ] && [ -f "$m/.codex/agents/pr-reviewer.toml" ] && [ -f "$m/.cursor/rules/rust.mdc" ] && [ -f "$m/.cursor/agents/pr-reviewer.md" ] && [ -f "$m/GEMINI.md" ] && [ -f "$m/.github/agents/pr-reviewer.agent.md" ] && [ ! -e "$m/.claude" ]; then echo "ok   multi-tool install"; else echo "FAIL multi-tool install"; fail=1; fi
 if bash install.sh --tool bogus "$m" >/dev/null 2>&1; then echo "FAIL bogus tool accepted"; fail=1; else echo "ok   bogus tool rejected"; fi
 # installer
 t="$d/target dir"; mkdir -p "$t"

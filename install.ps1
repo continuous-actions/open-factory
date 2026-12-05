@@ -102,6 +102,7 @@ function Install-Contract([string]$rel, [string]$style) {
   if (Test-SameContent (Join-Path $src 'AGENTS.md') $f) { return }
   $text = [System.IO.File]::ReadAllText($f)
   if ($text.TrimEnd("`r", "`n") -ceq '@AGENTS.md') { return }
+  Copy-Kit 'AGENTS.md' '.agents\open-factory.md'   # the kit contract, only written when an existing file needs a link to it
   if ($style -eq 'import') {
     foreach ($l in ($text -split "`n")) { if ($l -ceq '@.agents/open-factory.md') { return } }
     Add-Line $f '@.agents/open-factory.md'
@@ -129,10 +130,18 @@ function Invoke-JqRaw([string[]]$jqArgs) {
 
 $MergeFilter = @'
 .[0] as $e | .[1] as $k |
+# old kit rules that also denied .env.example; the kit now names the real secret files instead
+["Read(./.env.*)","Read(**/.env.*)","Edit(./.env.*)","Edit(**/.env.*)","Write(./.env.*)","Write(**/.env.*)"] as $stale |
 $e * {
-  permissions: (($e.permissions // {}) * {deny: ((($e.permissions.deny // []) + ($k.permissions.deny // [])) | unique)}),
+  permissions: (($e.permissions // {}) * {deny: (((($e.permissions.deny // []) - $stale) + ($k.permissions.deny // [])) | unique)}),
   hooks: (reduce ($k.hooks | keys[]) as $ev (($e.hooks // {});
-    .[$ev] = ((.[$ev] // []) + [ $k.hooks[$ev][]
+    # an existing kit entry (same command) gains any matcher tools the kit added since (e.g. Bash)
+    .[$ev] = (((.[$ev] // []) | map(. as $x |
+        ((($k.hooks[$ev] // []) | map(select(.hooks[0].command == $x.hooks[0].command and .matcher != null)) | first) // null) as $kk
+        | if $kk != null and $x.matcher != null
+          then ($x.matcher | split("|")) as $a | ($kk.matcher | split("|")) as $b | .matcher = (($a + ($b - $a)) | join("|"))
+          else . end))
+      + [ $k.hooks[$ev][]
       | select((.hooks[0].command) as $c | ((($e.hooks[$ev] // []) | map(.hooks[]?.command)) | index($c) | not)) ])))
 }
 '@
@@ -178,11 +187,11 @@ if ($sel.Count -gt 0 -and -not (Get-Command bash -ErrorAction SilentlyContinue))
 
 # Portable core, always installed
 Copy-Kit 'AGENTS.md' 'AGENTS.md'
-Copy-Kit 'AGENTS.md' '.agents\open-factory.md'
 Install-Contract 'AGENTS.md' 'pointer'
-Copy-Tree '.agents' '.agents'
-Copy-Tree 'rules-src' 'rules-src'
-
+# One source per thing (mirrors install.sh): Claude Code reads .claude/skills and .claude/rules.
+if ($sel | Where-Object { $_ -ne 'claude' }) { Copy-Tree '.agents' '.agents' }
+if (($sel -contains 'codex') -or ($sel -contains 'gemini')) { Copy-Tree 'rules-src' 'rules-src' }
+Copy-Kit 'scripts\factory-check.sh' 'scripts\factory-check.sh'
 if ($useClaude) {
   Copy-Kit 'CLAUDE.md' 'CLAUDE.md'
   Install-Contract 'CLAUDE.md' 'import'
@@ -219,3 +228,16 @@ if ($warnings.Count -gt 0) {
 $guarded = (@(if ($useClaude) { 'claude' }) + $hookTools) -join ' '
 Write-Host "Done ($($sel -join ',')). Hook guards installed for: $(if ($guarded) { $guarded } else { '(none)' }) (see adapters/README.md for what each enforces)."
 Write-Host 'Note: hooks are bash scripts; on Windows they need Git Bash on PATH.'
+$inGit = $false
+if (Get-Command git -ErrorAction SilentlyContinue) {
+  $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  & git -C $dst rev-parse --git-dir *>$null
+  $inGit = ($LASTEXITCODE -eq 0)
+  $ErrorActionPreference = $prevEap
+}
+if ($inGit) {
+  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', 'rules-src', '.gitignore') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
+  Write-Host "Next: commit the kit on its own (cd $dst && git add $($kitPaths -join ' ') && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
+} else {
+  Write-Host "Next: start your tool in $dst and describe an outcome."
+}

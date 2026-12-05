@@ -2,8 +2,8 @@
 name: implement-verify
 description: "Step 2 of the factory (implement, verify). Use to implement a planned change, add tests and run the verification suite."
 ---
-1. Edit files directly; follow repo conventions; no placeholders; no unrelated changes.
-2. Test-first (default for bug fixes and logic with clear behavior; skip for scaffolding or UI polish): have `test-engineer` write failing tests from the acceptance criteria and edge cases, run them and confirm they fail for the right reason, then implement until green. Never weaken a test to pass it. Report progress at milestones; pause only per the AGENTS.md ask rules.
-3. Parallelize only independent units with distinct file ownership (`rust-specialist`, `test-engineer`); integrate centrally.
-4. Run, adapting to the repo: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check --workspace --target wasm32-unknown-unknown`.
-5. Rerun only failing tests while fixing. Fix failures you caused; report unrelated blockers. If a small tweak does not fix it after two tries, restate the problem and retry fresh rather than piling on patches. Mark anything not run UNVERIFIED.
+1. Follow repo conventions; no unrelated changes.
+2. Test-first (default for bug fixes and logic with clear behavior; skip for scaffolding or UI polish): write failing tests from the acceptance criteria and edge cases (delegate to `test-engineer` only for a sizeable separate unit), run them and confirm they fail for the right reason, then implement until green. Never weaken a test to pass it. Report progress at milestones; pause only per the AGENTS.md ask rules.
+3. Parallelize only independent units with distinct file ownership (`rust-specialist`, `test-engineer`). Inline `#[cfg(test)]` modules share a file with the code: give the whole file to one agent, or put new tests under `tests/`. Integrate centrally.
+4. Run the AGENTS.md verification commands, adapted to the repo (the wasm32 check only for wasm-targeting repos, else N/A).
+5. While fixing, rerun only the failing check; before reporting PASS, rerun the full suite once on the final code. Fix failures you caused; report unrelated blockers. If two small tweaks do not fix it, restate the problem and retry fresh rather than piling on patches. Mark anything not run UNVERIFIED.

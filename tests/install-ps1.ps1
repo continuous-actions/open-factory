@@ -15,8 +15,8 @@ function Run($t, $tool = 'all') {
 $w = NewDir
 & $inst $w -Tool claude *>&1 | Out-Null
 Check 'AGENTS.md installed' (Test-Path (Join-Path $w 'AGENTS.md'))
-Check '.agents skills installed' (Test-Path (Join-Path $w '.agents\skills\understand-plan\SKILL.md'))
-Check 'rules-src installed' (Test-Path (Join-Path $w 'rules-src\rust.md'))
+Check 'claude only: skills only under .claude' ((Test-Path (Join-Path $w '.claude\skills\understand-plan\SKILL.md')) -and -not (Test-Path (Join-Path $w '.agents')))
+Check 'claude only: no rules-src' (-not (Test-Path (Join-Path $w 'rules-src')))
 Check 'claude only: no .codex' (-not (Test-Path (Join-Path $w '.codex')))
 Check 'CLAUDE.md installed' (Test-Path (Join-Path $w 'CLAUDE.md'))
 Check 'settings.json installed' (Test-Path (Join-Path $w '.claude\settings.json'))
@@ -84,6 +84,7 @@ if ($linked) {
 # hook guards for non-claude tools
 $w14 = NewDir
 & $inst $w14 -Tool codex *>&1 | Out-Null
+Check 'codex gets .agents skills and rules-src' ((Test-Path (Join-Path $w14 '.agents\skills')) -and (Test-Path (Join-Path $w14 'rules-src')))
 Check 'codex hook wrapper installed' (Test-Path (Join-Path $w14 '.agents\hooks\factory-guard.sh'))
 Check 'codex guard scripts installed' (Test-Path (Join-Path $w14 '.agents\hooks\secret-guard.sh'))
 Check 'codex hooks.json installed' (Test-Path (Join-Path $w14 '.codex\hooks.json'))

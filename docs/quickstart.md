@@ -24,6 +24,8 @@ Always installed: `AGENTS.md`, `.agents/skills/` and `rules-src/`. Per tool:
 
 Hook guards are enforced on Claude Code only; for the other tools they are advisory (see [How it works](how-it-works.md#tool-support)). It never overwrites: if a file already exists and differs, the kit's version is written beside it as `<name>.factory-new` and you merge by hand. Re-running is safe.
 
+**Windows (PowerShell):** `git clone https://github.com/continuous-actions/open-factory`, then `powershell -ExecutionPolicy Bypass -File .\open-factory\install.ps1 C:\path\to\your\rust-project [-Tool claude,codex,cursor,gemini,copilot|all|auto]`. It behaves like `install.sh`. For the Claude tool you need `jq` (`winget install jqlang.jq`) and Git for Windows, because the hooks run through Git Bash.
+
 ## First run
 ```bash
 cd /path/to/your/rust-project

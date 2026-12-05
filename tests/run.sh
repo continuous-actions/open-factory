@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for hooks and installer. Usage: bash tests/run.sh
 set -u
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 fail=0
 H=.claude/hooks
 chk() { # name hook input want
@@ -22,8 +22,8 @@ chk "allow marker/tests ok"  rust-panic-check.sh "{\"tool_input\":{\"file_path\"
 chk "non-rust ignored"       rust-panic-check.sh '{"tool_input":{"file_path":"/p/a.md"}}' 0
 # installer
 t="$d/target dir"; mkdir -p "$t"
-bash install.sh "$t" >/dev/null 2>&1 && [ -x "$t/.claude/hooks/secret-guard.sh" ] && [ -f "$t/CLAUDE.md" ] && echo "ok   install" || { echo "FAIL install"; fail=1; }
+if bash install.sh "$t" >/dev/null 2>&1 && [ -x "$t/.claude/hooks/secret-guard.sh" ] && [ -f "$t/CLAUDE.md" ]; then echo "ok   install"; else echo "FAIL install"; fail=1; fi
 echo custom > "$t/CLAUDE.md"; bash install.sh "$t" >/dev/null 2>&1
-{ [ "$(cat "$t/CLAUDE.md")" = custom ] && [ -f "$t/CLAUDE.md.factory-new" ]; } && echo "ok   no clobber" || { echo "FAIL no clobber"; fail=1; }
-jq -e . .claude/settings.json >/dev/null && echo "ok   settings json" || { echo "FAIL settings json"; fail=1; }
+if [ "$(cat "$t/CLAUDE.md")" = custom ] && [ -f "$t/CLAUDE.md.factory-new" ]; then echo "ok   no clobber"; else echo "FAIL no clobber"; fail=1; fi
+if jq -e . .claude/settings.json >/dev/null; then echo "ok   settings json"; else echo "FAIL settings json"; fail=1; fi
 exit $fail

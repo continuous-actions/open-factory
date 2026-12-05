@@ -23,8 +23,9 @@ jobs:
           git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "${REF}"
           test "$(git rev-parse FETCH_HEAD)" = "${GITHUB_SHA}" || { echo "ref moved since event; re-run"; exit 1; }
           git checkout --detach FETCH_HEAD
-      - run: shellcheck install.sh .claude/hooks/*.sh tests/run.sh
+      - run: shellcheck install.sh .claude/hooks/*.sh tests/run.sh tests/hooks/run.sh
       - run: bash tests/run.sh
+      - run: bash tests/hooks/run.sh
       - name: Validate JSON, agent and skill frontmatter, hook references
         run: python3 -I .github/scripts/validate-kit.py
       - name: Install into a temp Rust workspace and verify

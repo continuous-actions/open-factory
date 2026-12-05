@@ -13,9 +13,10 @@ Delegate to the specialist agents (the agents folder your tool installed, such a
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace`
+- `bash scripts/factory-check.sh` when present: the tool-neutral gate (production-panic scan, fmt, clippy); the same script can run in CI and as a pre-commit hook (`--install-hook`)
 - `cargo check --workspace --target wasm32-unknown-unknown` only if the repo targets wasm (a wasm32 dependency, a `wasm-bindgen` or `wasm-pack` setup, or the user says so); otherwise report it N/A. If it targets wasm and the target is missing, run `rustup target add wasm32-unknown-unknown`.
 
-"Deliver" means a pull request when the repo has a GitHub remote and `gh` works; otherwise commit on a branch and report. Commit only your task's files: the factory's own files (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/` or your tool's folder, `rules-src/`, `.gitignore`) belong in a separate first commit.
+"Deliver" means a pull request when the repo has a GitHub remote and `gh` works; otherwise commit on a branch and report. Commit only your task's files: the factory's own files (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/` or your tool's folder, `rules-src/`, `scripts/factory-check.sh`, `.gitignore`) belong in a separate first commit.
 
 ## Architecture default
 `crates/core` is platform-independent domain logic that must build for native and wasm32. `crates/platform` holds OS, filesystem and browser adapters behind `cfg`. `crates/ui` or the app crate wires them and holds no business logic. Adapt to the actual layout; do not restructure an established repo.

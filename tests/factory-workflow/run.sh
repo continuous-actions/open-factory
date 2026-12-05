@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Static checks for the issue-to-PR workflow. Usage: bash tests/factory-workflow/run.sh
+# Static checks for the issue-to-PR workflow, plus mutants that MUST fail. Usage: bash tests/factory-workflow/run.sh
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
-f=.github/workflows/factory.yml; fail=0
-ok() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
-ok "valid YAML"                    "python3 -I -c 'import yaml,sys; yaml.safe_load(open(\"$f\"))' 2>/dev/null || ruby -ryaml -e 'YAML.load_file(\"$f\")' 2>/dev/null"
-ok "label trigger only"            "grep -q 'types: \[labeled\]' $f && grep -q \"github.event.label.name == 'factory'\" $f"
-ok "skips pull requests"           "grep -q 'issue.pull_request' $f"
-ok "turn cap"                      "grep -q -- '--max-turns' $f"
-ok "budget cap"                    "grep -q -- '--max-budget-usd' $f"
-ok "job timeout"                   "grep -q 'timeout-minutes' $f"
-ok "draft PRs only"                "grep -q 'gh pr create --draft' $f"
-ok "no merge allowed"              "! grep -E 'Bash\(gh pr merge|--force|push origin (main|HEAD:refs/heads/main)' $f"
-ok "no issue text in prompt"       "! grep -E 'event\.issue\.(title|body)|comment\.body' $f"
-ok "no write-all permissions"      "! grep -q 'write-all' $f"
+f=.github/workflows/factory.yml; c=tests/factory-workflow/check.py; fail=0
+if python3 -I "$c" "$f"; then echo "ok   workflow passes"; else echo "FAIL workflow"; fail=1; fi
+d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+mutant() { # name sed-expr
+  sed -E "$2" "$f" > "$d/m.yml"
+  if cmp -s "$f" "$d/m.yml"; then echo "FAIL mutant '$1' changed nothing"; fail=1; return; fi
+  if python3 -I "$c" "$d/m.yml" >/dev/null 2>&1; then echo "FAIL mutant '$1' was not caught"; fail=1; else echo "ok   caught: $1"; fi
+}
+mutant "issue_comment trigger"      's/types: \[labeled\]/types: [labeled, edited]/'
+mutant "PR guard removed"           's/ && !github.event.issue.pull_request//; s/^(\s+)!github.event.issue.pull_request/\1true/'
+mutant "push allowed"               's/Bash\(git commit \*\)/Bash(git commit *),Bash(git push *)/'
+mutant "gh allowed"                 's/Bash\(git commit \*\)/Bash(git commit *),Bash(gh *)/'
+mutant "bypass flag"                's/--max-turns 60/--max-turns 60 --dangerously-skip-permissions/'
+mutant "budget cap removed"         's/--max-budget-usd 10//'
+mutant "agent write token"          '0,/issues: read/s//issues: write/'
+mutant "issue body in prompt"       's/Follow AGENTS.md\./Follow AGENTS.md. ${{ github.event.issue.body }}/'
+mutant "merge"                      's/gh pr create --draft/gh pr create --draft; gh pr merge/'
 exit $fail

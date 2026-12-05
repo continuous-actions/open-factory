@@ -18,5 +18,10 @@ copy() { # rel path
 for f in CLAUDE.md .claude/settings.json; do copy "$f"; done
 (cd "$src" && find .claude/agents .claude/skills .claude/hooks .claude/rules -type f) | while read -r f; do copy "$f"; done
 chmod +x "$dst"/.claude/hooks/*.sh 2>/dev/null || true
-touch "$dst/.gitignore"; grep -qxF '.claude/settings.local.json' "$dst/.gitignore" || echo '.claude/settings.local.json' >> "$dst/.gitignore"
+touch "$dst/.gitignore"
+if ! grep -qxF '.claude/settings.local.json' "$dst/.gitignore"; then
+  # ensure the last line ends with a newline before appending, so we never glue onto an existing entry
+  [ -s "$dst/.gitignore" ] && [ -n "$(tail -c1 "$dst/.gitignore")" ] && printf '\n' >> "$dst/.gitignore"
+  echo '.claude/settings.local.json' >> "$dst/.gitignore"
+fi
 echo "Done. Start Claude Code in $dst and describe what you want built."

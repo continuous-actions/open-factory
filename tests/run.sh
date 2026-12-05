@@ -24,6 +24,9 @@ chk "non-rust ignored"       rust-panic-check.sh '{"tool_input":{"file_path":"/p
 for f in .claude/agents/*.md; do
   if grep -q '^model:' "$f" && grep -q '^effort:' "$f" && grep -q '^maxTurns:' "$f"; then echo "ok   tuned $f"; else echo "FAIL untuned $f"; fail=1; fi
 done
+# .gitignore without trailing newline must not get its last entry glued
+g="$d/gi"; mkdir -p "$g"; printf '.env' > "$g/.gitignore"; bash install.sh "$g" >/dev/null 2>&1
+if [ "$(sed -n 1p "$g/.gitignore")" = ".env" ] && grep -qxF '.claude/settings.local.json' "$g/.gitignore"; then echo "ok   gitignore newline"; else echo "FAIL gitignore newline"; fail=1; fi
 # example workspace must not drift from the kit's agents
 if diff -r .claude/agents examples/task-board/.claude/agents >/dev/null 2>&1 || [ ! -d examples/task-board ]; then echo "ok   example agents match kit"; else echo "FAIL example agents drifted from .claude/agents"; fail=1; fi
 # executable bits (git mode must be 100755 so ./install.sh works after clone)

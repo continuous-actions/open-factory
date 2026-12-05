@@ -14,6 +14,7 @@ First release. Open Factory is a plug-and-play autonomous software factory kit f
 
 ### Added
 - Hook guards for Codex, Cursor, Gemini CLI and Copilot via `.agents/hooks/factory-guard.sh` (#51); `scripts/factory-check.sh`, a tool-neutral gate with `--all`, `--staged`, `--changed [BASE]` and `--install-hook`, and `OPEN_FACTORY_DIFF_BASE` for the panic hook (#58, #65). A `// factory:allow-panic` marker now needs a reason.
+- Fail-closed guards: `onFailure: block` on the secret guard (Claude Code 2.1.295+), `|| exit 2` for Codex and Gemini; `examples/` is exempt from the panic check only inside a crate (#37).
 - Core kit (#1): `CLAUDE.md` operating rules, specialist subagents, the `understand-plan`, `implement-verify`, `audit-deliver` and `land-pr` skills, path-scoped rules, guard hooks (`secret-guard`, `rust-panic-check`, `fmt-check`), and `install.sh`.
 - Continuous integration (#2) that validates the kit and tests the installer in a temporary Rust workspace.
 - `task-board` example Rust/WASM workspace (#3).
@@ -26,7 +27,6 @@ First release. Open Factory is a plug-and-play autonomous software factory kit f
 - README rewrite with a software-factory explainer, diagrams, colour banner and agent avatars (#10, #14, #15, #41, #42, #44).
 - Universal design: `AGENTS.md` canonical, with thin adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot (#12). Tool limits are emitted for Gemini and Copilot agents (#39, #43).
 
-- Hook guards for Codex, Cursor, Gemini CLI and Copilot through a shared wrapper, plus a tool-neutral `scripts/factory-check.sh` gate for CI and pre-commit (#51, #58).
 - An eval harness that measures kit uplift (#53).
 - Run evidence: `audit-deliver` writes `.factory/runs/*.json` and a PR "Run evidence" section; review depth scales with diff size and reports usage (#31, #32).
 - Runbooks (prompting, troubleshooting, reviewing a PR, overnight checklist) and a non-developer quickstart (#49, #55).

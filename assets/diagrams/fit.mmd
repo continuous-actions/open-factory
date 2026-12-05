@@ -1,10 +1,10 @@
 flowchart LR
     SRC["📄 AGENTS.md, skills,<br/>agents, rules<br/>(you edit these)"]:::you --> GEN["⚙️ Generator<br/>script"]:::tool
     GEN --> CC["Claude Code<br/>guards enforced"]:::tool
-    GEN --> CX["Codex<br/>guards advisory"]:::tool
-    GEN --> CU["Cursor<br/>guards advisory"]:::tool
-    GEN --> GE["Gemini CLI<br/>guards advisory"]:::tool
-    GEN --> CP["Copilot<br/>guards advisory"]:::tool
+    GEN --> CX["Codex<br/>guard hooks, unverified live"]:::tool
+    GEN --> CU["Cursor<br/>guard hooks, unverified live"]:::tool
+    GEN --> GE["Gemini CLI<br/>guard hooks, unverified live"]:::tool
+    GEN --> CP["Copilot<br/>secret guard only, unverified"]:::tool
     classDef you fill:#FFE08A,stroke:#B7791F,color:#3B2A00,stroke-width:2px;
     classDef lead fill:#C4B5FD,stroke:#6D28D9,color:#1E1048,stroke-width:2px;
     classDef build fill:#86EFAC,stroke:#15803D,color:#052E16,stroke-width:2px;

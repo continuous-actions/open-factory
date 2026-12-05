@@ -247,6 +247,8 @@ if command -v git >/dev/null; then
   gr; if [ "$rc" = 0 ]; then ok "diff-aware: unchanged tracked file with old unwrap passes"; else bad "diff-aware unchanged" "rc=$rc $err"; fi
   printf 'fn old() { a.unwrap(); }\nfn keep() {}\nfn new() { b.expect("x"); }\n' > "$gp/src/lib.rs"
   gr; if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:3' && ! printf '%s' "$err" | grep -q 'lib.rs:1'; then ok "diff-aware: only the new line is flagged"; else bad "diff-aware new line" "rc=$rc $err"; fi
+  gr OPEN_FACTORY_DIFF_BASE=--output=/tmp/x; if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:1'; then ok "diff base starting with - is ignored (full scan)"; else bad "option-looking diff base" "rc=$rc $err"; fi
+  gr OPEN_FACTORY_DIFF_BASE=nosuchref; if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:1'; then ok "invalid diff base falls back to a full scan"; else bad "invalid diff base" "rc=$rc $err"; fi
   gr OPEN_FACTORY_FULL_SCAN=1; if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q 'lib.rs:1'; then ok "diff-aware: OPEN_FACTORY_FULL_SCAN=1 flags old lines too"; else bad "full scan" "rc=$rc $err"; fi
   printf 'fn old() { a.unwrap(); }\nfn keep() {}\nfn new() { b.unwrap_or(1); }\n' > "$gp/src/lib.rs"
   gr; if [ "$rc" = 0 ]; then ok "diff-aware: clean new line passes despite old unwrap"; else bad "clean new line" "rc=$rc $err"; fi
@@ -556,6 +558,31 @@ ih="$tmp/fc-inj"; mkdir -p "$ih/$inj/scripts" "$ih/$inj/.claude/hooks"; ( cd "$i
 cp "$FC" "$ih/$inj/scripts/"; cp "$H"/*.sh "$ih/$inj/.claude/hooks/"; printf 'fn a() {}\n' > "$ih/$inj/x.rs"
 ( cd "$ih/$inj" && bash scripts/factory-check.sh --install-hook >/dev/null 2>&1 && git add -A && git -c commit.gpgsign=false commit -qm x >/dev/null 2>&1 )
 [ ! -e "$ih/INJECTED" ] && [ ! -e "$ih/$inj/INJECTED" ] && ok "install-hook does not execute the folder name" || bad "install-hook injection" "INJECTED exists"
+# --changed: brownfield mode only judges files changed since the base
+brf="$tmp/brf"; mkdir -p "$brf/src"; ( cd "$brf" && git init -q -b main . && git config user.email t@t && git config user.name t && git config core.hooksPath "$brf/.git/hooks" ) >/dev/null 2>&1
+cp "$FX/unwrap.rs" "$brf/src/old.rs"; ( cd "$brf" && git add -A && git -c commit.gpgsign=false commit -qm base && git checkout -q -b feature ) >/dev/null 2>&1
+mkdir -p "$brf/scripts" "$brf/.claude/hooks"; cp "$FC" "$brf/scripts/"; cp "$H"/*.sh "$brf/.claude/hooks/"
+fcb() { fcout=$(cd "$brf" && bash "$FC" "$@" 2>&1); rc=$?; }
+fcb --all;  [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'old.rs' && ok "brownfield: --all flags an old panic" || bad "brownfield --all" "rc=$rc $fcout"
+fcb --changed main; [ "$rc" = 0 ] && ok "brownfield: --changed ignores untouched old files" || bad "brownfield --changed clean" "rc=$rc $fcout"
+cp "$FX/clean.rs" "$brf/src/new.rs"; printf 'fn q() { x.unwrap(); }\n' >> "$brf/src/new.rs"
+fcb --changed main; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'new.rs' && ! printf '%s' "$fcout" | grep -q 'old.rs' && ok "brownfield: --changed flags only the new panic" || bad "brownfield --changed new" "rc=$rc $fcout"
+fcb --changed nosuchbase; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'could not find a base' && ok "--changed with an unknown base fails clearly" || bad "--changed bad base" "rc=$rc $fcout"
+printf 'fn old2() { y.unwrap(); }\n' >> "$brf/src/old.rs"; ( cd "$brf" && git add -A && git -c commit.gpgsign=false commit -qm more ) >/dev/null 2>&1
+fcb --changed main; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'old.rs:2' && ! printf '%s' "$fcout" | grep -q 'old.rs:1:' && ok "brownfield: --changed flags a panic added in a committed change on the branch" || bad "brownfield committed change" "rc=$rc $fcout"
+fcb --changed; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'old.rs:2' && ok "--changed with no BASE finds main" || bad "--changed default base" "rc=$rc $fcout"
+fcb --changed --quick; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'old.rs:2' && ok "--changed --quick does not take --quick as the base" || bad "--changed --quick" "rc=$rc $fcout"
+printf 'fn old9() { z.unwrap(); }\n' >> "$brf/src/old.rs"
+fcb --changed main; printf '%s' "$fcout" | grep -q 'old.rs:3' && ok "--changed flags an uncommitted new panic in an old file" || bad "--changed uncommitted" "rc=$rc $fcout"
+( cd "$brf" && git checkout -q -- src/old.rs ) >/dev/null 2>&1
+fcout=$(cd "$brf" && OPEN_FACTORY_FULL_SCAN=1 bash "$FC" --changed main 2>&1); printf '%s' "$fcout" | grep -q 'old.rs:1:' && bad "caller FULL_SCAN leaked" "$fcout" || ok "--changed ignores a leaked OPEN_FACTORY_FULL_SCAN"
+# the installed copy of the script runs (claude-only and codex-only installs find the right scanner)
+for tl in claude codex; do
+  ip="$tmp/ip-$tl"; mkdir -p "$ip/src"; ( cd "$ip" && git init -q . ) >/dev/null 2>&1
+  bash "$ROOT/install.sh" --tool "$tl" "$ip" >/dev/null 2>&1; cp "$FX/unwrap.rs" "$ip/src/lib.rs"
+  iout=$(cd "$ip" && bash scripts/factory-check.sh --all 2>&1); irc=$?
+  if [ "$irc" = 1 ] && printf '%s' "$iout" | grep -q 'lib.rs:1'; then ok "installed factory-check works in a --tool $tl install"; else bad "installed factory-check ($tl)" "rc=$irc $iout"; fi
+done
 inst2="$tmp/inst2"; mkdir -p "$inst2"; bash "$ROOT/install.sh" --tool codex "$inst2" >/dev/null 2>&1
 [ -x "$inst2/scripts/factory-check.sh" ] && ok "installer ships scripts/factory-check.sh (works from .agents/hooks)" || bad "installer factory-check" "missing"
 

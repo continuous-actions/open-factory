@@ -3,6 +3,7 @@
 import json, os, sys, tomllib
 import yaml
 
+os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 bad = 0
 checked = 0
 for top in (".agents", "agents-src", "rules-src", ".claude", ".codex", ".cursor", ".gemini", "dist", "examples", ".claude-plugin"):
@@ -29,4 +30,7 @@ for top in (".agents", "agents-src", "rules-src", ".claude", ".codex", ".cursor"
                 print(f"PARSE ERROR {f}: {e}")
                 bad = 1
 print(f"parsed {checked} adapter and manifest files")
+if checked == 0:
+    print("no files checked")
+    bad = 1
 sys.exit(bad)

@@ -46,8 +46,8 @@ for c in $checks; do
       out=$(cargo clippy --workspace --all-targets -- -D warnings 2>&1) || block "cargo clippy" "$out";;
     test) tmo=${OPEN_FACTORY_STOP_TIMEOUT:-300}
       sc=$(scope)
-      # shellcheck disable=SC2086
       tb=""; for c2 in timeout gtimeout; do command -v "$c2" >/dev/null && "$c2" --version 2>/dev/null | grep -q GNU && { tb=$c2; break; }; done
+      # shellcheck disable=SC2086
       if [ -n "$tb" ]; then out=$("$tb" "$tmo" cargo test -q $sc 2>&1); rc=$?; else out=$(cargo test -q $sc 2>&1); rc=$?; fi
       if [ "$rc" = 124 ]; then echo "open-factory hook: cargo test exceeded ${tmo}s, so it was not enforced at stop; run it yourself and report the result" >&2
       elif [ "$rc" != 0 ]; then block "cargo test" "$out"; fi;;

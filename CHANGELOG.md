@@ -6,18 +6,14 @@ All notable changes to Open Factory are recorded here. The format follows
 
 ## [Unreleased]
 
-### Added
-- Hook guards for Codex, Cursor, Gemini CLI and Copilot via `.agents/hooks/factory-guard.sh` (#51).
-- `scripts/factory-check.sh`: tool-neutral gate with `--all` (full scan), `--staged`, `--changed [BASE]` for repos with old panics, `--install-hook`; `OPEN_FACTORY_DIFF_BASE` for the panic hook (#58, #65).
-
-### Changed
-- A `// factory:allow-panic` marker now needs a reason (#58).
+Nothing yet. Everything merged so far ships in 0.1.0: the v0.1.0 tag has not been pushed, so these changes belong in 0.1.0, not a 0.2.0.
 
 ## [0.1.0] - 2026-12-05
 
 First release. Open Factory is a plug-and-play autonomous software factory kit for Rust/WASM projects.
 
 ### Added
+- Hook guards for Codex, Cursor, Gemini CLI and Copilot via `.agents/hooks/factory-guard.sh` (#51); `scripts/factory-check.sh`, a tool-neutral gate with `--all`, `--staged`, `--changed [BASE]` and `--install-hook`, and `OPEN_FACTORY_DIFF_BASE` for the panic hook (#58, #65). A `// factory:allow-panic` marker now needs a reason.
 - Core kit (#1): `CLAUDE.md` operating rules, specialist subagents, the `understand-plan`, `implement-verify`, `audit-deliver` and `land-pr` skills, path-scoped rules, guard hooks (`secret-guard`, `rust-panic-check`, `fmt-check`), and `install.sh`.
 - Continuous integration (#2) that validates the kit and tests the installer in a temporary Rust workspace.
 - `task-board` example Rust/WASM workspace (#3).
@@ -30,7 +26,21 @@ First release. Open Factory is a plug-and-play autonomous software factory kit f
 - README rewrite with a software-factory explainer, diagrams, colour banner and agent avatars (#10, #14, #15, #41, #42, #44).
 - Universal design: `AGENTS.md` canonical, with thin adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot (#12). Tool limits are emitted for Gemini and Copilot agents (#39, #43).
 
+- Hook guards for Codex, Cursor, Gemini CLI and Copilot through a shared wrapper, plus a tool-neutral `scripts/factory-check.sh` gate for CI and pre-commit (#51, #58).
+- An eval harness that measures kit uplift (#53).
+- Runbooks (prompting, troubleshooting, reviewing a PR, overnight checklist) and a non-developer quickstart (#49, #55).
+- Skills: orientation, test-first, `debug-incident` and `address-review` (#45); examples synced with the kit and a drift guard (#57, #60).
+- The installer works in repos that already have `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` or `.claude/settings.json`: it merges settings, links the kit contract, warns loudly when it cannot, and is idempotent (#47).
+- Codex `xhigh` effort, manual-only `land-pr` for Codex, and a CI check that generated adapters parse (#48).
+- The `fmt-check` Stop hook runs `cargo test` by default, scoped to the changed crates and the workspace crates that depend on them. It has a 300 s cap, blocks once with guidance on a timeout, stops blocking after 3 blocks, and can be turned off with `OPEN_FACTORY_STOP_CHECKS=none` (#59, #62).
+
+### Changed
+- Dogfood fixes: the wasm check applies only to wasm-targeting repos, delivery without a GitHub remote is defined, there is a no-subagent fallback, pushing a feature branch and opening a draft PR are pre-authorized, and `install.sh` prints the next step (#56).
+- One source per install: Claude-only installs get `.claude/skills` and `.claude/rules` only; other tools get `.agents/skills`, and Codex and Gemini also get `rules-src` (#59).
+- A missing `jq` now blocks `rust-panic-check` (exit 2) and warns in `fmt-check` (#56).
+
 ### Security
+- The `.env` rule and the secret-guard message no longer invite a bypass: the user handles `.env` themselves (#55).
 - Deny rules cover nested `.env`, `.env.*` and `.envrc`; the secret guard also checks Grep paths and protects its own files (#38). (Superseded in the next release: the deny rules now name the real secret files so `.env.example` stays readable.)
 
 ### Fixed

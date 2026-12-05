@@ -327,6 +327,16 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
     git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
   printf 'pub fn f() -> u32 {\n    2\n}\n' > "$tmp/rd/a/src/lib.rs"
   chkf "fmt: a change in a crate runs the tests of crates that depend on it" "$tmp/rd" 2 "cargo test"
+  # a member whose name matches a non-member path crate must not make the -p spec ambiguous
+  mkdir -p "$tmp/nc/x/src" "$tmp/nc/y/src" "$tmp/nc/z/src" "$tmp/nc_out/x/src"; ( cd "$tmp/nc" && git init -q . && git config user.email t@t && git config user.name t &&
+    printf '[workspace]\nmembers=["x","y","z"]\nresolver="2"\n' > Cargo.toml &&
+    printf '[package]\nname="x"\nversion="0.1.0"\nedition="2021"\n' > x/Cargo.toml && printf 'pub fn f() {}\n' > x/src/lib.rs &&
+    printf '[package]\nname="x"\nversion="0.2.0"\nedition="2021"\n' > "$tmp/nc_out/x/Cargo.toml" && printf 'pub fn g() {}\n' > "$tmp/nc_out/x/src/lib.rs" &&
+    printf '[package]\nname="y"\nversion="0.1.0"\nedition="2021"\n\n[dependencies]\nx2 = { package = "x", path = "../../nc_out/x" }\n' > y/Cargo.toml && printf 'pub fn h() {}\n' > y/src/lib.rs &&
+    printf '[package]\nname="z"\nversion="0.1.0"\nedition="2021"\n\n[dependencies]\nx = { path = "../x" }\n' > z/Cargo.toml && printf 'pub fn k() {}\n' > z/src/lib.rs &&
+    git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+  printf 'pub fn f() {}\n\npub fn f2() {}\n' > "$tmp/nc/x/src/lib.rs"
+  chkf "fmt: a same-named non-member crate does not make the test scope ambiguous" "$tmp/nc" 0
   # a test run over the timeout: tells the agent once (exit 2), lets the retry through
   mkdir -p "$tmp/to/src"; ( cd "$tmp/to" && git init -q . && git config user.email t@t && git config user.name t &&
     printf '[package]\nname="p"\nversion="0.1.0"\nedition="2021"\n' > Cargo.toml && printf 'pub fn f() {}\n' > src/lib.rs &&

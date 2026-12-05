@@ -10,6 +10,7 @@ Never bypass permissions, disable safety mechanisms, or edit permission settings
 1. `understand-plan`: inspect repo (CLAUDE.md, README, manifests, CI), acceptance criteria, plan.
 2. `implement-verify`: implement, add tests, run fmt/clippy/tests/WASM check.
 3. `audit-deliver`: independent adversarial review, fix validated defects, concise report.
+4. `land-pr` (only when self-merge is authorized): CI green + `pr-reviewer` approval, then merge.
 Small tasks: collapse the phases. Don't stop at a plan when you can execute.
 
 ## Orchestration

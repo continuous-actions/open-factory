@@ -20,6 +20,10 @@ printf '/// a.unwrap()\nfn a(){ b.unwrap(); } // factory:allow-panic\n#[cfg(test
 chk "panic flagged"          rust-panic-check.sh "{\"tool_input\":{\"file_path\":\"$d/y.rs\"}}" 2
 chk "allow marker/tests ok"  rust-panic-check.sh "{\"tool_input\":{\"file_path\":\"$d/z.rs\"}}" 0
 chk "non-rust ignored"       rust-panic-check.sh '{"tool_input":{"file_path":"/p/a.md"}}' 0
+# executable bits (git mode must be 100755 so ./install.sh works after clone)
+for f in install.sh .claude/hooks/*.sh; do
+  if [ "$(git ls-files -s "$f" | cut -c1-6)" = 100755 ] || [ ! -d .git ]; then echo "ok   exec $f"; else echo "FAIL exec bit $f"; fail=1; fi
+done
 # installer
 t="$d/target dir"; mkdir -p "$t"
 if bash install.sh "$t" >/dev/null 2>&1 && [ -x "$t/.claude/hooks/secret-guard.sh" ] && [ -f "$t/CLAUDE.md" ]; then echo "ok   install"; else echo "FAIL install"; fail=1; fi

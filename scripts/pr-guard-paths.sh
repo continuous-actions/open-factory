@@ -1,46 +1,83 @@
 #!/usr/bin/env bash
 # Usage: scripts/pr-guard-paths.sh <base-rev> <head-rev>
-# Fails closed. Lists what a PR changes using git (not `gh pr diff --name-only`, which hides the old side
-# of a rename and mangles paths containing " b/") and reports any path the factory must not self-merge:
-# hooks, guard scripts, agent instructions, CI, tool configs, symlinks, submodules.
-# It only reads git objects; it never checks anything out and runs nothing from the PR.
+# Fails closed. Lists what a PR changes using git (not `gh pr diff --name-only`, which hides the old path of a
+# rename and mangles paths containing " b/") and reports any path the factory must not self-merge: hooks, guard
+# scripts, CI, agent instructions, tool configs, symlinks, submodules, and anything with unusual characters.
+# It only reads git objects; it never checks anything out and runs nothing from the PR. Run the BASE branch's copy
+# of this script (git show <base>:scripts/pr-guard-paths.sh), not the PR's.
 # Exit 0 = nothing protected touched; 1 = protected or suspicious paths (listed on stdout); 2 = could not check.
+# A denylist always lags: treat exit 0 as "no known-sensitive path", and review the diff for the rest.
 set -u
+export LC_ALL=C
 [ $# -eq 2 ] || { echo "usage: $0 <base-rev> <head-rev>" >&2; exit 2; }
 base=$1 head=$2
-git rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repository" >&2; exit 2; }
+top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not a git repository" >&2; exit 2; }
+cd "$top" || exit 2
+if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+  echo "shallow clone: run 'git fetch --unshallow' so the merge base can be found" >&2; exit 2
+fi
 b=$(git rev-parse --verify -q "$base^{commit}") || { echo "unknown base rev: $base" >&2; exit 2; }
 h=$(git rev-parse --verify -q "$head^{commit}") || { echo "unknown head rev: $head" >&2; exit 2; }
-mb=$(git merge-base "$b" "$h") || { echo "no merge base between base and head" >&2; exit 2; }
+bases=$(git merge-base --all "$b" "$h" 2>/dev/null) || { echo "no merge base between base and head" >&2; exit 2; }
+[ -n "$bases" ] || { echo "no merge base between base and head" >&2; exit 2; }
+case "$bases" in *$'\n'*) echo "several merge bases (criss-cross history): a three-way diff from one of them can hide a revert of a guard; a human must review this PR" >&2; exit 2;; esac
+mb=$bases
 tmp=$(mktemp) || exit 2
 trap 'rm -f "$tmp"' EXIT
 # --no-renames: a rename shows as delete + add, so both the old and the new path are checked.
-git -c core.quotePath=false diff --no-renames --no-ext-diff --raw -z "$mb" "$h" >"$tmp" 2>/dev/null || { echo "git diff failed" >&2; exit 2; }
-echo "head $h"
+git -c core.quotePath=false -c diff.relative=false -c diff.ignoreSubmodules=none diff --no-renames --no-ext-diff --no-relative --ignore-submodules=none --raw -z "$mb" "$h" >"$tmp" 2>/dev/null || { echo "git diff failed" >&2; exit 2; }
+echo "base $b"; echo "merge-base $mb"; echo "head $h"
+
+lower() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
+protected_why() { # protected_why <lowercased path> -> reason on stdout, empty if none
+  case "/$1" in
+    */.claude/*|*/.claude-plugin/*|*/.agents/*|*/.codex/*|*/.cursor/*|*/.gemini/*|*/.github/*|*/.vscode/*|*/.devcontainer/*|*/.cargo/*|*/.githooks/*|*/.husky/*|\
+    /rules-src/*|/agents-src/*|/adapters/*|*/hooks/*) echo "hook, agent, CI or tool config directory"; return;;
+    */agents*.md|*/claude*.md|*/gemini*.md|*/.cursorrules|*/.mcp.json|*/.gitignore|*/.gitattributes|*/.gitmodules|*/codeowners|*/install.sh|*/install.ps1|*/.pre-commit-config.yaml|*/renovate.json*) echo "agent instructions, review control or installer"; return;;
+    */scripts/factory-check.sh|*/scripts/pr-guard-paths.sh) echo "factory gate script"; return;;
+    */clippy.toml|*/.clippy.toml|*/rustfmt.toml|*/.rustfmt.toml|*/rust-toolchain|*/rust-toolchain.toml|*/deny.toml|*/.deny.toml) echo "lint, format or toolchain gate config"; return;;
+  esac
+}
+normalize() { # normalize <dir> <target>: resolve ./ and ../ lexically, print the repo-relative path (nothing if it escapes)
+  local out="" part rest="$1/$2" IFS=/
+  for part in $rest; do
+    case "$part" in
+      ""|.) ;;
+      ..) case "$out" in */*) out=${out%/*};; ?*) out="";; *) return 0;; esac;;
+      *) out="$out${out:+/}$part";;
+    esac
+  done
+  printf '%s' "$out"
+}
+# Symlinks already on the base that point at (or are) protected paths: editing the target is editing the protected file.
+aliases=$'\n'
+while IFS= read -r -d '' rec; do
+  [ "${rec%% *}" = 120000 ] || continue
+  lpath=${rec#*$'\t'}; sha=${rec#* blob }; sha=${sha%%$'\t'*}
+  [ -n "$(protected_why "$(lower "$lpath")")" ] || continue
+  tgt=$(git cat-file blob "$sha" 2>/dev/null) || { echo "cannot read a symlink target on the base" >&2; exit 2; }
+  dir=${lpath%/*}; [ "$dir" = "$lpath" ] && dir=""
+  aliases="$aliases$(lower "$(normalize "$dir" "$tgt")")"$'\n'
+done < <(git ls-tree -r -z "$b")
 hits=0; n=0
-flag() { echo "PROTECTED $1: $2"; hits=$((hits + 1)); }
+flag() { printf 'PROTECTED %s: %q\n' "$1" "$2"; hits=$((hits + 1)); }
 while IFS= read -r -d '' meta; do
   IFS= read -r -d '' path || { echo "malformed git output" >&2; exit 2; }
   n=$((n + 1))
+  [ "${meta#:}" != "$meta" ] || { echo "malformed git output" >&2; exit 2; }
   set -- ${meta#:}   # oldmode newmode oldsha newsha status
   oldmode=${1:-} newmode=${2:-}
-  [ "${meta#:}" != "$meta" ] || { echo "malformed git output" >&2; exit 2; }
-  lc=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
-  why=""
-  case "$lc" in
-    *[[:cntrl:]]*|*" "*|../*|*/../*|*/..) why="odd characters in path";;
+  lc=$(lower "$path")
+  why=$(protected_why "$lc")
+  case "$path" in
+    *[!A-Za-z0-9._/@+-]*) why="unusual characters in path (spaces, non-ASCII, control or Windows alias characters)";;
   esac
-  case "/$lc" in
-    */.claude/*|*/.claude-plugin/*|*/.agents/*|*/.codex/*|*/.cursor/*|*/.gemini/*|*/.github/*|*/.vscode/*|*/.devcontainer/*|*/.cargo/*|\
-    */rules-src/*|*/agents-src/*|*/adapters/*|*/hooks/*) why="hook, agent, CI or tool config directory";;
-    */agents.md|*/claude.md|*/gemini.md|*/.cursorrules|*/.mcp.json|*/.gitignore|*/.gitattributes|*/install.sh|*/install.ps1) why="agent instructions or installer";;
-    */scripts/factory-check.sh|*/scripts/pr-guard-paths.sh) why="factory gate script";;
-    */clippy.toml|*/.clippy.toml|*/rustfmt.toml|*/.rustfmt.toml|*/rust-toolchain|*/rust-toolchain.toml|*/deny.toml) why="lint, format or toolchain gate config";;
-  esac
+  case "$lc" in ../*|*/../*|*/..|./*|*/./*) why="odd path component";; esac
   case "$oldmode:$newmode" in
     120000:*|*:120000) why="symlink";;
     160000:*|*:160000) why="submodule";;
   esac
+  case "$aliases" in *$'\n'"$lc"$'\n'*) why="target of a protected symlink";; esac
   [ -n "$why" ] && flag "$why" "$path"
 done <"$tmp"
 echo "files $n"

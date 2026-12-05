@@ -663,13 +663,33 @@ pgit checkout -q --detach base
 echo x >> "$pgr/src/lib.rs"; pgit commit -qam code; pgcase "ordinary source change passes" 0 'files 1'
 mkdir -p "$pgr/docs"; pgit mv .claude/hooks/secret-guard.sh docs/old-guard.sh; pgit commit -qm rename; pgcase "rename out of a protected path is caught by the old path" 1 'PROTECTED.*\.claude/hooks/secret-guard\.sh'
 pgit mv .claude/settings.json settings-moved.json; pgit commit -qm rename2; pgcase "settings.json moved away is caught" 1 'PROTECTED.*\.claude/settings\.json'
-mkdir -p "$pgr/.claude/skills/evil b"; echo s > "$pgr/.claude/skills/evil b/SKILL.md"; pgit add -A; pgit commit -qm space; pgcase "path containing ' b/' is caught" 1 'PROTECTED.*evil b/SKILL\.md'
+mkdir -p "$pgr/.claude/skills/evil b"; echo s > "$pgr/.claude/skills/evil b/SKILL.md"; pgit add -A; pgit commit -qm space; pgcase "path containing ' b/' is caught" 1 'PROTECTED.*evil.{1,2}b/SKILL\.md'
 mkdir -p "$pgr/.CLAUDE/hooks"; echo z > "$pgr/.CLAUDE/hooks/x.sh"; pgit add -A; pgit commit -qm case; pgcase "case variant of a protected dir is caught" 1 'PROTECTED.*\.CLAUDE'
 mkdir -p "$pgr/.github/workflows"; echo w > "$pgr/.github/workflows/ci.yml"; pgit add -A; pgit commit -qm ci; pgcase "workflow change is caught" 1 'PROTECTED.*ci\.yml'
 echo b >> "$pgr/AGENTS.md"; pgit commit -qam agents; pgcase "AGENTS.md change is caught" 1 'PROTECTED.*AGENTS\.md'
 mkdir -p "$pgr/sub/pkg"; echo b > "$pgr/sub/pkg/CLAUDE.md"; pgit add -A; pgit commit -qm nested; pgcase "nested CLAUDE.md is caught" 1 'PROTECTED.*sub/pkg/CLAUDE\.md'
 mkdir -p "$pgr/docs"; ln -s ../.claude/hooks "$pgr/docs/hooks-link"; pgit add -A; pgit commit -qm sym; pgcase "new symlink is caught" 1 'PROTECTED symlink'
 pgit rm -q .claude/hooks/secret-guard.sh; pgit commit -qm del; pgcase "deleting a guard is caught" 1 'PROTECTED.*secret-guard'
+echo o > "$pgr/AGENTS.override.md"; pgit add -A; pgit commit -qm ov; pgcase "AGENTS.override.md is caught" 1 'PROTECTED.*AGENTS\.override'
+echo o > "$pgr/CODEOWNERS"; pgit add -A; pgit commit -qm co; pgcase "CODEOWNERS is caught" 1 'PROTECTED.*CODEOWNERS'
+mkdir -p "$pgr/.agent$(printf '\xc5\xbf')"; echo o > "$pgr/.agent$(printf '\xc5\xbf')/x.md"; pgit add -A; pgit commit -qm uni; pgcase "non-ASCII lookalike of a protected dir is caught" 1 'PROTECTED unusual'
+printf 'x\n' > "$pgr/src/new.rs"; echo "plain" > "$pgr/"$'src/trail\n'; pgit add -A; pgit commit -qm nl; pgcase "path with a trailing newline is caught" 1 'PROTECTED unusual'
+git -C "$pgr" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,.claude/skills/evil; printf '[submodule "e"]\n\tpath = .claude/skills/evil\n\turl = ../x\n\tignore = all\n' > "$pgr/.gitmodules"; pgit add .gitmodules; pgit commit -qm sm; pgcase "submodule with ignore=all is caught" 1 'PROTECTED submodule'
+(cd "$pgr/src" && bash "$PG" base HEAD >/dev/null 2>&1; echo $? > "$pgr/rc.sub"); pgit checkout -q --detach base 2>/dev/null
+# a base symlink pointing at a protected path: editing the target is editing the protected file
+pgit checkout -q --detach base; mkdir -p "$pgr/docs"; echo g > "$pgr/docs/guide.md"; ln -s docs/guide.md "$pgr/CLAUDE.md"; pgit add -A; pgit commit -qm symbase; pgit tag base2
+pgit checkout -q --detach base2; echo more >> "$pgr/docs/guide.md"; pgit commit -qam editguide
+out=$(cd "$pgr" && bash "$PG" base2 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ symlink ]] && ok "pr-guard-paths: edit to the target of a protected base symlink is caught" || bad "pr-guard-paths base symlink target" "rc=$rc out=$out"
+pgit checkout -q --detach base
+# criss-cross history: a PR that merges both sides and reverts a guard must not pass
+pgit checkout -q --detach base; echo A > "$pgr/.claude/hooks/secret-guard.sh"; pgit commit -qam a1; pgit tag a1
+pgit checkout -q --detach base; echo B > "$pgr/src/b.rs"; pgit add -A; pgit commit -qm b1; pgit tag b1
+pgit checkout -q --detach a1; pgit merge -q --no-edit b1 >/dev/null 2>&1; pgit tag main-x
+pgit checkout -q --detach b1; pgit merge -q --no-edit a1 >/dev/null 2>&1; git -C "$pgr" show base:.claude/hooks/secret-guard.sh > "$pgr/.claude/hooks/secret-guard.sh"; pgit commit -qam revert-guard; echo y >> "$pgr/src/lib.rs"; pgit commit -qam innocent
+out=$(cd "$pgr" && bash "$PG" main-x HEAD 2>&1); rc=$?
+[ "$rc" = 2 ] && [[ "$out" =~ criss-cross ]] && ok "pr-guard-paths: criss-cross merge bases fail closed" || bad "pr-guard-paths criss-cross" "rc=$rc out=$out"
+pgit checkout -q --detach base
 pgit commit -q --allow-empty -m empty; pgcase "empty change passes" 0 'files 0'
 out=$(cd "$pgr" && bash "$PG" base no-such-rev 2>&1); rc=$?
 [ "$rc" = 2 ] && ok "pr-guard-paths: unknown rev fails closed" || bad "pr-guard-paths unknown rev" "rc=$rc $out"

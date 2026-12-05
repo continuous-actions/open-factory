@@ -1,56 +1,240 @@
-# Open Factory
+<!-- Layout follows othneildrew/Best-README-Template (MIT): https://github.com/othneildrew/Best-README-Template -->
+<a id="readme-top"></a>
 
-A drop-in Claude Code kit that turns Claude into a ~99%-autonomous engineering team for Rust/WASM workspaces. You give direction; it investigates, delegates, implements, verifies, reviews and reports.
+[![Status][status-shield]][repo-url]
+[![Rust and WASM][rust-shield]][repo-url]
+[![Agents][agents-shield]][repo-url]
+[![License][license-shield]][repo-url]
 
-## Install (30 seconds)
-```
-git clone https://github.com/continuous-actions/open-factory
-./open-factory/install.sh /path/to/your/rust-project
-```
-Needs `jq` (the installer checks). Existing files are never overwritten (`.gitignore` only gets one line appended); conflicts land beside them as `*.factory-new`.
-Then run `claude` in your project and ask for something.
+<br />
+<div align="center">
+  <h3 align="center">Open Factory</h3>
 
-### Or install as a Claude Code plugin
-```
-/plugin marketplace add continuous-actions/open-factory
-/plugin install open-factory@open-factory
-```
-Pick the plugin or `install.sh`, not both: with both, the hooks fire twice. The hooks need `jq` either way. (`claude plugin validate .` is not run in CI because the Claude CLI is not installed on the runner; run it locally before releases.)
+  <p align="center">
+    A plug-and-play software factory: drop it into a repo and let AI coding agents plan, build, verify, review and report with minimal babysitting.
+    <br />
+    <a href="docs/README.md"><strong>Explore the docs »</strong></a>
+    <br />
+    <br />
+    <a href="docs/quickstart.md">Quickstart</a>
+    &middot;
+    <a href="https://github.com/continuous-actions/open-factory/issues/new">Report Bug</a>
+    &middot;
+    <a href="https://github.com/continuous-actions/open-factory/issues/new">Request Feature</a>
+  </p>
+</div>
 
-## What you get
-| Path | Purpose |
+<details>
+  <summary>Table of Contents</summary>
+  <ol>
+    <li>
+      <a href="#about-the-project">About The Project</a>
+      <ul>
+        <li><a href="#what-is-a-software-factory">What is a software factory?</a></li>
+        <li><a href="#how-open-factory-fits">How Open Factory fits</a></li>
+        <li><a href="#built-with">Built With</a></li>
+      </ul>
+    </li>
+    <li>
+      <a href="#getting-started">Getting Started</a>
+      <ul>
+        <li><a href="#prerequisites">Prerequisites</a></li>
+        <li><a href="#installation">Installation</a></li>
+      </ul>
+    </li>
+    <li><a href="#usage">Usage</a></li>
+    <li><a href="#roadmap">Roadmap</a></li>
+    <li><a href="#contributing">Contributing</a></li>
+    <li><a href="#license">License</a></li>
+    <li><a href="#contact">Contact</a></li>
+    <li><a href="#acknowledgments">Acknowledgments</a></li>
+  </ol>
+</details>
+
+<!-- ABOUT THE PROJECT -->
+## About The Project
+
+You give direction. Open Factory's agents investigate the repo, delegate to specialists, implement, run the checks, get an independent review and hand back a report that says what was verified and what was not. It asks you only about ambiguous product behavior, scope growth, destructive or external actions, and consequential architecture choices.
+
+Why another kit? Most agent frameworks ask you to adopt a runtime, a methodology or a service. Open Factory is a small set of plain files you can read in ten minutes. See the [comparison](docs/comparison.md) with BMAD-METHOD, Spec Kit, claude-code-action, Ruflo and OpenHands.
+
+### What is a software factory?
+
+A software factory is a development setup that turns a request into verified, reviewed software through a repeatable pipeline, with people setting direction and approving the result instead of doing each step by hand. The name borrows from manufacturing: standard stations, quality gates at the end of each, and a record of what happened.
+
+- **Origins.** The idea dates to the late 1960s, when R. W. Bemer (General Electric) and M. D. McIlroy (AT&T) proposed factory-style software production. Hitachi is credited with first labelling a software organization a factory, in 1969, and System Development Corporation tried it in the US in the mid-1970s. Michael Cusumano's [historical overview](https://dspace.mit.edu/handle/1721.1/48050) is the standard reference. Later work, such as Greenfield and Short's book *Software Factories* (2004), recast it around patterns, models and tooling.
+- **Then versus now.** The classic factories relied on human teams, reusable components and heavy process. Today's version replaces the stations with AI agents: one plans, specialists implement, others test and review.
+- **What a factory needs.** A contract the agents read (when to ask, what done means), specialist roles with limited tools, verification commands, independent review that does not trust the author, mechanical guards for rules that cannot have exceptions, and caps on time and spend.
+
+### How Open Factory fits
+
+#### The factory in one picture
+
+```mermaid
+flowchart LR
+    A["💡 You have an idea"] --> B["📝 Agent writes a plan<br/>and what 'done' means"]
+    B --> C["🛠️ Helpers build the parts<br/>at the same time"]
+    C --> D["✅ Automatic checks<br/>format, lint, tests"]
+    D --> E["🕵️ A different agent<br/>tries to break it"]
+    E -->|problems found| C
+    E -->|all clear| F["📬 Pull request<br/>with a plain report"]
+    F --> G["🧑 You review and merge"]
+```
+
+Think of it as a small bakery. You order a cake, the baker plans it, helpers bake the layers, a taster who did not bake it tries a slice, and only then does it go in the box for you.
+
+#### Who does what
+
+```mermaid
+flowchart TB
+    YOU["🧑 You<br/>decide what to build<br/>and approve the result"]
+    LEAD["🧭 Lead agent<br/>plans, splits the work,<br/>checks everyone's output"]
+    YOU --> LEAD
+    LEAD --> SCOUT["🔎 Scouts<br/>look things up, read-only"]
+    LEAD --> BUILD["🔨 Builders<br/>write code and tests"]
+    LEAD --> REV["🕵️ Reviewers<br/>read-only, did not write it"]
+    REV --> SEC["🔒 Security and WASM checks"]
+```
+
+#### Safety nets
+
+```mermaid
+flowchart LR
+    W["Agent works"] --> G1["🚧 Guards block secrets<br/>and flag risky code"]
+    G1 --> G2["🧪 CI must pass<br/>(your repo setting)"]
+    G2 --> G3["🕵️ Independent review"]
+    G3 --> G4["🔐 Protected main branch<br/>(your repo setting)"]
+    CAP["⏱️ Time and spend caps<br/>(you set them per run)"] -.-> W
+```
+
+Open Factory packages these parts as files in your repo. CI, branch protection and run caps are settings you add yourself:
+
+| Factory part | In Open Factory |
 |---|---|
-| `CLAUDE.md` | Short contract: when to ask, workflow, commands, gotchas |
-| `.claude/rules/` | Path-scoped Rust and core-crate rules, loaded only when matching files are touched |
-| `.claude/agents/` | dependency-scout, architecture-researcher, rust-specialist, wasm-specialist, security-auditor, test-engineer, adversarial-reviewer, pr-reviewer (merge gate); each tuned, see below |
-| `.claude/skills/` | `understand-plan`, `implement-verify`, `audit-deliver`, `land-pr` (self-merge after CI + independent review) |
-| `.claude/settings.json` + `hooks/` | Light guards: block `.env`/secret writes, flag production `unwrap`/`panic!` (opt out per line with `// factory:allow-panic`), `cargo fmt --check` on stop |
+| Contract | `CLAUDE.md`: a short statement of autonomy, workflow and commands |
+| Stations | Skills: `understand-plan`, `implement-verify`, `audit-deliver`, `land-pr` |
+| Specialists | Eight subagents with their own models and effort; reviewers are read-only |
+| Quality gates | Independent read-only reviewers and a CI-gated, manual `land-pr` merge |
+| Guard rails | Hooks and deny rules for secrets, production panics and formatting |
+| Limits | Per-agent turn limits in the kit; you add run caps (`--max-turns`, `--max-budget-usd`) and branch protection (see [unattended runs](docs/unattended.md)) |
 
-## Agent tuning
-Each agent has its own `model`, `effort` and `maxTurns` (frontmatter fields from the [subagents docs](https://code.claude.com/docs/en/sub-agents); levels and defaults from [model config](https://code.claude.com/docs/en/model-config)). The docs suggest `haiku` for cheap read-heavy lookups, `sonnet` for balanced daily coding, `opus` for complex reasoning and review, and `low`/`medium` effort for search, `high` or above where verification matters. The table applies that guidance; retune for your budget.
+It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs/en/best-practices): judgment goes in prose, only zero-exception rules become hooks.
 
-| Agent | Model | Effort | Tools | Why |
-|---|---|---|---|---|
-| dependency-scout | haiku | low | Read, Glob, Grep | Fact lookup, no judgment |
-| architecture-researcher | sonnet | medium | Read, Glob, Grep | Broad read-only exploration |
-| rust-specialist | sonnet | high | all | Implementation where correctness matters |
-| test-engineer | sonnet | high | all | Edge cases and failure paths |
-| wasm-specialist | sonnet | high | + Bash | Needs `cargo check` for targets |
-| security-auditor | opus | xhigh | + Bash | Adversarial reasoning, `cargo audit` |
-| adversarial-reviewer | opus | xhigh | Read, Glob, Grep | Independent defect hunting |
-| pr-reviewer | opus | xhigh | Read, Glob, Grep | Merge gate |
+**Tool support.** Today the kit is built for Claude Code. The direction is tool-neutral, with `AGENTS.md` as the canonical contract and adapters for other agent tools. That work is tracked under [Roadmap](#roadmap) and is not shipped yet.
 
-## Design
-- Autonomy by default; the agent asks only on ambiguous product behavior, scope growth, destructive/external actions, or consequential architecture.
-- Review is independent: reviewers never author the change and are given the diff and CI results.
-- Hooks are mechanical and fast; they never change permissions. The `.env` guard covers file tools plus `permissions.deny`; Bash commands are not covered. The reviewers and researcher are limited to Read, Glob and Grep; `security-auditor` and `wasm-specialist` keep Bash to run `cargo` and are read-only by prompt only.
-- Adapts to your repo layout; the `core`/`platform`/`ui` split is a guideline only.
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
 
-## Customize
-Edit `CLAUDE.md` for policy, add agents/skills under `.claude/`, and tweak hooks in `.claude/settings.json`. Personal overrides go in `.claude/settings.local.json` (gitignored).
+### Built With
 
-## Unattended and overnight runs
-- Run headless with a budget, for example `claude -p "<task>" --max-turns 50 --max-budget-usd 10`.
-- Protect `main` with branch protection and required CI so a person (or the `land-pr` skill you explicitly invoke) controls merges.
-- Opt in to stricter stop checks with `OPEN_FACTORY_STOP_CHECKS="clippy test"` in `.claude/settings.local.json` `env`.
-- Deterministic rules live in hooks and `permissions.deny`; judgment lives in `CLAUDE.md`, `.claude/rules/` and skills. Delete a hook that only enforces a preference.
+* Markdown, Bash and [jq](https://jqlang.org/) for the kit itself
+* Targets [![Rust][rust-badge]][rust-url] and WASM workspaces
+* [Claude Code](https://code.claude.com/docs) subagents, skills, hooks and plugins
+* GitHub Actions for CI
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+<!-- GETTING STARTED -->
+## Getting Started
+
+### Prerequisites
+
+* [Claude Code](https://code.claude.com/docs), installed and signed in
+* `jq` (the hooks and installer need it)
+* `git`, plus `cargo` for Rust verification, and the `wasm32-unknown-unknown` target if you build for WASM (`rustup target add wasm32-unknown-unknown`)
+* `gh` (optional), for opening pull requests and `land-pr`
+
+### Installation
+
+Choose one method, not both: with both, the hooks fire twice.
+
+1. Installer
+   ```sh
+   git clone https://github.com/continuous-actions/open-factory
+   ./open-factory/install.sh /path/to/your/rust-project
+   ```
+   Existing files are never overwritten. Conflicts land beside them as `*.factory-new`, and `.gitignore` only gets one line appended.
+2. Or, as a Claude Code plugin
+   ```
+   /plugin marketplace add continuous-actions/open-factory
+   /plugin install open-factory@open-factory
+   ```
+3. Run `claude` in the project and ask for something.
+
+The plugin provides the agents, skills and hooks. For the contract (`CLAUDE.md`), path rules and the `.env` deny rules, use the installer or copy those files.
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+<!-- USAGE -->
+## Usage
+
+Describe an outcome, not steps:
+
+> Add retry with backoff to the HTTP client in `crates/platform`. It must not affect `crates/core`.
+
+The factory plans, implements, runs `cargo fmt`, `clippy`, tests and the wasm check, asks independent reviewers to attack the change, and reports. Checks it did not run are marked UNVERIFIED.
+
+For overnight or CI runs, cap the run and protect `main`:
+
+```sh
+claude -p "<task>" --max-turns 50 --max-budget-usd 10
+```
+
+See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), [unattended runs](docs/unattended.md) and [customizing](docs/customizing.md).
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+<!-- ROADMAP -->
+## Roadmap
+
+- [x] Claude Code kit: contract, skills, eight agents, hooks, rules
+- [x] Installer and Claude Code plugin
+- [x] CI, hook tests and an example Rust/WASM workspace
+- [x] User docs and comparison
+- [ ] Tool-neutral layout: `AGENTS.md` canonical, adapters for other agent tools
+- [ ] Windows installer
+- [ ] Choose and add a license
+
+See the [open issues](https://github.com/continuous-actions/open-factory/issues) for proposed features and known problems.
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+<!-- CONTRIBUTING -->
+## Contributing
+
+Contributions are welcome. Fork the repo, create a branch, make your change, run `bash tests/run.sh` and `bash tests/hooks/run.sh` (CI also runs shellcheck and `python3 -I .github/scripts/validate-kit.py`) and open a pull request. Keep the kit small: a new hook needs a rule that truly has no exceptions, and anything with side effects should be a manual skill.
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+<!-- LICENSE -->
+## License
+
+No license has been chosen yet, so all rights are reserved until one is added. (The example workspace's `Cargo.toml` metadata is a placeholder.)
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+<!-- CONTACT -->
+## Contact
+
+Continuous Actions: [github.com/continuous-actions](https://github.com/continuous-actions)
+
+Project link: [github.com/continuous-actions/open-factory](https://github.com/continuous-actions/open-factory)
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+<!-- ACKNOWLEDGMENTS -->
+## Acknowledgments
+
+* [Best-README-Template](https://github.com/othneildrew/Best-README-Template) for this layout
+* [Claude Code best practices](https://code.claude.com/docs/en/best-practices)
+* M. A. Cusumano, *Factory Concepts and Practices in Software Development*, for the history
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+<!-- MARKDOWN LINKS & IMAGES -->
+[repo-url]: https://github.com/continuous-actions/open-factory
+[status-shield]: https://img.shields.io/badge/status-alpha-orange
+[rust-shield]: https://img.shields.io/badge/Rust%20%2B%20WASM-ready-informational
+[agents-shield]: https://img.shields.io/badge/agents-8-blue
+[license-shield]: https://img.shields.io/badge/license-not%20chosen-lightgrey
+[rust-badge]: https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white
+[rust-url]: https://www.rust-lang.org/

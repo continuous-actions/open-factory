@@ -1,5 +1,26 @@
 # How it works
 
+## The flow at a glance
+
+```mermaid
+sequenceDiagram
+    actor You
+    participant Lead as Lead agent
+    participant Helpers as Builders and scouts
+    participant Checks as Guards and checks
+    participant Review as Independent reviewers
+    You->>Lead: "Please build X"
+    Lead->>Helpers: Explore, then build in parallel
+    Helpers-->>Lead: Code, tests, findings
+    Lead->>Checks: Format, lint, test
+    Checks-->>Lead: Pass, or fix and retry
+    Lead->>Review: Here is the change. Try to break it
+    Review-->>Lead: Problems, or all clear
+    Lead-->>You: Pull request and honest report
+```
+
+In plain words: the lead plans and delegates, the helpers do the work, automatic checks keep things tidy, and reviewers who did not write the code look for mistakes before you see anything.
+
 Open Factory splits instructions into the two kinds Claude Code supports:
 
 - Non-deterministic, where Claude decides: `CLAUDE.md`, rules, skills, agent prompts.
@@ -23,6 +44,7 @@ For small tasks Claude collapses the steps.
 ## Agents
 | Agent | Tools | Role |
 |---|---|---|
+| `dependency-scout` | Read, Glob, Grep | Cheap fact lookups: crates and versions, where something is defined |
 | `architecture-researcher` | Read, Glob, Grep | Map crates, abstractions, CI; options and trade-offs |
 | `rust-specialist` | inherited | Implement assigned files only |
 | `test-engineer` | inherited | Write tests for assigned test files only |
@@ -39,8 +61,8 @@ Registered in `.claude/settings.json`; scripts live in `.claude/hooks/`. They ne
 | Hook | Event | Behavior |
 |---|---|---|
 | `secret-guard.sh` | PreToolUse on Read, Edit, Write, MultiEdit, NotebookEdit | Blocks `.env`/`.envrc` paths (the hook allows `*.example`, `*.sample`, `*.template`, but the deny rule `Read(./.env.*)` still blocks a root `.env.example`) and blocks writes whose content looks like a secret (AWS keys, private keys, GitHub and Slack tokens, `sk-` style keys). Fails closed without `jq` |
-| `rust-panic-check.sh` | PostToolUse on Edit, Write, MultiEdit | After an edit to a non-test `.rs` file, flags `unwrap()`, `expect(`, `panic!(`, `todo!(`, `unimplemented!(`. It runs after the edit lands and feeds the finding back to Claude to fix. It skips tests, benches and examples, and stops scanning a file at the first `#[cfg(test)] mod`, so keep test modules at the bottom. Comment lines are ignored, and a line containing `// factory:allow-panic` is allowed |
-| `fmt-check.sh` | Stop | If Rust files changed, blocks the first stop if `cargo fmt --all -- --check` fails and sends the failure to Claude. It blocks once: on the retry stop it lets Claude finish, and it passes silently if `jq`, `cargo` or `git` is missing or `Cargo.toml` is not at the project root. It is a nudge, not a gate; CI is the gate. Opt in to more checks with `OPEN_FACTORY_STOP_CHECKS` |
+| `rust-panic-check.sh` | PostToolUse on Edit, Write, MultiEdit | After an edit to a non-test `.rs` file, flags `unwrap()`, `expect(`, `panic!(`, `todo!(`, `unimplemented!(`. It runs after the edit lands and feeds the finding back to Claude to fix. It skips tests, benches and examples, and ignores `#[cfg(test)]` module bodies, comments and string literals; production code after a test module is still scanned. Comment lines are ignored, and a line containing `// factory:allow-panic` is allowed |
+| `fmt-check.sh` | Stop | If Rust files changed, blocks the first stop if `cargo fmt --all -- --check` fails and sends the failure to Claude. On the retry stop it still blocks on a real formatting diff but skips the slower opt-in checks, and it passes silently if `jq`, `cargo` or `git` is missing or `Cargo.toml` is not at the project root. It guards formatting only; CI is the gate. Opt in to more checks with `OPEN_FACTORY_STOP_CHECKS` |
 
 A blocking hook exits with code 2 and its message goes back to Claude, which fixes the cause.
 

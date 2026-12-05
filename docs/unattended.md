@@ -1,5 +1,21 @@
 # Running unattended
 
+## Overnight safety, in one picture
+
+```mermaid
+flowchart TB
+    S["🌙 You start a run"] --> L["⏱️ Capped by turns and spend"]
+    L --> W["Agent works on its own branch"]
+    W --> C["🧪 Checks run"]
+    C --> R["🕵️ Reviewer checks the change"]
+    R --> P["📬 Pull request opened"]
+    P --> M{"🔐 Protected main<br/>(your repo setting)"}
+    M -->|you approve| Done["✅ Merged"]
+    M -->|not approved| Wait["⏸️ Waits for you in the morning"]
+```
+
+With `main` protected and the agent limited to a feature branch, a bad run cannot merge itself, so usually you just close the pull request. It can still run any command you allowed and spend up to your cap, so keep production credentials out and use a sandbox.
+
 Before leaving a run alone, answer five questions (from the Claude Code [best practices](https://code.claude.com/docs/en/best-practices#let-claude-run-without-you)):
 
 1. **Does it know what done looks like?** Give a spec, a goal condition, or a failing test to turn green.
@@ -13,7 +29,7 @@ Before leaving a run alone, answer five questions (from the Claude Code [best pr
 claude -p "Implement issue #12 per its acceptance criteria. Open a draft PR." \
   --max-turns 50 --max-budget-usd 10 \
   --permission-mode dontAsk \
-  --allowedTools "Read,Edit,Write,Glob,Grep,Bash(cargo *),Bash(git add *),Bash(git commit *),Bash(git push origin HEAD:refs/heads/factory/*),Bash(gh pr create *),Bash(gh pr view *),Bash(gh pr checks *)"
+  --allowedTools "Read,Edit,Write,Glob,Grep,Bash(cargo fmt *),Bash(cargo clippy *),Bash(cargo test *),Bash(cargo check *),Bash(cargo build *),Bash(git add *),Bash(git commit *),Bash(git push origin HEAD:refs/heads/factory/*),Bash(gh pr create *),Bash(gh pr view *),Bash(gh pr checks *)"
 ```
 - `--max-turns` and `--max-budget-usd` bound a run. A run that hits the turn limit exits with an error.
 - `--permission-mode dontAsk` refuses anything that would prompt and is not pre-approved by `--allowedTools` (read-only file access and built-in read-only commands still run), which is safer than guessing at prompts nobody will answer. `--permission-mode auto` is also supported with `-p`; read how its blocking thresholds behave non-interactively first (the headless docs pair it with `--permission-prompts none` for unattended runs).
@@ -36,7 +52,7 @@ Do this before any scheduled run:
 - Let the agent push to a feature branch and open a PR. Merging is a decision you make, or one you delegate by invoking `land-pr`.
 
 ## Optional stricter stop checks
-Put this in `.claude/settings.local.json` so the Stop hook sends clippy and test failures back to Claude. It blocks only once per stop, so keep CI as the real gate:
+Put this in `.claude/settings.local.json` so the Stop hook sends clippy and test failures back to Claude. On a retry it skips these slower checks, so keep CI as the real gate:
 ```json
 { "env": { "OPEN_FACTORY_STOP_CHECKS": "clippy test" } }
 ```

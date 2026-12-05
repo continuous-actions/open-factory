@@ -49,7 +49,7 @@ for s in .agents/skills/*/SKILL.md; do
   if [ "$n" = "$(basename "$(dirname "$s")")" ]; then echo "ok   skill name $n"; else echo "FAIL skill name mismatch $s"; fail=1; fi
 done
 # generated frontmatter descriptions must be quoted (they contain ": ")
-for f in .claude/agents/*.md dist/gemini/.gemini/agents/*.md dist/copilot/.github/agents/*.md; do
+for f in .claude/agents/*.md dist/gemini/.gemini/agents/*.md dist/copilot/.github/agents/*.md dist/cursor/.cursor/agents/*.md; do
   if grep -q '^description: "' "$f"; then echo "ok   quoted description $f"; else echo "FAIL unquoted description $f"; fail=1; fi
 done
 # strict YAML parse of all frontmatter when PyYAML is available
@@ -93,7 +93,7 @@ bj="$d/badjson"; mkdir -p "$bj/.claude"; echo '{bad' > "$bj/.claude/settings.jso
 if bash install.sh --tool claude "$bj" 2>&1 | grep -q 'NOT active' && [ "$(cat "$bj/.claude/settings.json")" = '{bad' ]; then echo "ok   invalid settings warns loudly"; else echo "FAIL invalid settings warning"; fail=1; fi
 # multi-tool install
 m="$d/multi"; mkdir -p "$m"
-if bash install.sh --tool codex,cursor,gemini,copilot "$m" >/dev/null 2>&1 && [ -f "$m/AGENTS.md" ] && [ -f "$m/.agents/skills/land-pr/SKILL.md" ] && [ -f "$m/.codex/agents/pr-reviewer.toml" ] && [ -f "$m/.cursor/rules/rust.mdc" ] && [ -f "$m/GEMINI.md" ] && [ -f "$m/.github/agents/pr-reviewer.agent.md" ] && [ ! -e "$m/.claude" ]; then echo "ok   multi-tool install"; else echo "FAIL multi-tool install"; fail=1; fi
+if bash install.sh --tool codex,cursor,gemini,copilot "$m" >/dev/null 2>&1 && [ -f "$m/AGENTS.md" ] && [ -f "$m/.agents/skills/land-pr/SKILL.md" ] && [ -f "$m/.codex/agents/pr-reviewer.toml" ] && [ -f "$m/.cursor/rules/rust.mdc" ] && [ -f "$m/.cursor/agents/pr-reviewer.md" ] && [ -f "$m/GEMINI.md" ] && [ -f "$m/.github/agents/pr-reviewer.agent.md" ] && [ ! -e "$m/.claude" ]; then echo "ok   multi-tool install"; else echo "FAIL multi-tool install"; fail=1; fi
 if bash install.sh --tool bogus "$m" >/dev/null 2>&1; then echo "FAIL bogus tool accepted"; fail=1; else echo "ok   bogus tool rejected"; fi
 # installer
 t="$d/target dir"; mkdir -p "$t"

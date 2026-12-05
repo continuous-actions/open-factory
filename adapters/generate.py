@@ -121,6 +121,9 @@ def build(out):
               f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\nmax_turns: {meta['max_turns']}\n"
               + (("tools:\n" + "".join(f"  - {t}\n" for t in GEMINI_TOOLS[meta["access"]])) if GEMINI_TOOLS[meta["access"]] else "")
               + f"---\n{body}")
+        write(out, f"dist/cursor/.cursor/agents/{fn}",
+              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n"
+              + ("readonly: true\n" if meta["access"] == "read-only" else "") + f"---\n{body}")
         write(out, f"dist/copilot/.github/agents/{n}.agent.md",
               f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n"
               + (f"tools: {json.dumps(COPILOT_TOOLS[meta['access']])}\n" if COPILOT_TOOLS[meta["access"]] else "")

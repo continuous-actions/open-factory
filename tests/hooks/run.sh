@@ -521,6 +521,25 @@ fcout=$(cd "$fcp/sub/examples/x" && bash "$FC" --all 2>&1); rc=$?
 [ "$rc" = 1 ] && ok "factory-check runs from a project subdirectory" || bad "subdirectory project" "rc=$rc $fcout"
 fc --all --max-allow abc; [ "$rc" = 1 ] && ok "factory-check validates --max-allow" || bad "max-allow validation" "rc=$rc"
 fc --install-hook; [ "$rc" = 1 ] && ok "install-hook never overwrites an existing hook" || bad "install-hook clobber" "rc=$rc"
+# --changed: brownfield mode only judges files changed since the base
+brf="$tmp/brf"; mkdir -p "$brf/src"; ( cd "$brf" && git init -q -b main . && git config user.email t@t && git config user.name t && git config core.hooksPath "$brf/.git/hooks" ) >/dev/null 2>&1
+cp "$FX/unwrap.rs" "$brf/src/old.rs"; ( cd "$brf" && git add -A && git -c commit.gpgsign=false commit -qm base && git checkout -q -b feature ) >/dev/null 2>&1
+mkdir -p "$brf/scripts" "$brf/.claude/hooks"; cp "$FC" "$brf/scripts/"; cp "$H"/*.sh "$brf/.claude/hooks/"
+fcb() { fcout=$(cd "$brf" && bash "$FC" "$@" 2>&1); rc=$?; }
+fcb --all;  [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'old.rs' && ok "brownfield: --all flags an old panic" || bad "brownfield --all" "rc=$rc $fcout"
+fcb --changed main; [ "$rc" = 0 ] && ok "brownfield: --changed ignores untouched old files" || bad "brownfield --changed clean" "rc=$rc $fcout"
+cp "$FX/clean.rs" "$brf/src/new.rs"; printf 'fn q() { x.unwrap(); }\n' >> "$brf/src/new.rs"
+fcb --changed main; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'new.rs' && ! printf '%s' "$fcout" | grep -q 'old.rs' && ok "brownfield: --changed flags only the new panic" || bad "brownfield --changed new" "rc=$rc $fcout"
+fcb --changed nosuchbase; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'could not find a base' && ok "--changed with an unknown base fails clearly" || bad "--changed bad base" "rc=$rc $fcout"
+printf 'fn old2() { y.unwrap(); }\n' >> "$brf/src/old.rs"; ( cd "$brf" && git add -A && git -c commit.gpgsign=false commit -qm more ) >/dev/null 2>&1
+fcb --changed main; printf '%s' "$fcout" | grep -q 'old.rs:2' && ok "brownfield: --changed flags a panic added in a committed change on the branch" || bad "brownfield committed change" "rc=$rc $fcout"
+# the installed copy of the script runs (claude-only and codex-only installs find the right scanner)
+for tl in claude codex; do
+  ip="$tmp/ip-$tl"; mkdir -p "$ip/src"; ( cd "$ip" && git init -q . ) >/dev/null 2>&1
+  bash "$ROOT/install.sh" --tool "$tl" "$ip" >/dev/null 2>&1; cp "$FX/unwrap.rs" "$ip/src/lib.rs"
+  iout=$(cd "$ip" && bash scripts/factory-check.sh --all 2>&1); irc=$?
+  if [ "$irc" = 1 ] && printf '%s' "$iout" | grep -q 'lib.rs:1'; then ok "installed factory-check works in a --tool $tl install"; else bad "installed factory-check ($tl)" "rc=$irc $iout"; fi
+done
 inst2="$tmp/inst2"; mkdir -p "$inst2"; bash "$ROOT/install.sh" --tool codex "$inst2" >/dev/null 2>&1
 [ -x "$inst2/scripts/factory-check.sh" ] && ok "installer ships scripts/factory-check.sh (works from .agents/hooks)" || bad "installer factory-check" "missing"
 

@@ -33,6 +33,8 @@ if diff -r .claude/agents examples/task-board/.claude/agents >/dev/null 2>&1 || 
 for f in install.sh .claude/hooks/*.sh; do
   if [ "$(git ls-files -s "$f" | cut -c1-6)" = 100755 ] || [ ! -d .git ]; then echo "ok   exec $f"; else echo "FAIL exec bit $f"; fail=1; fi
 done
+# generator parser unit tests
+if python3 -I tests/generate_test.py >/dev/null; then echo "ok   generator parser tests"; else echo "FAIL generator parser tests"; fail=1; fi
 # generated adapters are fresh, and every skill name matches its folder (agentskills.io)
 if python3 -I adapters/generate.py --check >/dev/null; then echo "ok   adapters fresh"; else echo "FAIL adapters stale (python3 -I adapters/generate.py)"; fail=1; fi
 for s in .agents/skills/*/SKILL.md; do

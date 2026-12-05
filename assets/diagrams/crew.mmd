@@ -1,0 +1,16 @@
+%%{init: {"theme":"base","themeVariables":{"actorBkg":"#C4B5FD","actorBorder":"#6D28D9","actorTextColor":"#1E1048","signalColor":"#374151","noteBkgColor":"#FFE08A"},"sequence":{"mirrorActors":false,"messageAlign":"center","width":170}}}%%
+sequenceDiagram
+    actor You
+    participant Lead as 🧭 Lead agent
+    participant Helpers as 🔨 Builders
+    participant Checks as 🧪 Checks
+    participant Review as 🕵️ Reviewers
+
+    You->>Lead: "Please build X"
+    Lead->>Helpers: Explore, then build
+    Helpers-->>Lead: Code and tests
+    Lead->>Checks: Format, lint, test
+    Checks-->>Lead: Pass, or fix
+    Lead->>Review: Try to break it
+    Review-->>Lead: Problems or all clear
+    Lead-->>You: Pull request and report

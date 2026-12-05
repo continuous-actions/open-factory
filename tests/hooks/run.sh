@@ -46,6 +46,10 @@ for p in /p/.env.example /p/.env.sample /p/.env.template /p/.ENV.EXAMPLE /p/envi
 done
 t "backslash Windows path C:\\p\\.env.local blocked" $S '{"tool_input":{"file_path":"C:\\p\\.env.local"}}' 2 "\.env"
 t "backslash Windows path C:\\p\\.env.example allowed" $S '{"tool_input":{"file_path":"C:\\p\\.env.example"}}' 0
+t "Grep path .env blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"/p/.env"}}' 2 "\.env"
+t "Grep path sub/.env.local blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"/p/sub/.env.local"}}' 2 "\.env"
+t "Grep dir allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"/p/src"}}' 0
+t "Grep no path allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K"}}' 0
 t "secret inside .env.example still blocked" $S "{\"tool_input\":{\"file_path\":\"/p/.env.example\",\"content\":\"k=AKIAABCDEFGHIJKLMNOP\"}}" 2 "secret"
 t "notebook_path .env blocked" $S '{"tool_input":{"notebook_path":"/p/.env"}}' 2 "\.env"
 t "Read tool .env blocked"     $S '{"tool_name":"Read","tool_input":{"file_path":"/p/.env"}}' 2 "\.env"
@@ -217,8 +221,10 @@ done < <(jq -r '.hooks | to_entries[] | .key as $e | .value[] | (.matcher // "-"
 for h in "$H"/*.sh; do
   jq -e --arg n "$(basename "$h")" '[.. | .command? // empty] | any(contains($n))' "$SJ" >/dev/null && ok "wiring: $(basename "$h") is registered" || bad "wiring: $(basename "$h")" "script not referenced in settings.json"
 done
-jq -e '.hooks.PreToolUse[0].matcher | test("Read") and test("Edit") and test("Write") and test("MultiEdit") and test("NotebookEdit")' "$SJ" >/dev/null \
-  && ok "wiring: secret-guard matcher covers Read/Edit/Write/MultiEdit/NotebookEdit" || bad "wiring: secret-guard matcher" "tool missing"
+jq -e '.hooks.PreToolUse[0].matcher | test("Read") and test("Edit") and test("Write") and test("MultiEdit") and test("NotebookEdit") and test("Grep")' "$SJ" >/dev/null \
+  && ok "wiring: secret-guard matcher covers Read/Edit/Write/MultiEdit/NotebookEdit/Grep" || bad "wiring: secret-guard matcher" "tool missing"
+jq -e . "$ROOT/hooks/hooks.json" >/dev/null && ok "hooks.json is valid JSON" || bad "hooks.json valid" "parse error"
+[ "$(jq -c '[.hooks.PreToolUse[].matcher]' "$SJ")" = "$(jq -c '[.hooks.PreToolUse[].matcher]' "$ROOT/hooks/hooks.json")" ] && ok "hooks.json PreToolUse matchers match settings.json" || bad "hooks.json matchers" "drift from settings.json"
 # the registered command string runs under bash with a spaced project dir
 mkdir -p "$tmp/my proj/.claude/hooks"; cp "$H"/*.sh "$tmp/my proj/.claude/hooks/"
 cmd=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$SJ")

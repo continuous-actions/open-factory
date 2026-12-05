@@ -36,7 +36,7 @@ Claude Code's `.claude/settings.json`, `.claude/hooks/` and `.claude-plugin/` ar
 | Gemini CLI | yes | yes | yes | no | advisory |
 | Copilot | yes | yes | yes | yes | advisory |
 
-The hook, deny-rule and read-only-tool sections below describe Claude Code. On other tools the same rules are written in `AGENTS.md` but nothing blocks a break, and the adapter does not yet emit tool limits for agents, so read-only reviewers rely on their prompt. Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI.
+The hook, deny-rule and read-only-tool sections below describe Claude Code. On other tools the same rules are written in `AGENTS.md` but nothing blocks a break, and read-only agent roles are limited by tool lists on Claude Code and, per the docs but unverified at runtime, on Gemini CLI and Copilot. On Codex (subagents inherit the parent sandbox) and Cursor (no agents) they rely on the prompt. Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI.
 
 ## AGENTS.md
 The short contract (Claude Code and Gemini CLI import it from `CLAUDE.md` and `GEMINI.md`): when to stop and ask, the workflow, the verification commands, the default architecture, and a few gotchas. The agent acts as principal engineer and asks only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API, architecture or persistent-data choice is not reversible. Otherwise it picks a reversible default and records the assumption.

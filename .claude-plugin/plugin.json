@@ -1,0 +1,21 @@
+{
+  "name": "open-factory",
+  "displayName": "Open Factory",
+  "version": "0.1.0",
+  "description": "Plug-and-play autonomous software factory for Rust/WASM: specialist subagents, a plan-implement-audit skill pipeline, and guard hooks.",
+  "author": { "name": "Continuous Actions", "url": "https://github.com/continuous-actions" },
+  "homepage": "https://github.com/continuous-actions/open-factory",
+  "repository": "https://github.com/continuous-actions/open-factory",
+  "keywords": ["rust", "wasm", "subagents", "autonomous", "workflow"],
+  "skills": ["./.claude/skills"],
+  "agents": [
+  "./.claude/agents/adversarial-reviewer.md",
+  "./.claude/agents/architecture-researcher.md",
+  "./.claude/agents/dependency-scout.md",
+  "./.claude/agents/pr-reviewer.md",
+  "./.claude/agents/rust-specialist.md",
+  "./.claude/agents/security-auditor.md",
+  "./.claude/agents/test-engineer.md",
+  "./.claude/agents/wasm-specialist.md"
+]
+}

@@ -1,0 +1,10 @@
+# Hook tests
+
+`bash tests/hooks/run.sh` feeds sample hook JSON (as Claude Code sends it on stdin) to each script in `.claude/hooks/` and asserts exit code and stderr. Exit 2 means blocking; 0 means allow. Fixture Rust files are in `fixtures/`; the runner copies them outside any `tests/` directory first, because `rust-panic-check.sh` exempts any path containing `/tests/`.
+
+Needs bash, jq, git. The fmt-check cases need cargo and rustfmt (clippy cases need clippy) and are skipped with a `skip` line when missing. Runs on Linux, macOS and Git Bash on Windows (nothing GNU-only is used).
+
+## Remaining hook limitations
+- `rust-panic-check.sh` is a line-based lexer, not a parser: it handles `//` and nested `/* */` comments, string/raw-string/char literals and `#[cfg(test)] mod` bodies (including `mod tests;`), but not macro-generated code. Files outside `CLAUDE_PROJECT_DIR` are judged by their nearest `Cargo.toml` ancestor, else by file name only.
+- `secret-guard.sh` does not cover Bash commands (documented in the hook); `.env` detection is by name only. Backslash paths are normalised.
+- `fmt-check.sh` re-checks formatting when `stop_hook_active` is set (so it cannot be skipped on retry) but skips the slow opt-in checks on that retry. A file that `cargo fmt` cannot parse will keep blocking until fixed.

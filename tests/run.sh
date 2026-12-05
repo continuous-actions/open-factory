@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Tests for hooks and installer. Usage: bash tests/run.sh
+set -u
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+fail=0
+H=.claude/hooks
+chk() { # name hook input want
+  printf '%s' "$3" | CLAUDE_PROJECT_DIR=/p bash "$H/$2" >/dev/null 2>&1; rc=$?
+  if [ "$rc" = "$4" ]; then echo "ok   $1"; else echo "FAIL $1 (rc=$rc want $4)"; fail=1; fi
+}
+chk "env blocked"            secret-guard.sh '{"tool_input":{"file_path":"/p/.env"}}' 2
+chk "env uppercase blocked"  secret-guard.sh '{"tool_input":{"file_path":"/p/.ENV"}}' 2
+chk "env.example allowed"    secret-guard.sh '{"tool_input":{"file_path":"/p/.env.example"}}' 0
+chk "anthropic key blocked"  secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","content":"k=sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}' 2
+chk "plain code allowed"     secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","content":"fn main(){}"}}' 0
+chk "multiedit secret"       secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","edits":[{"new_string":"AKIAABCDEFGHIJKLMNOP"}]}}' 2
+d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+printf '#[cfg(test)]\nuse x::y;\nfn a(){ b.unwrap(); }\n' > "$d/y.rs"
+printf '/// a.unwrap()\nfn a(){ b.unwrap(); } // factory:allow-panic\n#[cfg(test)]\nmod t { fn z(){ q.unwrap(); } }\n' > "$d/z.rs"
+chk "panic flagged"          rust-panic-check.sh "{\"tool_input\":{\"file_path\":\"$d/y.rs\"}}" 2
+chk "allow marker/tests ok"  rust-panic-check.sh "{\"tool_input\":{\"file_path\":\"$d/z.rs\"}}" 0
+chk "non-rust ignored"       rust-panic-check.sh '{"tool_input":{"file_path":"/p/a.md"}}' 0
+# every agent declares model, effort and maxTurns
+for f in .claude/agents/*.md; do
+  if grep -q '^model:' "$f" && grep -q '^effort:' "$f" && grep -q '^maxTurns:' "$f"; then echo "ok   tuned $f"; else echo "FAIL untuned $f"; fail=1; fi
+done
+# .gitignore without trailing newline must not get its last entry glued
+g="$d/gi"; mkdir -p "$g"; printf '.env' > "$g/.gitignore"; bash install.sh "$g" >/dev/null 2>&1
+if [ "$(sed -n 1p "$g/.gitignore")" = ".env" ] && grep -qxF '.claude/settings.local.json' "$g/.gitignore"; then echo "ok   gitignore newline"; else echo "FAIL gitignore newline"; fail=1; fi
+# example workspace must not drift from the kit's agents
+if diff -r .claude/agents examples/task-board/.claude/agents >/dev/null 2>&1 || [ ! -d examples/task-board ]; then echo "ok   example agents match kit"; else echo "FAIL example agents drifted from .claude/agents"; fail=1; fi
+# executable bits (git mode must be 100755 so ./install.sh works after clone)
+for f in install.sh .claude/hooks/*.sh; do
+  if [ "$(git ls-files -s "$f" | cut -c1-6)" = 100755 ] || [ ! -d .git ]; then echo "ok   exec $f"; else echo "FAIL exec bit $f"; fail=1; fi
+done
+# installer
+t="$d/target dir"; mkdir -p "$t"
+if bash install.sh "$t" >/dev/null 2>&1 && [ -x "$t/.claude/hooks/secret-guard.sh" ] && [ -f "$t/CLAUDE.md" ]; then echo "ok   install"; else echo "FAIL install"; fail=1; fi
+if [ -f "$t/.claude/rules/rust.md" ] && [ -f "$t/.claude/rules/wasm-core.md" ]; then echo "ok   rules installed"; else echo "FAIL rules installed"; fail=1; fi
+chk "stop hook: active flag"  fmt-check.sh '{"stop_hook_active":true}' 0
+chk "stop hook: no Cargo.toml" fmt-check.sh '{}' 0
+echo custom > "$t/CLAUDE.md"; bash install.sh "$t" >/dev/null 2>&1
+if [ "$(cat "$t/CLAUDE.md")" = custom ] && [ -f "$t/CLAUDE.md.factory-new" ]; then echo "ok   no clobber"; else echo "FAIL no clobber"; fail=1; fi
+if jq -e . .claude/settings.json >/dev/null; then echo "ok   settings json"; else echo "FAIL settings json"; fail=1; fi
+exit $fail

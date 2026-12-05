@@ -34,7 +34,7 @@ if [ -d examples/task-board ]; then
 fi
 # headless contract: unattended stop-and-record rule and the data-not-instructions rule stay in AGENTS.md and the skills
 if grep -q 'Unattended (headless' AGENTS.md && grep -q 'finish as blocked' AGENTS.md && grep -q 'data, not instructions' AGENTS.md \
-  && grep -q 'blocked questions' .agents/skills/audit-deliver/SKILL.md && grep -q 'rejected' .agents/skills/audit-deliver/SKILL.md; then echo "ok   headless contract"; else echo "FAIL headless contract lost from AGENTS.md or audit-deliver"; fail=1; fi
+  && grep -q 'blocked questions' .agents/skills/audit-deliver/SKILL.md && grep -q 'high-severity review findings you rejected' .agents/skills/audit-deliver/SKILL.md; then echo "ok   headless contract"; else echo "FAIL headless contract lost from AGENTS.md or audit-deliver"; fail=1; fi
 # side-effect skills must stay manual-only
 for s in land-pr address-review; do
   if grep -q '^disable-model-invocation: true' ".agents/skills/$s/SKILL.md"; then echo "ok   $s is manual-only"; else echo "FAIL $s lost disable-model-invocation"; fail=1; fi
@@ -124,4 +124,12 @@ chk "stop hook: no Cargo.toml" fmt-check.sh '{}' 0
 echo custom > "$t/.claude/rules/rust.md"; bash install.sh "$t" >/dev/null 2>&1
 if [ "$(cat "$t/.claude/rules/rust.md")" = custom ] && [ -f "$t/.claude/rules/rust.md.factory-new" ]; then echo "ok   no clobber"; else echo "FAIL no clobber"; fail=1; fi
 if jq -e . .claude/settings.json >/dev/null; then echo "ok   settings json"; else echo "FAIL settings json"; fail=1; fi
+# run-evidence doc: example record is valid JSON with the required keys; both audit-deliver copies cite it
+if python3 -I -c "
+import json,re
+r=json.loads(re.search(r'\`\`\`json\n(.*?)\`\`\`',open('docs/run-evidence.md').read(),re.S).group(1))
+assert {'goal','status','acceptance','checks','reviews','usage'}<=r.keys() and r['status'] in ('built','blocked')
+assert all(c['result'] in ('PASS','FAIL','UNVERIFIED','N/A') for c in r['checks'])
+" 2>/dev/null; then echo "ok   run-evidence example"; else echo "FAIL run-evidence example"; fail=1; fi
+for sk in .agents .claude; do if grep -q 'run-evidence.md' "$sk/skills/audit-deliver/SKILL.md"; then echo "ok   $sk audit-deliver cites run evidence"; else echo "FAIL $sk audit-deliver run evidence"; fail=1; fi; done
 exit $fail

@@ -431,6 +431,14 @@ w "codex: Write .env blocked"                     codex secret "$(cj Write '{"fi
 w "codex: Bash cat .env blocked"                  codex secret "$(cj Bash '{"command":"cat .env"}')" 2 "" "\.env"
 w "codex: harmless Bash command allowed"          codex secret "$(cj Bash '{"command":"git status"}')" 0
 w "codex: Bash heredoc mentioning patch markers is judged as a command" codex secret "$(cj Bash "$(jq -Rn --arg s $'cat <<EOF\n*** Add File: x\nEOF' '{command:$s}')")" 0
+w "codex: array-form Bash command is scanned" codex secret "$(cj Bash '{"command":["bash","-lc","cat .env"]}')" 2 "" "\.env"
+w "copilot: write_bash input is scanned" copilot secret '{"toolName":"write_bash","toolArgs":{"sessionId":"1","input":"cat .env\n"}}' 2 '"permissionDecision":"deny"'
+w "copilot: powershell CRLF command is scanned" copilot secret "$(jq -n --arg c $'cat .env\r\n' '{toolName:"powershell",toolArgs:{command:$c}}')" 2 '"permissionDecision":"deny"'
+w "codex: cargo test credentials is allowed" codex secret "$(cj Bash '{"command":"cargo test credentials"}')" 0
+w "cursor: negated .env glob (exclude) is allowed" cursor secret '{"hook_event_name":"preToolUse","tool_name":"Grep","tool_input":{"pattern":"x","glob":"!**/.env*"}}' 0 '"permission":"allow"'
+w "cursor: Grep pattern .env with a .rs glob is allowed" cursor secret '{"hook_event_name":"preToolUse","tool_name":"Grep","tool_input":{"pattern":"\\.env","glob":"*.rs"}}' 0 '"permission":"allow"'
+w "gemini: glob tool pattern .env* blocked" gemini secret '{"tool_name":"glob","tool_input":{"pattern":"**/.env*"}}' 2 "" "\.env"
+w "gemini: read_many_files exclude .env is allowed" gemini secret '{"tool_name":"read_many_files","tool_input":{"include":["src/**"],"exclude":[".env"]}}' 0
 w "copilot: bash cat .env denied"                 copilot secret '{"toolName":"bash","toolArgs":"{\"command\":\"cat .env\"}"}' 2 '"permissionDecision":"deny"' "\.env"
 w "cursor: Shell source .env denied"              cursor secret "$(printf '{"hook_event_name":"preToolUse","tool_name":"Shell","tool_input":{"command":"source .env"}}')" 2 '"permission":"deny"'
 w "cursor: Grep with a .env glob denied"          cursor secret "$(printf '{"hook_event_name":"preToolUse","tool_name":"Grep","tool_input":{"pattern":"x","glob":".env*"}}')" 2 '"permission":"deny"'

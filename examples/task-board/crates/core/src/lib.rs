@@ -11,6 +11,8 @@ pub const MAX_TITLE_LEN: usize = 120;
 pub enum BoardError {
     #[error("title must not be empty")]
     EmptyTitle,
+    #[error("title must not contain control characters")]
+    InvalidTitle,
     #[error("title exceeds {MAX_TITLE_LEN} characters")]
     TitleTooLong,
     #[error("no task with id {0}")]
@@ -33,6 +35,7 @@ pub struct Task {
 
 /// An ordered collection of tasks with a monotonically increasing id counter.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawBoard")]
 pub struct Board {
     tasks: Vec<Task>,
     next_id: u64,
@@ -99,13 +102,15 @@ impl Board {
 
     /// Parse and validate untrusted JSON: titles must be valid and ids unique and below `next_id`.
     pub fn from_json(s: &str) -> Result<Self, BoardError> {
-        let board: Board =
-            serde_json::from_str(s).map_err(|e| BoardError::Corrupt(e.to_string()))?;
+        serde_json::from_str(s).map_err(|e| BoardError::Corrupt(e.to_string()))
+    }
+
+    fn validated(board: Board) -> Result<Self, BoardError> {
         let mut seen = std::collections::HashSet::new();
         for t in &board.tasks {
-            if validate_title(&t.title)? != t.title {
+            if validate_title(&t.title).map_or(true, |v| v != t.title) {
                 return Err(BoardError::Corrupt(format!(
-                    "task {} title is not normalized",
+                    "task {} has an invalid title",
                     t.id
                 )));
             }
@@ -120,10 +125,29 @@ impl Board {
     }
 }
 
+#[derive(Deserialize)]
+struct RawBoard {
+    tasks: Vec<Task>,
+    next_id: u64,
+}
+
+impl TryFrom<RawBoard> for Board {
+    type Error = BoardError;
+    fn try_from(r: RawBoard) -> Result<Self, BoardError> {
+        Board::validated(Board {
+            tasks: r.tasks,
+            next_id: r.next_id,
+        })
+    }
+}
+
 fn validate_title(raw: &str) -> Result<String, BoardError> {
     let title = raw.trim();
     if title.is_empty() {
         return Err(BoardError::EmptyTitle);
+    }
+    if title.chars().any(char::is_control) {
+        return Err(BoardError::InvalidTitle);
     }
     if title.chars().count() > MAX_TITLE_LEN {
         return Err(BoardError::TitleTooLong);
@@ -167,6 +191,32 @@ mod tests {
     }
 
     #[test]
+    fn title_boundaries_and_control_chars() {
+        let mut b = Board::new();
+        assert!(b.add(&"x".repeat(MAX_TITLE_LEN)).is_ok());
+        assert_eq!(
+            b.add(&"x".repeat(MAX_TITLE_LEN + 1)),
+            Err(BoardError::TitleTooLong)
+        );
+        assert_eq!(b.add("a\nb"), Err(BoardError::InvalidTitle));
+    }
+
+    #[test]
+    fn id_exhaustion() {
+        let mut b = Board {
+            tasks: vec![],
+            next_id: u64::MAX,
+        };
+        assert_eq!(b.add("a"), Err(BoardError::IdExhausted));
+    }
+
+    #[test]
+    fn direct_serde_deserialize_is_validated() {
+        let bad = r#"{"tasks":[{"id":5,"title":"a","done":false}],"next_id":1}"#;
+        assert!(serde_json::from_str::<Board>(bad).is_err());
+    }
+
+    #[test]
     fn complete_and_remove() -> R {
         let mut b = Board::new();
         let id = b.add("a")?;
@@ -206,6 +256,7 @@ mod tests {
             r#"{"tasks":[{"id":5,"title":"a","done":false}],"next_id":1}"#,
             r#"{"tasks":[{"id":0,"title":"a","done":false},{"id":0,"title":"b","done":false}],"next_id":1}"#,
             r#"{"tasks":[{"id":0,"title":" a ","done":false}],"next_id":1}"#,
+            r#"{"tasks":[{"id":0,"title":"a\nb","done":false}],"next_id":1}"#,
         ] {
             assert!(
                 matches!(

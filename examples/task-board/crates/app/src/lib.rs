@@ -6,11 +6,17 @@ use task_board_core::{Board, Store};
 /// Run one command against the store and return the text to show the user.
 /// Commands: `add <title>`, `done <id>`, `rm <id>`, `list`.
 pub fn run<S: Store>(store: &S, args: &[String]) -> Result<String> {
-    let mut board = store.load().context("loading board")?;
     let (cmd, rest) = match args.split_first() {
         Some((c, r)) => (c.as_str(), r),
         None => bail!("usage: task-board <add <title> | done <id> | rm <id> | list>"),
     };
+    if !matches!(cmd, "add" | "done" | "rm" | "list") {
+        bail!("unknown command: {cmd}");
+    }
+    if cmd == "list" && !rest.is_empty() {
+        bail!("list takes no arguments");
+    }
+    let mut board = store.load().context("loading board")?;
     let out = match cmd {
         "add" => {
             let id = board.add(&rest.join(" "))?;
@@ -32,7 +38,9 @@ pub fn run<S: Store>(store: &S, args: &[String]) -> Result<String> {
 }
 
 fn parse_id(rest: &[String]) -> Result<u64> {
-    let raw = rest.first().context("missing task id")?;
+    let [raw] = rest else {
+        bail!("expected exactly one task id")
+    };
     raw.parse()
         .with_context(|| format!("invalid task id: {raw}"))
 }
@@ -77,6 +85,8 @@ mod tests {
         assert!(run(&s, &args(&["done"])).is_err());
         assert!(run(&s, &args(&["done", "x"])).is_err());
         assert!(run(&s, &args(&["done", "7"])).is_err());
+        assert!(run(&s, &args(&["done", "1", "2"])).is_err());
+        assert!(run(&s, &args(&["list", "extra"])).is_err());
         assert!(run(&s, &args(&["add", " "])).is_err());
     }
 }

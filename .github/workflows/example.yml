@@ -1,10 +1,10 @@
 name: example
 on:
   pull_request:
-    paths: ["examples/**"]
+    paths: ["examples/**", ".github/workflows/example.yml"]
   push:
     branches: [main]
-    paths: ["examples/**"]
+    paths: ["examples/**", ".github/workflows/example.yml"]
 permissions:
   contents: read
 jobs:
@@ -30,6 +30,6 @@ jobs:
           git checkout --detach FETCH_HEAD
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo check --workspace --target wasm32-unknown-unknown
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo check --locked --workspace --target wasm32-unknown-unknown

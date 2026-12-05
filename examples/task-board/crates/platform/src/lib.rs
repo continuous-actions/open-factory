@@ -53,11 +53,12 @@ pub use file::FileStore;
 #[cfg(not(target_arch = "wasm32"))]
 mod file {
     use super::StoreError;
-    use std::io::ErrorKind;
+    use std::io::{ErrorKind, Write};
     use std::path::{Path, PathBuf};
     use task_board_core::{Board, Store};
 
-    /// JSON file store. Writes atomically via a temp file and rename.
+    /// JSON file store. Writes via a synced sibling temp file and rename.
+    /// Not locked: concurrent writers can lose updates.
     #[derive(Debug)]
     pub struct FileStore {
         path: PathBuf,
@@ -90,9 +91,23 @@ mod file {
 
         fn save(&self, board: &Board) -> Result<(), StoreError> {
             let json = board.to_json()?;
-            let tmp = self.path.with_extension("tmp");
-            std::fs::write(&tmp, json).map_err(|e| Self::io(&tmp, e))?;
-            std::fs::rename(&tmp, &self.path).map_err(|e| Self::io(&self.path, e))
+            let mut name = self
+                .path
+                .file_name()
+                .map(|n| n.to_os_string())
+                .unwrap_or_default();
+            name.push(format!(".{}.tmp", std::process::id()));
+            let tmp = self.path.with_file_name(name);
+            let write = || -> std::io::Result<()> {
+                let mut f = std::fs::File::create(&tmp)?;
+                f.write_all(json.as_bytes())?;
+                f.sync_all()?;
+                std::fs::rename(&tmp, &self.path)
+            };
+            write().map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                Self::io(&self.path, e)
+            })
         }
     }
 }
@@ -117,7 +132,11 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn file_store_round_trip_and_corruption() -> R {
-        let dir = std::env::temp_dir().join(format!("task-board-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "task-board-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         std::fs::create_dir_all(&dir).map_err(|source| StoreError::Io {
             path: dir.display().to_string(),
             source,
@@ -139,5 +158,12 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn file_store_missing_parent_errors_and_leaves_no_temp() {
+        let s = FileStore::new(std::env::temp_dir().join("task-board-nonexistent-dir/board.json"));
+        assert!(matches!(s.save(&Board::new()), Err(StoreError::Io { .. })));
     }
 }

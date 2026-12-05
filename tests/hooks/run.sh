@@ -49,6 +49,16 @@ t "backslash Windows path C:\\p\\.env.example allowed" $S '{"tool_input":{"file_
 t "Grep path .env blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"/p/.env"}}' 2 "\.env"
 t "Grep path sub/.env.local blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"/p/sub/.env.local"}}' 2 "\.env"
 t "Grep dir allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","path":"/p/src"}}' 0
+t "Grep glob .env blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":".env","output_mode":"content"}}' 2 "off-limits"
+t "Grep glob **/.en? blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"**/.en?"}}' 2 "glob"
+t "Grep glob *.env blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"*.env"}}' 2 "off-limits|glob"
+t "Grep ordinary glob allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"**/*.rs","path":"/p/src"}}' 0
+t "Grep on the .ssh directory blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"BEGIN","path":"/home/u/.ssh"}}' 2 "off-limits"
+t "Grep glob bracket trick blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"**/.e[n]v"}}' 2 "glob"
+t "Grep glob upper-case blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":".Env*"}}' 2 "glob|off-limits"
+t "Grep glob into .ssh blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":".ssh/**","path":"/home/u"}}' 2 "ssh"
+t "Grep glob on id_rsa_helper.rs allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"id_rsa_helper.rs"}}' 0
+t "Grep glob .envrc.example allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":".envrc.example"}}' 0
 t "Grep no path allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K"}}' 0
 t "secret inside .env.example still blocked" $S "{\"tool_input\":{\"file_path\":\"/p/.env.example\",\"content\":\"k=AKIAABCDEFGHIJKLMNOP\"}}" 2 "secret"
 t "notebook_path .env blocked" $S '{"tool_input":{"notebook_path":"/p/.env"}}' 2 "\.env"
@@ -279,7 +289,7 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: retry does not block forever on parse error" "$tmp/c1" 0 "" '{"stop_hook_active":true}'
   printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
   chkf "fmt: stop_hook_active=true re-runs tests so a fix is verified" "$tmp/c1" 2 "cargo test" '{"stop_hook_active":true}' OPEN_FACTORY_STOP_CHECKS=test
-  rm -f "$tmp"/open-factory-stop-*
+  rm -rf "${TMPDIR:-/tmp}/open-factory-$(id -u)"
   rm "$tmp/c1/src/lib.rs"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/main.rs"
   mkdir -p "$tmp/c1/src/bin"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/bin/new.rs"; printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
   chkf "fmt: untracked unformatted .rs blocks" "$tmp/c1" 2 "cargo fmt --check"
@@ -304,10 +314,18 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: tests run by default and block on a failing test" "$tmp/c5" 2 "cargo test"
   chkf "fmt: STOP_CHECKS=none opts out" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=none
   chkf "fmt: empty STOP_CHECKS opts out" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=
-  rm -f "${TMPDIR:-/tmp}"/open-factory-stop-*
+  rm -rf "${TMPDIR:-/tmp}/open-factory-$(id -u)"
   for _ in 1 2 3; do rf "$tmp/c5" '{"stop_hook_active":true}'; done
   chkf "fmt: after 3 blocks a retry is let through" "$tmp/c5" 0 "" '{"stop_hook_active":true}'
-  rm -f "${TMPDIR:-/tmp}"/open-factory-stop-*
+  rm -rf "${TMPDIR:-/tmp}/open-factory-$(id -u)"
+  # a planted counter file is data: it is never evaluated, and a non-number counts as zero
+  odir="${TMPDIR:-/tmp}/open-factory-$(id -u)"; mkdir -m 700 "$odir" 2>/dev/null || true
+  ck=$(printf '%s' "$tmp/c5" | cksum | cut -d' ' -f1)
+  # shellcheck disable=SC2016  # the $(...) is deliberately literal
+  printf 'a[$(touch %s/PWNED)]\n' "$tmp" > "$odir/stop-$ck"
+  chkf "fmt: a planted counter file still blocks (not trusted)" "$tmp/c5" 2 "cargo test" '{"stop_hook_active":true}'
+  [ ! -e "$tmp/PWNED" ] && ok "fmt: a planted counter file is not evaluated" || bad "fmt counter evaluated" "PWNED exists"
+  rm -rf "$odir"
   # a two-crate workspace: a failing test in an untouched crate must not block a change in the other
   mkdir -p "$tmp/ws/a/src" "$tmp/ws/b/src"; ( cd "$tmp/ws" && git init -q . && git config user.email t@t && git config user.name t &&
     printf '[workspace]\nmembers=["a","b"]\nresolver="2"\n' > Cargo.toml &&
@@ -549,6 +567,18 @@ fcout=$(cd "$fcp/sub/examples/x" && bash "$FC" --all 2>&1); rc=$?
 [ "$rc" = 1 ] && ok "factory-check runs from a project subdirectory" || bad "subdirectory project" "rc=$rc $fcout"
 fc --all --max-allow abc; [ "$rc" = 1 ] && ok "factory-check validates --max-allow" || bad "max-allow validation" "rc=$rc"
 fc --install-hook; [ "$rc" = 1 ] && ok "install-hook never overwrites an existing hook" || bad "install-hook clobber" "rc=$rc"
+# committed production panics are found by --all even though nothing differs from HEAD (a clean CI checkout)
+cc="$tmp/fc-clean"; mkdir -p "$cc/src" "$cc/.claude/hooks"; cp "$H"/*.sh "$cc/.claude/hooks/"; printf 'fn a() { b.unwrap(); }\n' > "$cc/src/lib.rs"
+( cd "$cc" && git init -q . && git config user.email t@t && git config user.name t && git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+ccout=$(cd "$cc" && bash "$FC" --all --quick 2>&1); ccrc=$?
+[ "$ccrc" = 1 ] && ok "factory-check --all flags a committed unwrap on a clean checkout" || bad "factory-check clean checkout" "rc=$ccrc $ccout"
+# a sub-directory name is data in the generated pre-commit hook, never code
+# shellcheck disable=SC2016  # the $(...) is deliberately literal
+inj='sub$(touch INJECTED)'
+ih="$tmp/fc-inj"; mkdir -p "$ih/$inj/scripts" "$ih/$inj/.claude/hooks"; ( cd "$ih" && git init -q . && git config user.email t@t && git config user.name t ) >/dev/null 2>&1
+cp "$FC" "$ih/$inj/scripts/"; cp "$H"/*.sh "$ih/$inj/.claude/hooks/"; printf 'fn a() {}\n' > "$ih/$inj/x.rs"
+( cd "$ih/$inj" && bash scripts/factory-check.sh --install-hook >/dev/null 2>&1 && git add -A && git -c commit.gpgsign=false commit -qm x >/dev/null 2>&1 )
+[ ! -e "$ih/INJECTED" ] && [ ! -e "$ih/$inj/INJECTED" ] && ok "install-hook does not execute the folder name" || bad "install-hook injection" "INJECTED exists"
 # --changed: brownfield mode only judges files changed since the base
 brf="$tmp/brf"; mkdir -p "$brf/src"; ( cd "$brf" && git init -q -b main . && git config user.email t@t && git config user.name t && git config core.hooksPath "$brf/.git/hooks" ) >/dev/null 2>&1
 cp "$FX/unwrap.rs" "$brf/src/old.rs"; ( cd "$brf" && git add -A && git -c commit.gpgsign=false commit -qm base && git checkout -q -b feature ) >/dev/null 2>&1

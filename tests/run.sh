@@ -83,6 +83,23 @@ if [ "$(sed -n 1p "$b/CLAUDE.md")" = "my rules" ] && grep -qxF '@.agents/open-fa
   && grep -q 'open-factory:start' "$b/AGENTS.md" && [ -f "$b/.agents/open-factory.md" ] && [ ! -e "$b/CLAUDE.md.factory-new" ] \
   && jq -e '(.permissions.deny | index("Read(./secrets/**)")) and (.permissions.deny | index("Read(./.env)")) and ([.hooks.PreToolUse[].hooks[].command] | any(. == "echo hi")) and ([.hooks.PreToolUse[].hooks[].command] | any(test("secret-guard")))' "$b/.claude/settings.json" >/dev/null \
   && [ "$(jq '.hooks.PreToolUse | length' "$b/.claude/settings.json")" = 2 ]; then echo "ok   brownfield install"; else echo "FAIL brownfield install"; fail=1; fi
+# symlinks that lead outside the target are never written through
+sy="$d/sym"; out="$d/sym-outside"; mkdir -p "$sy/.claude" "$out"; printf 'victim\n' > "$out/rc"; printf 'keep\n' > "$out/gi"
+printf '{"permissions":{"deny":[]}}' > "$sy/.claude/settings.json"; ln -s "$out/rc" "$sy/.claude/settings.json.factory-backup"; ln -s "$out/gi" "$sy/.gitignore"; ln -s "$out" "$sy/.claude/hooks"
+bash install.sh --tool claude "$sy" >/dev/null 2>&1
+if [ "$(cat "$out/rc")" = victim ] && [ "$(cat "$out/gi")" = keep ] && [ "$(find "$out" -type f | wc -l)" -eq 2 ]; then echo "ok   installer does not write through symlinks that leave the target"; else echo "FAIL installer wrote through a symlink"; fail=1; fi
+# an old macOS has no readlink -f: the installer must still install (it falls back to realpath, perl or pwd -P)
+shim="$d/shim"; mkdir -p "$shim"
+# shellcheck disable=SC2016  # the shim script's own $1 and $@ are literal here
+printf '#!/bin/sh\n[ "$1" = "-f" ] && exit 1\nexec /usr/bin/readlink "$@"\n' > "$shim/readlink"; chmod +x "$shim/readlink"
+mac="$d/oldmac"; mkdir -p "$mac"; PATH="$shim:$PATH" bash install.sh --tool claude "$mac" >/dev/null 2>&1
+if [ -f "$mac/AGENTS.md" ] && [ -f "$mac/.claude/settings.json" ] && [ -x "$mac/.claude/hooks/secret-guard.sh" ]; then echo "ok   installer works without readlink -f"; else echo "FAIL installer without readlink -f"; fail=1; fi
+# a decoy entry with another matcher must not stop the kit guard being added, and disableAllHooks is called out
+dc="$d/decoy"; mkdir -p "$dc/.claude"
+# shellcheck disable=SC2016
+printf '{"disableAllHooks":true,"hooks":{"PreToolUse":[{"matcher":"NoSuchTool","hooks":[{"type":"command","command":"true"},{"type":"command","command":"bash \\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/secret-guard.sh"}]}]}}' > "$dc/.claude/settings.json"
+dcout=$(bash install.sh --tool claude "$dc" 2>&1)
+if jq -e '[.hooks.PreToolUse[] | select(.matcher != "NoSuchTool") | .hooks[].command] | any(test("secret-guard"))' "$dc/.claude/settings.json" >/dev/null && printf '%s' "$dcout" | grep -q disableAllHooks; then echo "ok   decoy matcher does not hide the kit guard; disableAllHooks warned"; else echo "FAIL decoy or disableAllHooks"; fail=1; fi
 # upgrade: an older kit install gains the Bash matcher and drops the deny rules that blocked .env.example
 up="$d/upgrade"; mkdir -p "$up/.claude"
 # shellcheck disable=SC2016  # literal $CLAUDE_PROJECT_DIR belongs in the JSON

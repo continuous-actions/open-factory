@@ -2,34 +2,44 @@
 
 ## The flow at a glance
 
-```mermaid
-sequenceDiagram
-    actor You
-    participant Lead as Lead agent
-    participant Helpers as Builders and scouts
-    participant Checks as Guards and checks
-    participant Review as Independent reviewers
-    You->>Lead: "Please build X"
-    Lead->>Helpers: Explore, then build in parallel
-    Helpers-->>Lead: Code, tests, findings
-    Lead->>Checks: Format, lint, test
-    Checks-->>Lead: Pass, or fix and retry
-    Lead->>Review: Here is the change. Try to break it
-    Review-->>Lead: Problems, or all clear
-    Lead-->>You: Pull request and honest report
-```
+![How a request flows from you to the lead agent, builders, checks and reviewers and back](../assets/diagrams/crew.png)
+
+<sub>Source: [`assets/diagrams/crew.mmd`](../assets/diagrams/crew.mmd)</sub>
 
 In plain words: the lead plans and delegates, the helpers do the work, automatic checks keep things tidy, and reviewers who did not write the code look for mistakes before you see anything.
 
-Open Factory splits instructions into the two kinds Claude Code supports:
+Open Factory splits instructions into the two kinds agent tools support:
 
-- Non-deterministic, where Claude decides: `CLAUDE.md`, rules, skills, agent prompts.
-- Deterministic, where Claude Code enforces: hooks and `permissions.deny`.
+- Non-deterministic, where the model decides: `AGENTS.md`, rules, skills, agent prompts.
+- Deterministic, where the tool enforces: hooks and `permissions.deny`. Today this is wired up for Claude Code only.
 
 Almost everything is the first kind. Only rules with no exceptions are enforced mechanically.
 
-## CLAUDE.md
-A short contract: when to stop and ask, the workflow, the verification commands, the default architecture, and a few gotchas. The agent acts as principal engineer and asks only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API, architecture or persistent-data choice is not reversible. Otherwise it picks a reversible default and records the assumption.
+## Source and generated files
+In the kit repo (or your fork), edit the sources and run `python3 -I adapters/generate.py`; CI there fails if generated files are stale. The installer copies the generated outputs into your project, not the generator or `agents-src/`, so in an installed project you edit the output files directly (see [Customizing](customizing.md)).
+
+| Edit | Generated |
+|---|---|
+| `AGENTS.md` | `CLAUDE.md` and `GEMINI.md` (one-line `@AGENTS.md` imports) |
+| `.agents/skills/<name>/SKILL.md` | `.claude/skills/` |
+| `agents-src/*.md` | per-tool agent files (`.claude/agents`, `.codex/agents`, `.gemini/agents`, `.github/agents`) |
+| `rules-src/*.md` | `.claude/rules`, `.cursor/rules`, `.github/instructions` |
+
+Claude Code's `.claude/settings.json`, `.claude/hooks/` and `.claude-plugin/` are hand-kept.
+
+## Tool support
+| Tool | Instructions | Skills | Agents | Path rules | Hook guards |
+|---|---|---|---|---|---|
+| Claude Code | yes | yes | yes | yes | enforced |
+| Codex | yes | yes | yes | none from the kit (Codex supports nested `AGENTS.md`) | advisory |
+| Cursor | yes | yes | no | yes | advisory |
+| Gemini CLI | yes | yes | yes | no | advisory |
+| Copilot | yes | yes | yes | yes | advisory |
+
+The hook, deny-rule and read-only-tool sections below describe Claude Code. On other tools the same rules are written in `AGENTS.md` but nothing blocks a break, and the adapter does not yet emit tool limits for agents, so read-only reviewers rely on their prompt. Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI.
+
+## AGENTS.md
+The short contract (Claude Code and Gemini CLI import it from `CLAUDE.md` and `GEMINI.md`): when to stop and ask, the workflow, the verification commands, the default architecture, and a few gotchas. The agent acts as principal engineer and asks only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API, architecture or persistent-data choice is not reversible. Otherwise it picks a reversible default and records the assumption.
 
 ## Workflow (skills)
 | Skill | Purpose |
@@ -37,9 +47,9 @@ A short contract: when to stop and ask, the workflow, the verification commands,
 | `understand-plan` | Read repo docs, manifests and CI; delegate broad exploration; write acceptance criteria and a plan with file ownership |
 | `implement-verify` | Implement, parallelize only independent units, run fmt, clippy, tests and the wasm check; report anything not run as UNVERIFIED |
 | `audit-deliver` | Spawn independent read-only reviewers, validate findings, fix real ones, write the report |
-| `land-pr` | Merge your own PR after green CI and a `pr-reviewer` approval. **Manual only** (`disable-model-invocation: true`): it runs only when you invoke it |
+| `land-pr` | Merge your own PR after green CI and a `pr-reviewer` approval. **Manual only on Claude Code** (`disable-model-invocation: true`); on other tools this is a written instruction, not enforced |
 
-For small tasks Claude collapses the steps.
+For small tasks the agent collapses the steps.
 
 ## Agents
 | Agent | Tools | Role |
@@ -70,7 +80,7 @@ A blocking hook exits with code 2 and its message goes back to Claude, which fix
 `permissions.deny` blocks Read, Edit and Write of `.env` and `.env.*`. Together with the hook this covers Claude's file tools. **Bash is only partly covered**: Claude Code recognizes simple file commands like `cat` and applies the deny rules, but scripts, subprocesses that open files themselves and commands like `grep -r` that read without naming the file are not covered, and the hook never sees Bash at all. If that matters, add Bash deny rules or run in a sandbox (see [Running unattended](unattended.md)).
 
 ## Rules
-`.claude/rules/rust.md` and `.claude/rules/wasm-core.md` load only when Claude touches matching files (`**/*.rs`, and `crates/core` or `core/src`). They hold the Rust conventions (no production panics, safe Rust, injected clocks, path validation) and the rule that the core crate must build for native and `wasm32-unknown-unknown`.
+The rule sources are `rules-src/rust.md` and `rules-src/wasm-core.md`. They are generated into `.claude/rules/`, `.cursor/rules/` and `.github/instructions/`, where they load only when the agent touches matching files (`**/*.rs`, and `crates/core` or `core/src`). They hold the Rust conventions (no production panics, safe Rust, injected clocks, path validation) and the rule that the core crate must build for native and `wasm32-unknown-unknown`.
 
 ## Default architecture
 `crates/core` (platform-independent logic), `crates/platform` (OS, filesystem, browser adapters behind `cfg`), and a UI or app crate with no business logic. This is a guideline: on an established repo the factory adapts to your layout and does not restructure it.

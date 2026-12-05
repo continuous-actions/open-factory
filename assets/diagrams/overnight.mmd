@@ -1,0 +1,16 @@
+flowchart TB
+    S["🌙 You start a run"]:::you --> L["⏱️ Capped by turns and spend"]:::you
+    L --> W["🤖 Agent works on its own branch"]:::lead
+    W --> C["🧪 Checks run"]:::check
+    C --> R["🕵️ Reviewer checks the change"]:::review
+    R --> P["📬 Pull request opened"]:::done
+    P --> M["🔐 Protected main<br/>(your repo setting)"]:::done
+    M -->|you approve| Done["✅ Merged"]:::done
+    M -->|not approved| Wait["⏸️ Waits for you in the morning"]:::you
+    classDef you fill:#FFE08A,stroke:#B7791F,color:#3B2A00,stroke-width:2px;
+    classDef lead fill:#C4B5FD,stroke:#6D28D9,color:#1E1048,stroke-width:2px;
+    classDef build fill:#86EFAC,stroke:#15803D,color:#052E16,stroke-width:2px;
+    classDef check fill:#7DD3FC,stroke:#0369A1,color:#082F49,stroke-width:2px;
+    classDef review fill:#FDA4AF,stroke:#BE123C,color:#4C0519,stroke-width:2px;
+    classDef done fill:#5EEAD4,stroke:#0F766E,color:#042F2E,stroke-width:2px;
+    classDef tool fill:#E5E7EB,stroke:#4B5563,color:#111827,stroke-width:2px;

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Behavior tests for scripts/factory-publish.sh with a local bare remote and a stub gh. Usage: bash tests/factory-workflow/publish.sh
+set -u
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd); fail=0
+d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+printf '#!/usr/bin/env bash\necho "$@" >> "$GH_LOG"\n' > "$d/gh"; chmod +x "$d/gh"
+mkrepo() { # builds $d/work (agent clone) and $d/remote.git, prints nothing
+  rm -rf "$d/work" "$d/remote.git" "$d/pub" "$d/art"; mkdir -p "$d/art"
+  git init -q -b main "$d/work"; (cd "$d/work" && mkdir -p src .claude/hooks && echo a > src/a && echo h > .claude/hooks/h.sh && git add -A && git commit -qm base)
+  git init -q --bare "$d/remote.git"; cp -r "$d/work" "$d/pub"
+  base=$(git -C "$d/work" rev-parse HEAD)
+}
+run() { # name want(0|1) expect-grep-in-gh-log
+  : > "$d/log"
+  (cd "$d/pub" && GH="$d/gh" GH_LOG="$d/log" PUSH_URL="$d/remote.git" ART="$d/art" BASE_SHA="$base" N=7 BASE=main REPO=o/r AGENT_RESULT=success bash "$root/scripts/factory-publish.sh" >/dev/null 2>&1); rc=$?
+  if [ "$rc" = "$2" ] && grep -q -- "$3" "$d/log"; then echo "ok   $1"; else echo "FAIL $1 (rc=$rc, log: $(tr '\n' '|' < "$d/log"))"; fail=1; fi
+}
+bundle() { (cd "$d/work" && git bundle create "$d/art/result.bundle" "$base..HEAD" 2>/dev/null); }
+mkrepo; (cd "$d/work" && echo b >> src/a && git commit -qam change); bundle; echo body > "$d/art/pr-body.md"
+run "clean change publishes a draft PR" 0 "pr create --draft"
+git -C "$d/remote.git" rev-parse -q --verify refs/heads/factory/issue-7 >/dev/null && echo "ok   branch pushed" || { echo "FAIL branch not pushed"; fail=1; }
+mkrepo; (cd "$d/work" && git mv .claude/hooks/h.sh src/h.sh && git commit -qm mv); bundle
+run "rename out of .claude/hooks is refused" 1 "protected paths"
+mkrepo; (cd "$d/work" && mkdir -p ".github/wörkflows" .github && echo x > .github/w.yml && git add -A && git commit -qm gh); bundle
+run "new .github file is refused" 1 "protected paths"
+mkrepo; (cd "$d/work" && echo 'k=sk-ant-api03-aaaaaaaaaaaaaaaaaaaa' > src/k && git add -A && git commit -qm k); bundle
+run "secret in diff is refused" 1 "secret"
+mkrepo; (cd "$d/work" && echo b >> src/a && git commit -qam c); bundle; (cd "$d/pub" && echo m > m && git add m && git commit -qm moved)
+run "moved default branch still publishes" 0 "pr create --draft"
+mkrepo; echo "Which crate?" > "$d/art/question.md"
+run "question is posted as a comment" 0 "issue comment 7"
+mkrepo
+run "no bundle comments instead of failing" 0 "ended without a change"
+exit $fail

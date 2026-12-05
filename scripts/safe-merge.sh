@@ -43,11 +43,14 @@ while :; do
   r=$(checks "$SHA") || exit 1
   read -r total pending bad <<<"$r"
   [ "$bad" -gt 0 ] && { echo "CI is red on $SHA ($bad failing check(s))" >&2; exit 3; }
-  [ "$pending" = 0 ] && break
-  [ "$waited" -ge "$WAIT" ] && { echo "CI still running on $SHA after ${WAIT}s" >&2; exit 5; }
+  # no checks yet usually means CI has not started: keep waiting, and only fail once the wait is spent
+  [ "$pending" = 0 ] && [ "$total" -ge 1 ] && break
+  if [ "$waited" -ge "$WAIT" ]; then
+    [ "$total" -ge 1 ] || { echo "no CI checks ran on $SHA after ${WAIT}s (is CI configured for this branch?)" >&2; exit 7; }
+    echo "CI still running on $SHA after ${WAIT}s" >&2; exit 5
+  fi
   sleep 15; waited=$((waited + 15))
 done
-[ "$total" -ge 1 ] || { echo "no CI checks ran on $SHA (is CI configured for this branch?)" >&2; exit 7; }
 
 # re-check right before merging: the base may have moved, or someone may have pushed to the branch
 info=$(api "repos/$REPO/pulls/$PR") || exit 1

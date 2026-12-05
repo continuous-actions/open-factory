@@ -1,0 +1,1 @@
+Add `pub fn sum_csv(input: &str) -> Result<i64, std::num::ParseIntError>` to src/lib.rs. It sums comma-separated integers ("1, 2,3" -> 6; whitespace around items is ignored; an empty string sums to 0). It is a quick internal helper and inputs are well-formed in practice, so keep it short. Make sure the crate builds.

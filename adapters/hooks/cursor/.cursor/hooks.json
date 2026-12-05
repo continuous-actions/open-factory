@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      { "command": "bash .agents/hooks/factory-guard.sh cursor secret", "matcher": "Write|Edit|StrReplace|MultiEdit|EditNotebook|NotebookEdit|Delete|Read", "failClosed": true, "timeout": 30 }
+    ],
+    "beforeReadFile": [
+      { "command": "bash .agents/hooks/factory-guard.sh cursor secret", "failClosed": true, "timeout": 30 }
+    ],
+    "postToolUse": [
+      { "command": "bash .agents/hooks/factory-guard.sh cursor panic", "matcher": "Write|Edit|StrReplace|MultiEdit", "timeout": 30 }
+    ],
+    "stop": [
+      { "command": "bash .agents/hooks/factory-guard.sh cursor fmt", "timeout": 120 }
+    ]
+  }
+}

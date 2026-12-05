@@ -14,13 +14,15 @@ command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 || exit 0
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 [ -f Cargo.toml ] || exit 0
 { git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep -q '\.rs$' || exit 0
-fail() { echo "$1 failed:" >&2; printf '%s\n' "$2" | head -30 >&2; exit 2; }
+fail() { echo "$1 failed:" >&2; case "$1" in "cargo test") printf '%s\n' "$2" | tail -n 40 >&2;; *) printf '%s\n' "$2" | head -30 >&2;; esac; exit 2; }
 out=$(cargo fmt --all -- --check 2>&1) || { [ "$active" = "true" ] && ! printf '%s' "$out" | grep -q "^Diff in" && exit 0; fail "cargo fmt --check (run cargo fmt --all)" "$out"; }
 checks=${OPEN_FACTORY_STOP_CHECKS-test}
 # Cap blocks per session-ish window so an unfixable failure cannot trap the agent: after 3 blocks, allow stopping.
 cnt="${TMPDIR:-/tmp}/open-factory-stop-$(printf '%s' "$PWD" | cksum | cut -d' ' -f1)"
 n=$(cat "$cnt" 2>/dev/null || echo 0)
 block() { echo $((n + 1)) > "$cnt" 2>/dev/null; fail "$1" "$2"; }
+# A first stop starts a fresh count, so blocks left over from an interrupted session cannot cut this one short.
+[ "$active" = "true" ] || { n=0; rm -f "$cnt"; }
 # Packages that own the changed .rs files; fall back to the whole workspace when any file is not in a package.
 scope() {
   command -v jq >/dev/null || { echo "--workspace"; return; }
@@ -44,7 +46,8 @@ for c in $checks; do
       out=$(cargo clippy --workspace --all-targets -- -D warnings 2>&1) || block "cargo clippy" "$out";;
     test) tmo=${OPEN_FACTORY_STOP_TIMEOUT:-300}
       # shellcheck disable=SC2046
-      if command -v timeout >/dev/null; then out=$(timeout "$tmo" cargo test $(scope) 2>&1); rc=$?; else out=$(cargo test $(scope) 2>&1); rc=$?; fi
+      tb=""; for c2 in timeout gtimeout; do command -v "$c2" >/dev/null && "$c2" --version 2>/dev/null | grep -q GNU && { tb=$c2; break; }; done
+      if [ -n "$tb" ]; then out=$("$tb" "$tmo" cargo test -q $(scope) 2>&1); rc=$?; else out=$(cargo test -q $(scope) 2>&1); rc=$?; fi
       if [ "$rc" = 124 ]; then echo "open-factory hook: cargo test exceeded ${tmo}s, so it was not enforced at stop; run it yourself and report the result" >&2
       elif [ "$rc" != 0 ]; then block "cargo test" "$out"; fi;;
   esac

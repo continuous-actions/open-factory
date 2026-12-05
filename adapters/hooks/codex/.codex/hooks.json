@@ -9,7 +9,7 @@
         "hooks": [{ "type": "command", "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/factory-guard.sh\" codex panic", "statusMessage": "Open Factory panic check", "timeout": 30 }] }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/factory-guard.sh\" codex fmt", "statusMessage": "Open Factory fmt check", "timeout": 120 }] }
+      { "hooks": [{ "type": "command", "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/factory-guard.sh\" codex fmt", "statusMessage": "Open Factory fmt check", "timeout": 330 }] }
     ]
   }
 }

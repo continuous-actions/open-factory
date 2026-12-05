@@ -1,0 +1,11 @@
+# Open Factory docs
+
+| Page | Read it when |
+|---|---|
+| [Quickstart](quickstart.md) | You want the kit running in a Rust project in five minutes |
+| [How it works](how-it-works.md) | You want to know what each agent, skill, hook and deny rule does |
+| [Running unattended](unattended.md) | You are about to leave it running overnight or in CI |
+| [Customizing](customizing.md) | You want to change policy, add agents or skills, or relax a hook |
+| [Comparison](comparison.md) | You are choosing between Open Factory and other tools |
+
+Open Factory follows Anthropic's [Claude Code best practices](https://code.claude.com/docs/en/best-practices): a short `CLAUDE.md` for judgment, hooks and deny rules only for rules with no exceptions, and read-only reviewers.

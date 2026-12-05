@@ -1,0 +1,52 @@
+# Running unattended
+
+Before leaving a run alone, answer five questions (from the Claude Code [best practices](https://code.claude.com/docs/en/best-practices#let-claude-run-without-you)):
+
+1. **Does it know what done looks like?** Give a spec, a goal condition, or a failing test to turn green.
+2. **Can it check its own work?** The factory runs fmt, clippy, tests and the wasm check, and has independent reviewers.
+3. **What may it touch?** Permissions, a sandbox or worktree, one branch it may push to.
+4. **What stops it?** A turn cap and a spend cap.
+5. **Where does the result go and who signs off?** A PR, and a person (or a merge you explicitly authorize) at the end.
+
+## Headless runs
+```bash
+claude -p "Implement issue #12 per its acceptance criteria. Open a draft PR." \
+  --max-turns 50 --max-budget-usd 10 \
+  --permission-mode dontAsk \
+  --allowedTools "Read,Edit,Write,Glob,Grep,Bash(cargo *),Bash(git *),Bash(gh pr *)"
+```
+- `--max-turns` and `--max-budget-usd` bound a run. A run that hits the turn limit exits with an error.
+- `--permission-mode dontAsk` refuses anything not pre-approved by `--allowedTools`, which is safer than guessing at prompts nobody will answer. `--permission-mode auto` is also supported with `-p`; read how its blocking thresholds behave non-interactively first.
+- Do **not** use `--bare` for factory runs: it skips the repo's hooks, skills and `CLAUDE.md`, which is the factory.
+- Start with three small tasks, read what went wrong, adjust the prompt, then scale.
+
+Adjust the allowed tools to your needs; the example is a starting point, not a vetted policy.
+
+## Work in isolation
+- Parallel sessions: `claude -w <name>` starts a session in its own git worktree so edits cannot collide. List needed gitignored files in `.worktreeinclude`.
+- Cloud sessions run in an isolated container instead of your machine.
+- Never give unattended runs production credentials. The `.env` guard is a safety net, not a vault.
+
+## Schedules and events
+Something has to start the run. Options in Claude Code: `/loop <interval> <prompt>` inside an open session, and `/schedule` for cloud scheduled tasks (routines) that run while your laptop is closed, with optional GitHub-event or API triggers. See [routines](https://code.claude.com/docs/en/routines). For CI, the official [claude-code-action](https://github.com/anthropics/claude-code-action) runs Claude Code from GitHub events.
+
+## Protect main
+Do this before any scheduled run:
+- Enable branch protection on `main`: required status checks, required review, no direct pushes, and no bypass for the account the agent uses. The Claude Code docs say to protect `main` with a branch rule a scheduled task cannot bypass.
+- Let the agent push to a feature branch and open a PR. Merging is a decision you make, or one you delegate by invoking `land-pr`.
+
+## Optional stricter stop checks
+Put this in `.claude/settings.local.json` so Claude cannot finish a turn until clippy and tests pass:
+```json
+{ "env": { "OPEN_FACTORY_STOP_CHECKS": "clippy test" } }
+```
+This makes every stop slower, so enable it for unattended runs, not interactive ones.
+
+## Self-merge with land-pr
+`land-pr` is never triggered by the model. When you invoke it, it confirms green CI on the PR head, runs `pr-reviewer` (which did not author the change), fixes valid findings, re-confirms CI on the final commit and squash-merges pinned to that SHA so a moved head fails the merge. It never skips tests or bypasses checks. Use it only for work you have authorized to self-merge.
+
+## Morning checklist
+- Read the PR description and the final report: what was verified, what is UNVERIFIED.
+- Check CI on the PR.
+- Skim the reviewer findings that were rejected, and why.
+- Check spend if you set a budget.

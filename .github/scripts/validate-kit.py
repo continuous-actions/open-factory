@@ -36,6 +36,47 @@ hooks = {str(p.relative_to(root)) for p in root.glob(".claude/hooks/*.sh")}
 used = {ref for c in cmds for ref in re.findall(r"\.claude/hooks/[\w.-]+\.sh", c)}
 for h in sorted(hooks - used): errs.append(f"{h} is not wired in settings.json")
 if "Read(./.env)" not in settings.get("permissions", {}).get("deny", []): errs.append("settings.json must deny reading .env")
+# Claude Code plugin: manifest, namespaced skills, contract skill, hooks
+pj = json.loads((root/".claude-plugin/plugin.json").read_text())
+mk = json.loads((root/".claude-plugin/marketplace.json").read_text())
+entry = next((p for p in mk.get("plugins", []) if p.get("name") == pj.get("name")), None)
+if not entry: errs.append("marketplace.json has no entry for the plugin name in plugin.json")
+elif entry.get("version") != pj.get("version"): errs.append("marketplace.json version differs from plugin.json version")
+for key in ("skills", "agents"):
+    for ref in ([pj[key]] if isinstance(pj.get(key), str) else pj.get(key, [])):
+        if not ref.startswith("./") or ".." in ref: errs.append(f"plugin.json {key}: {ref} must be a ./ path inside the plugin")
+        elif not (root/ref).exists(): errs.append(f"plugin.json {key}: {ref} does not exist")
+for ref in pj.get("agents", []):
+    if ref.startswith("./.claude/agents/") and not (root/ref).is_file(): errs.append(f"plugin.json agent missing: {ref}")
+    elif not ref.endswith(".md"): errs.append(f"plugin.json agent must be a .md file: {ref}")
+plugin_skills = root/"dist/plugin/skills"
+src_skills = sorted(p.parent.name for p in root.glob(".agents/skills/*/SKILL.md"))
+if sorted(p.parent.name for p in plugin_skills.glob("*/SKILL.md")) != sorted(src_skills + ["contract"]):
+    errs.append("dist/plugin/skills must hold every .agents skill plus contract (run: python3 -I adapters/generate.py)")
+agent_names = [a.stem for a in root.glob(".claude/agents/*.md")]
+skill_names = src_skills
+ref_pat = re.compile(r"(?<![\w:./-])(" + "|".join(map(re.escape, agent_names + skill_names)) + r")(?![\w-])")
+for s in sorted(plugin_skills.glob("*/SKILL.md")):
+    # a plugin namespaces its skills and agents, so a bare name in a plugin skill would not resolve
+    for line in s.read_text().splitlines():
+        if not line.startswith("name:") and ref_pat.search(line): errs.append(f"{s.relative_to(root)}: bare skill/agent name in: {line[:80]}")
+contract = plugin_skills/"contract/SKILL.md"
+if contract.is_file():
+    d = fm(contract)
+    if "disable-model-invocation" in contract.read_text().split("\n---\n", 1)[0]: errs.append("contract skill must stay model-invocable")
+    if "Rust" not in d.get("description", "") or "engineering task" not in d.get("description", ""):
+        errs.append("contract skill description must say to load it for engineering tasks in a Rust repo")
+    body = contract.read_text()
+    for line in (root/"AGENTS.md").read_text().splitlines():
+        if line.startswith("## ") and line not in body: errs.append(f"contract skill is missing AGENTS.md section: {line}")
+if (root/"hooks/hooks.json").is_file():
+    for ev in json.loads((root/"hooks/hooks.json").read_text()).get("hooks", {}).values():
+        for g in ev:
+            for h in g["hooks"]:
+                for ref in re.findall(r"\.claude/hooks/[\w.-]+\.sh", h["command"]):
+                    if not (root/ref).is_file(): errs.append(f"hooks/hooks.json references missing {ref}")
+                if "${CLAUDE_PLUGIN_ROOT}" not in h["command"]: errs.append("hooks/hooks.json commands must use ${CLAUDE_PLUGIN_ROOT}")
+else: errs.append("hooks/hooks.json missing")
 n = len((root/"CLAUDE.md").read_text().splitlines())
 if n > 150: errs.append(f"CLAUDE.md is {n} lines; keep it short (<=150)")
 print("\n".join(errs) or "kit structure OK"); sys.exit(1 if errs else 0)

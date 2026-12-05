@@ -128,6 +128,7 @@ def build(out):
               f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n"
               + (f"tools: {json.dumps(COPILOT_TOOLS[meta['access']])}\n" if COPILOT_TOOLS[meta["access"]] else "")
               + f"---\n{body}")
+    build_plugin(out, src)
     # path-scoped rules
     for fn in sorted(os.listdir(src("rules-src"))):
         meta, body = split(src("rules-src", fn))
@@ -138,6 +139,47 @@ def build(out):
               f"---\ndescription: {body.strip().splitlines()[0].lstrip('# ')}\nglobs: {','.join(globs)}\nalwaysApply: false\n---\n{body}")
         write(out, f"dist/copilot/.github/instructions/{base}.instructions.md",
               f"---\napplyTo: \"{','.join(globs)}\"\n---\n{body}")
+
+
+PLUGIN = "open-factory"
+PLUGIN_NOTE = """> Plugin route. This kit is installed as the Claude Code plugin `open-factory`, which cannot ship `CLAUDE.md`, so this skill carries the contract below. Plugin components are namespaced: skills are `open-factory:<skill>` and subagents are `open-factory:<agent>` (for example `open-factory:pr-reviewer`); use those exact names when you spawn an agent or invoke a skill. The plugin provides the agents, skills and hooks (secret guard, panic scan, fmt check, which need `jq`). It does not install `scripts/factory-check.sh`, the path-scoped Rust and WASM rules or the `.env` deny rules; run the cargo commands below directly.
+
+"""
+PLUGIN_CONTRACT_DESC = (
+    "Open Factory engineering contract: when to stop and ask, the plan-implement-audit workflow, the verification commands and delivery rules. "
+    "Load it at the start of any engineering task in a Rust repository (feature, bug fix, refactor, review or release), before planning or editing."
+)
+
+
+def plugin_names(src):
+    """Skill and agent names that the plugin namespaces (skill dirs and agents-src file names)."""
+    skills = sorted(os.listdir(src(".agents", "skills")))
+    agents = sorted(fn[:-3] for fn in os.listdir(src("agents-src")))
+    return skills + agents
+
+
+def namespace_refs(text, names):
+    """Prefix bare skill/agent names with `open-factory:`, leaving the frontmatter `name:` line and already-prefixed names alone."""
+    pat = re.compile(r"(?<![\w:./-])(" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")(?![\w-])")
+    out = []
+    for line in text.split("\n"):
+        out.append(line if line.startswith("name:") else pat.sub(PLUGIN + r":\1", line))
+    return "\n".join(out)
+
+
+def build_plugin(out, src):
+    """Plugin copies of the skills (namespaced references, since a plugin namespaces its agents and skills) plus the contract skill."""
+    names = plugin_names(src)
+    for d in sorted(os.listdir(src(".agents", "skills"))):
+        for dp, _, fs in os.walk(src(".agents", "skills", d)):
+            for f in sorted(fs):
+                rel = os.path.relpath(os.path.join(dp, f), src(".agents", "skills"))
+                text = open(os.path.join(dp, f), encoding="utf-8").read()
+                write(out, f"dist/plugin/skills/{rel}", namespace_refs(text, names) if f == "SKILL.md" else text)
+    contract = open(src("AGENTS.md"), encoding="utf-8").read().replace("\r\n", "\n")
+    write(out, "dist/plugin/skills/contract/SKILL.md",
+          f"---\nname: contract\ndescription: {json.dumps(PLUGIN_CONTRACT_DESC)}\n---\n"
+          + PLUGIN_NOTE + namespace_refs(contract, names))
 
 
 def tree(d):

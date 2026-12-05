@@ -58,8 +58,11 @@ skill_names = src_skills
 ref_pat = re.compile(r"(?<![\w:./-])(" + "|".join(map(re.escape, agent_names + skill_names)) + r")(?![\w-])")
 for s in sorted(plugin_skills.glob("*/SKILL.md")):
     # a plugin namespaces its skills and agents, so a bare name in a plugin skill would not resolve
+    if s.parent.name != "contract" and "AGENTS.md" in s.read_text(): errs.append(f"{s.relative_to(root)}: plugin skill must not cite AGENTS.md (point at the contract skill)")
+    fenced = False
     for line in s.read_text().splitlines():
-        if not line.startswith("name:") and ref_pat.search(line): errs.append(f"{s.relative_to(root)}: bare skill/agent name in: {line[:80]}")
+        if line.lstrip().startswith("```"): fenced = not fenced; continue
+        if not fenced and not line.startswith("name:") and ref_pat.search(line): errs.append(f"{s.relative_to(root)}: bare skill/agent name in: {line[:80]}")
 contract = plugin_skills/"contract/SKILL.md"
 if contract.is_file():
     d = fm(contract)

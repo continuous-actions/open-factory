@@ -142,7 +142,9 @@ def build(out):
 
 
 PLUGIN = "open-factory"
-PLUGIN_NOTE = """> Plugin route. This kit is installed as the Claude Code plugin `open-factory`, which cannot ship `CLAUDE.md`, so this skill carries the contract below. Plugin components are namespaced: skills are `open-factory:<skill>` and subagents are `open-factory:<agent>` (for example `open-factory:pr-reviewer`); use those exact names when you spawn an agent or invoke a skill. The plugin provides the agents, skills and hooks (secret guard, panic scan, fmt check, which need `jq`). It does not install `scripts/factory-check.sh`, the path-scoped Rust and WASM rules or the `.env` deny rules; run the cargo commands below directly.
+PLUGIN_NOTE = """> If this note conflicts with installer-route text further down (`CLAUDE.md`, `scripts/factory-check.sh`, `.claude/` or `.agents/` paths, `AGENTS.md` references), this note wins.
+>
+> Plugin route. This kit is installed as the Claude Code plugin `open-factory`, which cannot ship `CLAUDE.md`, so this skill carries the contract below. Plugin components are namespaced: skills are `open-factory:<skill>` and subagents are `open-factory:<agent>` (for example `open-factory:pr-reviewer`); use those exact names when you spawn an agent or invoke a skill. The plugin provides the agents, skills and hooks (secret guard, panic scan, fmt check, which need `jq`). It does not install `scripts/factory-check.sh`, the path-scoped Rust and WASM rules or the `.env` deny rules; run the cargo commands below directly.
 
 """
 PLUGIN_CONTRACT_DESC = (
@@ -161,10 +163,29 @@ def plugin_names(src):
 def namespace_refs(text, names):
     """Prefix bare skill/agent names with `open-factory:`, leaving the frontmatter `name:` line and already-prefixed names alone."""
     pat = re.compile(r"(?<![\w:./-])(" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")(?![\w-])")
-    out = []
+    out, fenced = [], False
     for line in text.split("\n"):
-        out.append(line if line.startswith("name:") else pat.sub(PLUGIN + r":\1", line))
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            out.append(line)
+        else:
+            out.append(line if fenced or line.startswith("name:") else pat.sub(PLUGIN + r":\1", line))
     return "\n".join(out)
+
+
+CONTRACT_REF = "the " + PLUGIN + ":contract skill"
+
+
+def plugin_skill_text(rel, text, names):
+    """Plugin copy of a SKILL.md: namespaced refs, AGENTS.md (absent in a plugin install) pointed at the contract skill, understand-plan loads the contract first."""
+    text = namespace_refs(text, names)
+    text = text.replace("the AGENTS.md ask rules", f"the ask rules in {CONTRACT_REF}")
+    text = text.replace("the AGENTS.md verification commands", f"the verification commands in {CONTRACT_REF}")
+    text = text.replace("AGENTS.md", CONTRACT_REF)
+    if rel == "understand-plan/SKILL.md":
+        head, sep, body = text.partition("\n---\n")
+        text = head + sep + f"0. Load the `{PLUGIN}:contract` skill first if it is not already loaded; it holds the ask rules, workflow and verification commands.\n" + body
+    return text
 
 
 def build_plugin(out, src):
@@ -175,7 +196,7 @@ def build_plugin(out, src):
             for f in sorted(fs):
                 rel = os.path.relpath(os.path.join(dp, f), src(".agents", "skills"))
                 text = open(os.path.join(dp, f), encoding="utf-8").read()
-                write(out, f"dist/plugin/skills/{rel}", namespace_refs(text, names) if f == "SKILL.md" else text)
+                write(out, f"dist/plugin/skills/{rel}", plugin_skill_text(rel, text, names) if f == "SKILL.md" else text)
     contract = open(src("AGENTS.md"), encoding="utf-8").read().replace("\r\n", "\n")
     write(out, "dist/plugin/skills/contract/SKILL.md",
           f"---\nname: contract\ndescription: {json.dumps(PLUGIN_CONTRACT_DESC)}\n---\n"

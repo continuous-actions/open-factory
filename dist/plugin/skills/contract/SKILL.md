@@ -2,6 +2,8 @@
 name: contract
 description: "Open Factory engineering contract: when to stop and ask, the plan-implement-audit workflow, the verification commands and delivery rules. Load it at the start of any engineering task in a Rust repository (feature, bug fix, refactor, review or release), before planning or editing."
 ---
+> If this note conflicts with installer-route text further down (`CLAUDE.md`, `scripts/factory-check.sh`, `.claude/` or `.agents/` paths, `AGENTS.md` references), this note wins.
+>
 > Plugin route. This kit is installed as the Claude Code plugin `open-factory`, which cannot ship `CLAUDE.md`, so this skill carries the contract below. Plugin components are namespaced: skills are `open-factory:<skill>` and subagents are `open-factory:<agent>` (for example `open-factory:pr-reviewer`); use those exact names when you spawn an agent or invoke a skill. The plugin provides the agents, skills and hooks (secret guard, panic scan, fmt check, which need `jq`). It does not install `scripts/factory-check.sh`, the path-scoped Rust and WASM rules or the `.env` deny rules; run the cargo commands below directly.
 
 # Open Factory: autonomous Rust software factory

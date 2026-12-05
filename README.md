@@ -14,8 +14,8 @@ Then run `claude` in your project and ask for something.
 | Path | Purpose |
 |---|---|
 | `CLAUDE.md` | Lean contract: autonomy rules, Rust standards, verification, definition of done |
-| `.claude/agents/` | architecture-researcher, rust-specialist, wasm-specialist, security-auditor, test-engineer, adversarial-reviewer |
-| `.claude/skills/` | `understand-plan`, `implement-verify`, `audit-deliver` workflow phases |
+| `.claude/agents/` | architecture-researcher, rust-specialist, wasm-specialist, security-auditor, test-engineer, adversarial-reviewer, pr-reviewer (merge gate) |
+| `.claude/skills/` | `understand-plan`, `implement-verify`, `audit-deliver`, `land-pr` (self-merge after CI + independent review) |
 | `.claude/settings.json` + `hooks/` | Light guards: block `.env`/secret writes, flag production `unwrap`/`panic!` (opt out per line with `// factory:allow-panic`), `cargo fmt --check` on stop |
 
 ## Design

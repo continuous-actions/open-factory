@@ -44,9 +44,10 @@ except Exception as e:
     frag = None; errs.append(f"{frag_path.name}: not valid JSON ({e})")
 if frag is not None:
     sb = frag.get("sandbox", {})
-    for k, want in (("enabled", True), ("failIfUnavailable", True), ("allowUnsandboxedCommands", False)):
+    for k, want in (("enabled", True), ("failIfUnavailable", True), ("allowUnsandboxedCommands", False), ("autoAllowBashIfSandboxed", False)):
         if sb.get(k) is not want: errs.append(f"{frag_path.name}: sandbox.{k} must be {str(want).lower()}")
     if not sb.get("network", {}).get("allowedDomains"): errs.append(f"{frag_path.name}: needs a sandbox.network.allowedDomains allowlist")
+    if sb.get("network", {}).get("strictAllowlist") is not True: errs.append(f"{frag_path.name}: sandbox.network.strictAllowlist must be true")
     perms = frag.get("permissions", {})
     for k in ("allow", "ask"):
         if perms.get(k): errs.append(f"{frag_path.name}: must not add permissions.{k}")

@@ -3,7 +3,9 @@
     "enabled": true,
     "failIfUnavailable": true,
     "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": false,
     "filesystem": {
+      "allowWrite": ["~/.cargo", "~/.rustup"],
       "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg"]
     },
     "network": {

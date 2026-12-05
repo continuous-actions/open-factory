@@ -25,6 +25,7 @@ jobs:
           git checkout --detach FETCH_HEAD
       - run: shellcheck install.sh .claude/hooks/*.sh tests/run.sh tests/hooks/run.sh
       - run: python3 -I adapters/generate.py --check
+      - run: python3 -I .github/scripts/validate-adapters.py
       - run: bash tests/run.sh
       - run: bash tests/hooks/run.sh
       - name: Validate JSON, agent and skill frontmatter, hook references

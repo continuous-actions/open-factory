@@ -20,10 +20,14 @@ check_path() {
 }
 check_path "$f"
 # Grep's glob names files too: a glob aimed at .env or a key must not slip past the path check.
-g=$(printf '%s' "$in" | jq -r '.tool_input.glob // empty'); g=${g//\\//}
+g=$(printf '%s' "$in" | jq -r '.tool_input.glob // empty' | tr '[:upper:]' '[:lower:]'); g=${g//\\//}
 if [ -n "$g" ]; then
   check_path "$g"
-  case "${g##*/}" in .env\**|.en\?*|.e\?v*|.e\*|*.env|.envrc*|id_\**|id_rsa*|id_ed*) echo "Blocked: a glob aimed at .env or key files is off-limits." >&2; exit 2;; esac
+  case "$g" in */.ssh/*|.ssh/*|.ssh) echo "Blocked: a glob into .ssh is off-limits." >&2; exit 2;; esac
+  case "${g##*/}" in
+    *.example|*.sample|*.template) ;;
+    .env\**|.en\?*|.e\?v*|.e\*|*.env|.envrc*|*\{*env*|*\[*env*|*\[*en\]*|.\[*|.e\[*|.en\[*|id_rsa|id_rsa.*|id_rsa\*|id_dsa*|id_ecdsa*|id_ed25519*|id_\*) echo "Blocked: a glob aimed at .env or key files is off-limits." >&2; exit 2;;
+  esac
 fi
 # A symlink must not smuggle a secret path past the name check: judge the resolved target too.
 if [ -n "$f" ]; then   # always resolve: a symlinked directory (~/.aws -> elsewhere) hides the name too

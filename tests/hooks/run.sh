@@ -54,6 +54,11 @@ t "Grep glob **/.en? blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K
 t "Grep glob *.env blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"*.env"}}' 2 "off-limits|glob"
 t "Grep ordinary glob allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"**/*.rs","path":"/p/src"}}' 0
 t "Grep on the .ssh directory blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"BEGIN","path":"/home/u/.ssh"}}' 2 "off-limits"
+t "Grep glob bracket trick blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"**/.e[n]v"}}' 2 "glob"
+t "Grep glob upper-case blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":".Env*"}}' 2 "glob|off-limits"
+t "Grep glob into .ssh blocked" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":".ssh/**","path":"/home/u"}}' 2 "ssh"
+t "Grep glob on id_rsa_helper.rs allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":"id_rsa_helper.rs"}}' 0
+t "Grep glob .envrc.example allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K","glob":".envrc.example"}}' 0
 t "Grep no path allowed" $S '{"tool_name":"Grep","tool_input":{"pattern":"K"}}' 0
 t "secret inside .env.example still blocked" $S "{\"tool_input\":{\"file_path\":\"/p/.env.example\",\"content\":\"k=AKIAABCDEFGHIJKLMNOP\"}}" 2 "secret"
 t "notebook_path .env blocked" $S '{"tool_input":{"notebook_path":"/p/.env"}}' 2 "\.env"

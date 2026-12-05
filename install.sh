@@ -33,10 +33,17 @@ done
 real="$(cd "$dst" && pwd -P)"
 # Never write through a symlink that leads outside the target: a cloned repo could plant one (for example
 # .claude/settings.json.factory-backup -> ~/.bashrc). A symlink that stays inside the target is fine.
+resolve() { # canonical path with symlinks followed; readlink -f is missing on macOS before 12.3
+  readlink -f "$1" 2>/dev/null && return 0
+  realpath "$1" 2>/dev/null && return 0
+  perl -MCwd -e 'print Cwd::abs_path(shift)' "$1" 2>/dev/null && return 0
+  if [ -d "$1" ] && [ ! -L "$1" ]; then (cd "$1" && pwd -P); return; fi
+  return 1
+}
 safe_write() { # target-relative path; true when its nearest existing ancestor (or itself) resolves inside the target
   local p="$dst/$1" r
   while [ ! -e "$p" ] && [ ! -L "$p" ]; do p="$(dirname "$p")"; done
-  r="$(readlink -f "$p" 2>/dev/null)" || return 1
+  r="$(resolve "$p")" || return 1
   case "$r/" in "$real"/*) return 0;; *) return 1;; esac
 }
 refuse() { warn "$1 is, or sits inside, a symlink that points outside the target, so the installer did not write it"; echo "skipped $1 (symlink leads outside the target)"; }
@@ -134,14 +141,15 @@ link_contract AGENTS.md pointer
 [ "$nonclaude" = 1 ] && copy_tree .agents ".agents/"
 if has codex || has gemini; then copy_tree rules-src "rules-src/"; fi
 copy scripts/factory-check.sh scripts/factory-check.sh   # tool-neutral gate for CI and pre-commit
-[ -f "$dst/scripts/factory-check.sh" ] && [ ! -L "$dst/scripts/factory-check.sh" ] && chmod +x "$dst/scripts/factory-check.sh"
+safe_exec() { local f="$dst/$1"; [ -f "$f" ] && [ ! -L "$f" ] && safe_write "$1" && chmod +x "$f"; return 0; }   # chmod only files that really live in the target
+safe_exec scripts/factory-check.sh
 
 if has claude; then
   copy CLAUDE.md CLAUDE.md
   link_contract CLAUDE.md import
   merge_settings
   for d in agents skills hooks rules; do copy_tree ".claude/$d" ".claude/$d/"; done
-  for h in "$dst"/.claude/hooks/*.sh; do [ -f "$h" ] && [ ! -L "$h" ] && chmod +x "$h"; done
+  for h in "$dst"/.claude/hooks/*.sh; do safe_exec ".claude/hooks/${h##*/}"; done
   if ! safe_write .gitignore; then refuse .gitignore
   elif touch "$dst/.gitignore" && ! grep -qxF '.claude/settings.local.json' "$dst/.gitignore"; then
     # make sure the last line ends with a newline so we never glue onto an existing entry
@@ -162,7 +170,7 @@ for t in codex cursor gemini copilot; do
 done
 if [ -n "$hook_tools" ]; then
   for h in secret-guard rust-panic-check fmt-check; do copy ".claude/hooks/$h.sh" ".agents/hooks/$h.sh"; done
-  for h in "$dst"/.agents/hooks/*.sh; do [ -f "$h" ] && [ ! -L "$h" ] && chmod +x "$h"; done
+  for h in "$dst"/.agents/hooks/*.sh; do safe_exec ".agents/hooks/${h##*/}"; done
   command -v jq >/dev/null || warn "jq is required by the hook guards; install it (without it the secret guard blocks file access, and on Copilot every tool call)."
 fi
 if [ -n "$hook_tools" ]; then

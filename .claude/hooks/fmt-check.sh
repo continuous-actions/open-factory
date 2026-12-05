@@ -126,7 +126,9 @@ scope() {
 }
 if [ "$checks" = "none" ]; then checks=""; fi
 [ -z "$checks" ] && exit 0
-if [ "$active" = "true" ] && [ "$n" -ge 3 ]; then rm -f "$cnt"; exit 0; fi
+if [ "$active" = "true" ] && [ "$n" -ge 3 ]; then [ -n "$cnt" ] && rm -f "$cnt"; exit 0; fi
+# No usable counter directory: we cannot count blocks, so a retry is let through rather than risk blocking forever.
+if [ -z "$cnt" ] && [ "$active" = "true" ]; then echo "open-factory hook: no writable state directory, so the retry stop is not enforced." >&2; exit 0; fi
 for c in $checks; do
   case "$c" in
     clippy) [ "$active" = "true" ] && continue

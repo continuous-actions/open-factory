@@ -18,12 +18,12 @@ Path: `.factory/runs/<yyyymmdd-hhmm>-<slug>.json`. Commit it with the change.
     {"agent": "adversarial-reviewer", "model": "sonnet", "verdict": "APPROVE",
      "accepted": ["add test for leading separators"], "rejected": [{"finding": "use regex crate", "why": "new dependency not justified"}]}
   ],
-  "usage": {"reviewers_started": 1, "cost_usd": null, "note": "usage not reported by the tool"}
+  "usage": {"reviewers_started": 1, "models": ["sonnet"], "tokens": null, "cost_usd": null, "note": "usage not reported by the tool"}
 }
 ```
 
-Rules: `status` is `built` or `blocked` (with `blocked_on` saying what). A check is `PASS` only if you ran it and saw it pass; otherwise `UNVERIFIED` with a reason. Never write secrets or `.env` contents into a record.
+Rules: `result` is `PASS`, `FAIL`, `UNVERIFIED` or `N/A` (for example wasm checks on a non-wasm crate); give `why` for anything but `PASS`. `status` is `built` or `blocked` (with `blocked_on` saying what). A check is `PASS` only if you ran it and saw it pass. Never write secrets or `.env` contents into a record.
 
 ## Review depth and cost
 
-Multi-agent review is the main cost driver. `audit-deliver` sizes the diff first: a small, non-sensitive change gets one reviewer on a cheaper model; large or sensitive changes (hooks, permissions, CI, secrets, `unsafe`, dependencies) get the full parallel review. Every report ends with a usage line so the cost of autonomy stays visible.
+Multi-agent review is the main cost driver. `audit-deliver` sizes the diff first: a small, non-sensitive change gets one reviewer on a cheaper model; large or sensitive changes (hooks, permissions, CI, secrets, input or filesystem handling, `unsafe`, dependencies, build scripts, the installer, instruction files) get the full parallel review. Every report ends with a usage line so the cost of autonomy stays visible.

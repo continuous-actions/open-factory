@@ -126,7 +126,7 @@ if python3 -I -c "
 import json,re
 r=json.loads(re.search(r'\`\`\`json\n(.*?)\`\`\`',open('docs/run-evidence.md').read(),re.S).group(1))
 assert {'goal','status','acceptance','checks','reviews','usage'}<=r.keys() and r['status'] in ('built','blocked')
-assert all(c['result'] in ('PASS','UNVERIFIED') for c in r['checks'])
+assert all(c['result'] in ('PASS','FAIL','UNVERIFIED','N/A') for c in r['checks'])
 " 2>/dev/null; then echo "ok   run-evidence example"; else echo "FAIL run-evidence example"; fail=1; fi
-for sk in .agents .claude; do if grep -q 'docs/run-evidence.md' "$sk/skills/audit-deliver/SKILL.md"; then echo "ok   $sk audit-deliver cites run evidence"; else echo "FAIL $sk audit-deliver run evidence"; fail=1; fi; done
+for sk in .agents .claude; do if grep -q 'run-evidence.md' "$sk/skills/audit-deliver/SKILL.md"; then echo "ok   $sk audit-deliver cites run evidence"; else echo "FAIL $sk audit-deliver run evidence"; fail=1; fi; done
 exit $fail

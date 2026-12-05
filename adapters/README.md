@@ -30,9 +30,9 @@ Codex, Cursor and Copilot read `AGENTS.md` natively. Claude Code reads `CLAUDE.m
 | Tool | Instructions | Skills | Agents | Path rules | Hook guards |
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes (model/effort/tools) | yes | enforced (hooks + deny rules) |
-| Codex | yes | yes | yes (reasoning effort; adapter emits no tool limits) | nested AGENTS.md only | enforced via hooks (secret, panic, fmt), UNVERIFIED at runtime; trust once with /hooks |
+| Codex | yes | yes | yes (reasoning effort; no per-agent sandbox and only coarse feature toggles, so read-only is prompt-only) | nested AGENTS.md only | enforced via hooks (secret, panic, fmt), UNVERIFIED at runtime; trust once with /hooks |
 | Cursor | yes | yes | no | yes (.mdc) | enforced via hooks, UNVERIFIED at runtime |
-| Gemini CLI | yes (via GEMINI.md) | yes | yes (adapter emits no tool limits) | no | enforced via hooks (secret, panic, fmt), UNVERIFIED at runtime |
-| Copilot | yes | yes | yes (adapter emits no tool limits) | yes (instructions) | secret guard only, UNVERIFIED at runtime |
+| Gemini CLI | yes (via GEMINI.md) | yes | yes (`tools:` list emitted) | no | enforced via hooks (secret, panic, fmt), UNVERIFIED at runtime |
+| Copilot | yes | yes | yes (`tools:` aliases emitted) | yes (instructions) | secret guard only, UNVERIFIED at runtime |
 
-Read-only agent roles are enforced by tool lists only on Claude Code; for the other tools the adapter does not yet emit tool or sandbox limits (their formats support some), so they rely on the prompt. Cursor subagent support and the skills locations for Cursor, Gemini and Copilot come from docs reads and are unverified at runtime. Gemini CLI may be superseded by Antigravity CLI; re-verify before relying on it.
+Read-only agent roles are limited by tool lists on Claude Code, and (from docs, unverified at runtime) on Gemini CLI and Copilot, whose agents get a `tools:` list (Gemini: `read_file`, `list_directory`, `glob`, `grep_search`, plus `run_shell_command` for read-execute; Copilot: `read`, `search`, plus `execute`). Codex subagents inherit the parent sandbox and have no per-agent tool list, so Codex read-only roles rely on a prompt note. Cursor subagent support and the skills locations for Cursor, Gemini and Copilot come from docs reads and are unverified at runtime. Hook schemas for the other tools differ (event names, payloads) and are not claimed until an adapter is verified. Gemini CLI may be superseded by Antigravity CLI; re-verify before relying on it.

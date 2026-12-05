@@ -10,6 +10,7 @@ All notable changes to Open Factory are recorded here. The format follows
 - Windows installer (`install.ps1`) and CI job (#8).
 - README rewrite with a software-factory explainer and diagrams (#10).
 - Universal design: `AGENTS.md` canonical, with thin adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot (#12).
+- Security: deny rules cover nested `.env`, `.env.*`, `.envrc`; secret guard also checks Grep paths (#38). Note: `**/.env.*` also denies nested `.env.example`; edit those by hand.
 
 ## [0.1.0] - 2026-12-05
 

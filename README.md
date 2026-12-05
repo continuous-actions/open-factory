@@ -185,10 +185,10 @@ claude -p "<task>" --max-turns 50 --max-budget-usd 10
 
 You do not need to write code. You need someone to install the kit once (a developer teammate can do it in a minute, using the steps above). After that:
 
-1. **Describe what you want in plain words.** Say what should change, where you will see it, and how you will know it works. Example: "On the checkout page, show the delivery date under the total. Done when the existing tests pass and a new test covers it."
-2. **Let it work.** The agent plans, builds, runs the checks and has a second agent try to break the result. It only stops to ask if something is unclear, risky or out of scope.
-3. **Read the report.** It ends with a pull request and a short report: what changed, what was checked, and anything marked UNVERIFIED (not checked). The [PR review runbook](docs/runbooks/review-a-pr.md) has a six-point checklist.
-4. **Approve or ask for changes.** Nothing reaches your main branch without your say-so, unless you chose to let the agent merge.
+1. **Describe what you want in plain words.** Say what should change, where you will see it, and how you will know it works. Example: "On the checkout page, show the delivery date under the total. Done when the existing tests pass and a new test covers it. Open a pull request and put your report in its description: what you checked, what is UNVERIFIED, and what the reviewer found."
+2. **Let it work.** The agent plans, builds and runs the checks. For significant changes it has a second agent try to break the result. It stops to ask if something is unclear, risky or out of scope, and your tool may also ask permission for some actions.
+3. **Read the report.** If you asked for a pull request (step 1), the report is in its description: what changed, what was checked, and anything marked UNVERIFIED (not checked). The [PR review runbook](docs/runbooks/review-a-pr.md) has a six-point checklist.
+4. **Approve or ask for changes.** Once a developer turns on branch protection for your main branch (required checks, required review, no direct pushes; see [unattended runs](docs/unattended.md)), nothing reaches it without your approval unless you start the agent's `land-pr` merge yourself.
 
 **If the first result is weak, retry instead of arguing.** Note what was wrong in one sentence and start again with a sharper prompt. A short fresh retry usually beats a long back-and-forth. See [Write a prompt that works](docs/runbooks/prompting.md).
 

@@ -1,6 +1,6 @@
 # Runbooks
 
-Short, step-by-step guides for situations that come up again and again. Humans can follow them, and agents can be pointed at the one that matches the problem.
+Short, step-by-step guides for situations that come up again and again. Humans can follow them. The installer does not copy `docs/` into your project, so to point an agent at one, give it the file's URL or paste it in.
 
 | Runbook | Use it when |
 |---|---|

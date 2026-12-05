@@ -1,15 +1,42 @@
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "^(apply_patch|Edit|Write)$",
-        "hooks": [{ "type": "command", "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/factory-guard.sh\" codex secret", "statusMessage": "Open Factory secret guard", "timeout": 30 }] }
+      {
+        "matcher": "^(apply_patch|Edit|Write|Bash)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/factory-guard.sh\" codex secret",
+            "statusMessage": "Open Factory secret guard",
+            "timeout": 30
+          }
+        ]
+      }
     ],
     "PostToolUse": [
-      { "matcher": "^(apply_patch|Edit|Write)$",
-        "hooks": [{ "type": "command", "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/factory-guard.sh\" codex panic", "statusMessage": "Open Factory panic check", "timeout": 30 }] }
+      {
+        "matcher": "^(apply_patch|Edit|Write)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/factory-guard.sh\" codex panic",
+            "statusMessage": "Open Factory panic check",
+            "timeout": 30
+          }
+        ]
+      }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/factory-guard.sh\" codex fmt", "statusMessage": "Open Factory fmt check", "timeout": 330 }] }
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/factory-guard.sh\" codex fmt",
+            "statusMessage": "Open Factory fmt check",
+            "timeout": 330
+          }
+        ]
+      }
     ]
   }
 }

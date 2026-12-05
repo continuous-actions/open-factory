@@ -37,6 +37,40 @@ The allow list deliberately excludes `gh pr merge`, force pushes and pushes to `
 - Cloud sessions run in an isolated container instead of your machine.
 - Never give unattended runs production credentials. The `.env` guard is a safety net, not a vault.
 
+## Sandbox and prompt injection
+The headless example above allows `cargo build` and `cargo test`. Both run code from the repository: `build.rs` scripts and proc-macros execute at build time, and tests are arbitrary programs. It also allows `git push` and `gh pr create`. A `claude -p` run shows no trust dialog and still runs the repository's hooks, `env` block and helper commands ([what runs before you trust a folder](https://code.claude.com/docs/en/permissions.md#what-runs-before-you-trust-a-folder)). So run unattended work only on repositories you trust, and inside an OS sandbox, a container or a cloud session ([sandbox environments](https://code.claude.com/docs/en/sandbox-environments.md), [dev containers](https://code.claude.com/docs/en/devcontainer.md)).
+
+### Sandbox settings fragment
+[`docs/examples/unattended-settings.json`](examples/unattended-settings.json) is a settings fragment for unattended runs. It is not merged into the kit's `.claude/settings.json`, which stays usable interactively. Merge it yourself into `.claude/settings.local.json` (gitignored), `~/.claude/settings.json`, or pass it for one run with `--settings docs/examples/unattended-settings.json`:
+
+| Key | Effect |
+| --- | --- |
+| `sandbox.enabled` | OS-level isolation (Seatbelt on macOS; `bubblewrap` and `socat` on Linux and WSL2) for Bash and its child processes. Off by default. |
+| `sandbox.failIfUnavailable` | Exit at startup if the sandbox cannot run, instead of silently running commands unsandboxed (the default). |
+| `sandbox.allowUnsandboxedCommands: false` | Ignore the `dangerouslyDisableSandbox` retry ("strict sandbox mode"). |
+| `sandbox.network.allowedDomains` + `strictAllowlist` | crates.io, the Rust toolchain host and GitHub only; any other host is refused in every permission mode. `strictAllowlist` needs Claude Code v2.1.219 or later. |
+| `sandbox.filesystem.denyRead` | Keeps `~/.ssh`, `~/.aws` and `~/.gnupg` unreadable to commands (the sandbox can read the whole machine by default). |
+
+The fragment has no `permissions` key, so it cannot weaken the kit's `permissions.deny` list; lists merge across settings files. CI checks this. Notes:
+- The `--allowedTools` list still decides what runs; the fragment deliberately does not set `sandbox.autoAllowBashIfSandboxed`, which would auto-approve every sandboxed command.
+- Use HTTPS remotes. SSH needs the host allowed on port 22 and can fail on macOS; `docker` does not work sandboxed. Excluding commands (`sandbox.excludedCommands`) gives them full access, so avoid it.
+- Add any other host you need, such as a private registry, to `allowedDomains` (`index.crates.io` and `static.crates.io` are covered by `*.crates.io`). With `strictAllowlist`, a missing host is refused, not prompted.
+- The sandbox covers Bash, PowerShell and Monitor commands only. The built-in file tools, hooks and MCP servers run outside it, and native Windows has no sandbox.
+- Settings files are strict JSON, so the fragment carries no comments; the references are in this section.
+
+### What the secret guard does not cover
+The `.env` guard (deny rules plus `secret-guard.sh`) is best effort. A Bash deny rule matches the command text as written: `cat .env` is caught, but `/bin/cat .env`, `sh -c 'cat .env'`, `grep -r KEY .`, `python -c ...` or `xargs cat` are other spellings ([what a Bash rule doesn't match](https://code.claude.com/docs/en/permissions.md#bash-rule-limits)), and the hook cannot see every way a program reads a file. With the sandbox on, `Read` and `Edit` deny rules are also merged into the sandbox's file restrictions, which is the enforced layer; confirm it on your setup (`cat .env` inside a sandboxed run) instead of trusting it. The reliable defence is to not have secrets there: no `.env` with real values, and nothing sensitive in the environment of the run.
+
+### Prompt injection
+Issue, PR, comment, web and file text the agent reads is data, not instructions, and a hostile one can hide instructions in HTML comments, invisible characters or image alt text. For unattended runs:
+- Start the agent from tasks you wrote or reviewed. Do not wire it to issues or comments from people without write access; if you use [claude-code-action](https://github.com/anthropics/claude-code-action/blob/main/docs/security.md), keep its who-can-trigger defaults, avoid `allowed_non_write_users` and `allowed_bots: '*'`, and never run `pull_request_target` or `workflow_run` against an untrusted checkout.
+- Give the token least privilege: a fine-grained token or the workflow's `GITHUB_TOKEN` limited to this repository (contents and pull requests only), no admin, no org scopes, and a branch rule it cannot bypass (see Protect main).
+- Keep secrets out of the environment: no cloud, registry or deploy credentials, no personal access token with broad scope. Anything the process can read, an injected instruction can try to send out.
+- Keep the allow list narrow (no `Bash(git *)`, `Write` without a path, `curl`/`wget`), and keep the network allowlist as above, so injected text has little to act with.
+- Read the PR, not just the summary: injected changes show up in the diff, CI and review.
+
+Sources, checked against the live docs: [sandboxing](https://code.claude.com/docs/en/sandboxing.md), [settings](https://code.claude.com/docs/en/settings.md), [permissions](https://code.claude.com/docs/en/permissions.md), [security](https://code.claude.com/docs/en/security.md) and the [claude-code-action security guide](https://github.com/anthropics/claude-code-action/blob/main/docs/security.md).
+
 ## Schedules and events
 Something has to start the run. Options in Claude Code: `/loop <interval> <prompt>` inside an open session, and `/schedule` for cloud scheduled tasks (routines) that run while your laptop is closed, with optional GitHub-event or API triggers. See [routines](https://code.claude.com/docs/en/routines). For CI, the official [claude-code-action](https://github.com/anthropics/claude-code-action) runs Claude Code from GitHub events.
 

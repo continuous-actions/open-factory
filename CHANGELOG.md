@@ -6,12 +6,6 @@ All notable changes to Open Factory are recorded here. The format follows
 
 ## [Unreleased]
 
-### Pending (move into the release when merged)
-- Windows installer (`install.ps1`) and CI job (#8).
-- README rewrite with a software-factory explainer and diagrams (#10).
-- Universal design: `AGENTS.md` canonical, with thin adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot (#12).
-- Security: deny rules cover nested `.env`, `.env.*`, `.envrc`; secret guard also checks Grep paths (#38). Note: `**/.env.*` also denies nested `.env.example`; edit those by hand.
-
 ## [0.1.0] - 2026-12-05
 
 First release. Open Factory is a plug-and-play autonomous software factory kit for Rust/WASM projects.
@@ -24,6 +18,13 @@ First release. Open Factory is a plug-and-play autonomous software factory kit f
 - Fixture-based tests for the hooks (#5).
 - Claude Code plugin packaging with a plugin manifest and marketplace entry (#7).
 - Read-only `pr-reviewer` and `dependency-scout` agents (#1).
+
+- Windows installer (`install.ps1`) and CI job (#8).
+- README rewrite with a software-factory explainer, diagrams, colour banner and agent avatars (#10, #14, #15, #41, #42, #44).
+- Universal design: `AGENTS.md` canonical, with thin adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot (#12). Tool limits are emitted for Gemini and Copilot agents (#39, #43).
+
+### Security
+- Deny rules cover nested `.env`, `.env.*` and `.envrc`; the secret guard also checks Grep paths and protects its own files (#38). Note: `**/.env.*` also denies nested `.env.example`; edit those by hand.
 
 ### Fixed
 - Hook bugs in `secret-guard`, `rust-panic-check` and `fmt-check` (#6).

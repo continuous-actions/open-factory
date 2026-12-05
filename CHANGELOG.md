@@ -40,6 +40,8 @@ First release. Open Factory is a plug-and-play autonomous software factory kit f
 - Claude Code plugin: a model-invocable `open-factory:contract` skill carries the engineering contract, and plugin skills are namespaced with `open-factory:` (#75).
 - Generator: a strict stdlib frontmatter parser with file:line errors, and per-tool "Tool limits." wording in generated prompts (#77). Run evidence and size-scaled review depth (#71); docs refresh and use-with notes (#70).
 
+- `scripts/safe-merge.sh`: merges a PR only when its head contains current base, CI ran on that exact head and is green; the squash merge is pinned to the head SHA and carries no footer. Tested against a stub `gh`.
+
 ### Changed
 - Dogfood fixes: the wasm check applies only to wasm-targeting repos, delivery without a GitHub remote is defined, there is a no-subagent fallback, pushing a feature branch and opening a draft PR are pre-authorized, and `install.sh` prints the next step (#56).
 - One source per install: Claude-only installs get `.claude/skills` and `.claude/rules` only; other tools get `.agents/skills`, and Codex and Gemini also get `rules-src` (#59).

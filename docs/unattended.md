@@ -104,3 +104,18 @@ On Claude Code, `land-pr` is never triggered by the model (on Codex a config set
 - Check CI on the PR.
 - Skim the reviewer findings that were rejected, and why.
 - Check spend if you set a budget.
+
+## Merging with safe-merge.sh
+`scripts/safe-merge.sh PR [--repo OWNER/REPO] [--title T] [--wait SECONDS] [--ignore REGEX] [--dry-run]` is a merge guard for people or scripts that merge a PR by hand (needs `gh` and `jq`). It squash-merges only when the PR head already contains the current base branch, CI ran on that exact head and is green, and the merge is pinned to that head SHA. It refuses to merge a stale head. It never edits the PR body and sends an empty commit message, so no attribution footer is added. Run it with `--dry-run` first to see what it would do.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Merged (or the dry run passed) |
+| 3 | CI is red |
+| 4 | The head is behind the base: merge the base into the branch, push and let CI run again |
+| 5 | CI was still running when `--wait` ran out |
+| 6 | The PR is not open |
+| 7 | No checks ran on the head |
+| 1 | Usage or API error |
+
+Its tests are in `tests/safe-merge/run.sh`.

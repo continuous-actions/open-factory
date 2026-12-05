@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/secret-guard.sh"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/secret-guard.sh",
+            "onFailure": "block"
           }
         ]
       }

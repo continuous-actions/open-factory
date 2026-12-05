@@ -27,7 +27,13 @@ else
     d=${d%/*}
   done
 fi
-case "/$rel" in */tests/*|*/benches/*|*/examples/*|*/tests.rs|*_test.rs|*_tests.rs) exit 0;; esac
+case "/$rel" in */tests/*|*/benches/*|*/tests.rs|*_test.rs|*_tests.rs) exit 0;; esac
+# examples/ is exempt only as a Cargo example dir (next to a crate's Cargo.toml with [package]); a repo-root
+# examples/ folder holding whole projects is production code.
+case "/$rel" in */examples/*)
+  pre=${nf%/examples/*}
+  [ -f "$pre/Cargo.toml" ] && grep -q '^\[package\]' "$pre/Cargo.toml" 2>/dev/null && exit 0;;
+esac
 # Diff-aware: for a tracked file with a HEAD commit, only lines added or changed since HEAD (or since OPEN_FACTORY_DIFF_BASE, a commit) can be
 # flagged, so old unwrap() calls in brownfield code never block. Untracked files, files outside
 # git, or OPEN_FACTORY_FULL_SCAN=1 scan every line. A tracked file identical to HEAD has no new lines.

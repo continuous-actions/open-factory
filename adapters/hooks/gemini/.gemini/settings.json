@@ -7,7 +7,7 @@
           {
             "name": "open-factory-secret-guard",
             "type": "command",
-            "command": "bash \"$GEMINI_PROJECT_DIR/.agents/hooks/factory-guard.sh\" gemini secret",
+            "command": "bash \"$GEMINI_PROJECT_DIR/.agents/hooks/factory-guard.sh\" gemini secret || exit 2",
             "timeout": 30000
           }
         ]

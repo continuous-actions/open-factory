@@ -124,11 +124,24 @@ t "no file_path ignored"           $P '{"tool_input":{}}' 0
 t "empty object ignored"           $P '{}' 0
 
 # path-based test exemptions (copy a violating file to each location)
+mkdir -p "$tmp/proj"; printf '[package]\nname="p"\nversion="0.1.0"\n' > "$tmp/proj/Cargo.toml"
 for rel in tests/a.rs crate/tests/it.rs benches/b.rs examples/e.rs src/tests.rs src/foo_test.rs src/foo_tests.rs; do
   mkdir -p "$tmp/proj/$(dirname "$rel")"; cp "$FX/unwrap.rs" "$tmp/proj/$rel"
   err=$(printf '%s' "$(rj "$tmp/proj/$rel")" | CLAUDE_PROJECT_DIR="$tmp/proj" bash "$H/$P" 2>&1 >/dev/null); rc=$?
   if [ "$rc" = 0 ]; then ok "exempt path $rel"; else bad "exempt path $rel" "rc=$rc $err"; fi
 done
+# examples/ is exempt only next to a crate's Cargo.toml [package]; a repo-root examples/ folder of whole projects is production code
+mkdir -p "$tmp/mono/examples/app/src" "$tmp/mono/examples/app/examples"; cp "$FX/unwrap.rs" "$tmp/mono/examples/app/src/lib.rs"; cp "$FX/unwrap.rs" "$tmp/mono/examples/app/examples/demo.rs"
+printf '[workspace]\nmembers=["examples/app"]\n' > "$tmp/mono/Cargo.toml"; printf '[package]\nname="app"\nversion="0.1.0"\n' > "$tmp/mono/examples/app/Cargo.toml"
+for rel in examples/app/src/lib.rs; do
+  err=$(printf '%s' "$(rj "$tmp/mono/$rel")" | CLAUDE_PROJECT_DIR="$tmp/mono" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+  if [ "$rc" = 2 ]; then ok "repo-root examples/ project source is checked (virtual workspace root)"; else bad "repo-root examples project" "rc=$rc $err"; fi
+done
+err=$(printf '%s' "$(rj "$tmp/mono/examples/app/examples/demo.rs")" | CLAUDE_PROJECT_DIR="$tmp/mono" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 0 ]; then ok "a crate's own examples/ dir is exempt even inside examples/app"; else bad "crate examples dir" "rc=$rc $err"; fi
+mkdir -p "$tmp/nocargo/examples/app/src"; cp "$FX/unwrap.rs" "$tmp/nocargo/examples/app/src/lib.rs"
+err=$(printf '%s' "$(rj "$tmp/nocargo/examples/app/src/lib.rs")" | CLAUDE_PROJECT_DIR="$tmp/nocargo" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 2 ]; then ok "examples/ without a crate Cargo.toml is not exempt"; else bad "examples without Cargo.toml" "rc=$rc $err"; fi
 mkdir -p "$tmp/proj/src"; cp "$FX/unwrap.rs" "$tmp/proj/src/lib.rs"
 err=$(printf '%s' "$(rj "$tmp/proj/src/lib.rs")" | CLAUDE_PROJECT_DIR="$tmp/proj" bash "$H/$P" 2>&1 >/dev/null); rc=$?
 if [ "$rc" = 2 ]; then ok "production path src/lib.rs flagged"; else bad "production path flagged" "rc=$rc"; fi
@@ -606,6 +619,18 @@ for tl in claude codex; do
 done
 inst2="$tmp/inst2"; mkdir -p "$inst2"; bash "$ROOT/install.sh" --tool codex "$inst2" >/dev/null 2>&1
 [ -x "$inst2/scripts/factory-check.sh" ] && ok "installer ships scripts/factory-check.sh (works from .agents/hooks)" || bad "installer factory-check" "missing"
+
+# ----------------------------------------------------------- fail-closed wiring
+for f in "$ROOT/.claude/settings.json" "$ROOT/hooks/hooks.json"; do
+  jq -e '[.hooks.PreToolUse[].hooks[] | select(.command | contains("secret-guard.sh")) | .onFailure] | all(. == "block") and length > 0' "$f" >/dev/null \
+    && ok "secret-guard is onFailure:block in $(basename "$f")" || bad "onFailure block in $f" "missing"
+done
+for pair in "codex/.codex/hooks.json:.hooks.PreToolUse[0].hooks[0].command" "gemini/.gemini/settings.json:.hooks.BeforeTool[0].hooks[0].command"; do
+  cfg=${pair%%:*}; q=${pair#*:}; cmd=$(jq -r "$q" "$ROOT/adapters/hooks/$cfg")
+  # a missing wrapper (exit 127) must block, not warn
+  err=$(cd "$tmp" && GEMINI_PROJECT_DIR="$tmp/no-such-project" bash -c "$cmd" 2>&1 >/dev/null); rc=$?
+  if [ "$rc" = 2 ]; then ok "$cfg secret hook blocks when the wrapper is missing"; else bad "$cfg fail-closed" "rc=$rc $err"; fi
+done
 
 # ---------------------------------------------------------------------- hygiene
 for h in "$H"/*.sh "$W" "$FC"; do

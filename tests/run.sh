@@ -15,7 +15,7 @@ chk "anthropic key blocked"  secret-guard.sh '{"tool_input":{"file_path":"/p/a.r
 chk "plain code allowed"     secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","content":"fn main(){}"}}' 0
 chk "multiedit secret"       secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","edits":[{"new_string":"AKIAABCDEFGHIJKLMNOP"}]}}' 2
 # The cleanup trap uses its own readonly variable so a test that reuses `d` (or any loop variable) can never make it delete the wrong directory.
-readonly OF_TMP=$(mktemp -d); trap 'rm -rf "$OF_TMP"' EXIT
+OF_TMP=$(mktemp -d) || exit 1; readonly OF_TMP; trap 'rm -rf "$OF_TMP"' EXIT
 d=$OF_TMP
 printf '#[cfg(test)]\nuse x::y;\nfn a(){ b.unwrap(); }\n' > "$d/y.rs"
 printf '/// a.unwrap()\nfn a(){ b.unwrap(); } // factory:allow-panic: invariant\n#[cfg(test)]\nmod t { fn z(){ q.unwrap(); } }\n' > "$d/z.rs"

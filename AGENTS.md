@@ -13,6 +13,7 @@ Delegate to the specialist agents (the agents folder your tool installed, such a
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace`
+- `bash scripts/factory-check.sh` when present: the tool-neutral gate (panic scan, fmt, clippy) that CI and the pre-commit hook run
 - `cargo check --workspace --target wasm32-unknown-unknown` only if the repo targets wasm (a wasm32 dependency, a `wasm-bindgen` or `wasm-pack` setup, or the user says so); otherwise report it N/A. If it targets wasm and the target is missing, run `rustup target add wasm32-unknown-unknown`.
 
 "Deliver" means a pull request when the repo has a GitHub remote and `gh` works; otherwise commit on a branch and report. Commit only your task's files: the factory's own files (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/` or your tool's folder, `rules-src/`, `.gitignore`) belong in a separate first commit.

@@ -1,6 +1,6 @@
 # Open Factory cast
 
-Each specialist agent has a mascot. They are original characters: soft gradient bodies, big expressive eyes and a glowing halo ring that breathes, with three small orbs circling it when they work (parallel subagents). Regenerate everything with `python3 scripts/gen-avatars.py`.
+One mascot per agent in `.claude/agents/`: bold flat shapes, thick ink features and a different face for every state. The style won a blind five-way jury, see [directions/JURY.md](directions/JURY.md). All five candidate directions (flat, pixel, doodle, glossy, mask) live in `directions/`.
 
 | Agent | Idle | Working | Done | Blocked |
 | --- | --- | --- | --- | --- |
@@ -15,19 +15,17 @@ Each specialist agent has a mascot. They are original characters: soft gradient 
 
 ## Files
 
-For every agent `<name>` in `.claude/agents/`:
-
-- `<name>.svg` has all states inside. Inline it and set `data-state="working|done|blocked"` on the root `<svg>` (no attribute means idle). Animations respect `prefers-reduced-motion`.
-- `<name>.working.svg`, `<name>.done.svg`, `<name>.blocked.svg` are fixed-state files for `<img>` tags, where page CSS cannot reach in.
-- `cast.md` is a ready-made table for the main README.
+For every agent `<name>`: `<name>.svg` (idle), `<name>.working.svg`, `<name>.done.svg`, `<name>.blocked.svg`. `cast.md` is a ready-made table for the root README (paths are relative to the repo root).
 
 | State | Look |
 | --- | --- |
-| idle | Smile, slow breathing halo |
-| working | Eyes up, small "o" mouth, spinning amber badge, fast halo |
-| done | Happy eyes, grin, green check and confetti, green halo |
-| blocked | Worried brows, wobbly mouth, red "!" badge, sweat drop, red halo |
+| idle | Signature face per agent |
+| working | Focused brows, eyes up, leaning, motion marks, yellow spinner badge |
+| done | Happy eyes, grin, confetti, green check badge |
+| blocked | Worried brows, wobbly mouth, sweat drop, slumped, red "!" badge |
+
+Red and green are reserved for state. Regenerate everything with `python3 scripts/gen-directions.py` (stdlib only; it validates every SVG as XML).
 
 ## Adding an agent
 
-Add an entry to `CAST` in `scripts/gen-avatars.py` (name matches the agent file, two gradient colours, a body shape and one accessory), then rerun the script.
+Add an entry to `CAST` in `scripts/gen-directions.py`: title, colour, silhouette polygon and accessory primitives. Rerun the script.

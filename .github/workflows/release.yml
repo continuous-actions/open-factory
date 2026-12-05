@@ -20,14 +20,18 @@ jobs:
           git remote add origin "https://github.com/${REPO}.git"
           auth=$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)
           git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "${REF}"
-          test "$(git rev-parse FETCH_HEAD)" = "${GITHUB_SHA}" || { echo "ref moved since event; re-run"; exit 1; }
+          # Annotated tags fetch as a tag object, so also accept the commit it points to.
+          h=$(git rev-parse FETCH_HEAD); c=$(git rev-parse 'FETCH_HEAD^{commit}')
+          [ "${h}" = "${GITHUB_SHA}" ] || [ "${c}" = "${GITHUB_SHA}" ] || { echo "ref moved since event; re-run"; exit 1; }
           git checkout --detach FETCH_HEAD
       - name: Check tag matches plugin version
         env:
           TAG: ${{ github.ref_name }}
         run: |
           v=$(python3 -I -c 'import json;print(json.load(open(".claude-plugin/plugin.json"))["version"])')
+          m=$(python3 -I -c 'import json;print([p for p in json.load(open(".claude-plugin/marketplace.json"))["plugins"] if p["name"]=="open-factory"][0]["version"])')
           test "v${v}" = "${TAG}" || { echo "tag ${TAG} does not match plugin version ${v}"; exit 1; }
+          test "${m}" = "${v}" || { echo "marketplace version ${m} does not match plugin version ${v}"; exit 1; }
       - name: Extract release notes
         env:
           TAG: ${{ github.ref_name }}

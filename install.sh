@@ -60,6 +60,10 @@ append_line() { # file, line: append the line unless the file already has it, ne
 link_contract() { # target-relative file, style: import|pointer
   local f="$dst/$1"
   [ -e "$f" ] || return 0
+  if [ -L "$f" ]; then # a symlink (e.g. CLAUDE.md -> AGENTS.md): the target is linked by its own call
+    local t; t=$(readlink -f "$f" 2>/dev/null) || return 0
+    [ -f "$t" ] && grep -qF "open-factory" "$t" && return 0
+  fi
   cmp -s "$src/AGENTS.md" "$f" && return 0
   [ "$(cat "$f")" = "@AGENTS.md" ] && return 0
   if [ "$2" = import ]; then
@@ -121,6 +125,7 @@ has gemini  && { copy dist/gemini/GEMINI.md GEMINI.md; link_contract GEMINI.md i
 has copilot && copy_tree dist/copilot/.github ".github/"
 for f in "${conflicts[@]:-}"; do
   case "$f" in
+    .agents/open-factory.md) warn "your $f differs from the kit's contract, so the kit's contract is not what is loaded; review $f.factory-new";;
     .claude/hooks/*) warn "your $f differs from the kit's, so the kit's guard is not what runs; review $f.factory-new";;
     AGENTS.md|CLAUDE.md|GEMINI.md) ;; # handled by link_contract
   esac

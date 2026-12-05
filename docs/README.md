@@ -8,4 +8,4 @@
 | [Customizing](customizing.md) | You want to change policy, add agents or skills, or relax a hook |
 | [Comparison](comparison.md) | You are choosing between Open Factory and other tools |
 
-Open Factory follows Anthropic's [Claude Code best practices](https://code.claude.com/docs/en/best-practices): a short `CLAUDE.md` for judgment, hooks and deny rules only for rules with no exceptions, and read-only reviewers.
+Open Factory follows Anthropic's [Claude Code best practices](https://code.claude.com/docs/en/best-practices): a short `AGENTS.md` for judgment, hooks and deny rules only for rules with no exceptions, and read-only reviewers.

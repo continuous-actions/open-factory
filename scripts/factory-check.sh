@@ -20,10 +20,9 @@ while [ $# -gt 0 ]; do
       hook=$(git rev-parse --git-path hooks/pre-commit); case "$hook" in /*) ;; *) hook="$PWD/$hook";; esac
       [ -e "$hook" ] && { echo "$hook already exists; add this line yourself: bash scripts/factory-check.sh --staged --quick" >&2; exit 1; }
       mkdir -p "$(dirname "$hook")"
-      cat > "$hook" <<HOOK
-#!/usr/bin/env bash
-cd "\$(git rev-parse --show-toplevel)/${prefix}" && exec bash scripts/factory-check.sh --staged --quick
-HOOK
+      # the sub-directory goes in single-quoted by printf %q, so a folder name like 'a$(cmd)' is data, not code
+      # shellcheck disable=SC2016  # the $(...) is meant to be literal in the generated hook
+      printf '#!/usr/bin/env bash\ncd "$(git rev-parse --show-toplevel)"/%q && exec bash scripts/factory-check.sh --staged --quick\n' "${prefix:-.}" > "$hook"
       chmod +x "$hook"; echo "installed $hook"; exit 0;;
     -h|--help) sed -n 2,10p "$0"; exit 0;;
     *) echo "unknown option: $1" >&2; exit 1;;
@@ -48,7 +47,8 @@ echo "== panic scan"
 n=0
 while IFS= read -r f; do
   [ -n "$f" ] && [ -f "$f" ] || continue
-  out=$(jq -n --arg p "$root/$f" '{tool_input:{file_path:$p}}' | bash "$hd/rust-panic-check.sh" 2>&1 >/dev/null) || { printf '%s\n' "$out" >&2; fail=1; }
+  # --all scans whole files: the hook is diff-aware by default, which finds nothing on a clean CI checkout
+  out=$(jq -n --arg p "$root/$f" '{tool_input:{file_path:$p}}' | OPEN_FACTORY_FULL_SCAN=$([ "$mode" = all ] && echo 1 || echo "${OPEN_FACTORY_FULL_SCAN:-}") bash "$hd/rust-panic-check.sh" 2>&1 >/dev/null) || { printf '%s\n' "$out" >&2; fail=1; }
   n=$((n+1))
 done <<< "$rs"
 echo "scanned $n Rust file(s)"

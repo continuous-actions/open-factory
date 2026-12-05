@@ -14,7 +14,7 @@ Hand-kept pieces (not generated): `.claude/settings.json`, `.claude/hooks/`, `.c
 ## Hook guards for other tools
 `.agents/hooks/factory-guard.sh <codex|cursor|gemini|copilot> <secret|panic|fmt>` normalizes each tool's payload and block protocol, then runs the same scripts Claude Code uses (`.claude/hooks/secret-guard.sh`, `rust-panic-check.sh`, `fmt-check.sh`). The installer copies those scripts next to the wrapper in `.agents/hooks/` and each tool's config from `adapters/hooks/<tool>/`. Tests: `bash tests/hooks/run.sh` (wrapper section).
 
-| Tool | Config | secret (before read/edit) | panic (after edit) | fmt (end of turn) | Block protocol |
+| Tool | Config | secret (before read/edit) | panic (after edit) | fmt + scoped tests (end of turn) | Block protocol |
 |---|---|---|---|---|---|
 | Codex | `.codex/hooks.json` | PreToolUse on `apply_patch`, `Edit`, `Write` | PostToolUse, same tools | Stop | exit 2 + stderr |
 | Gemini CLI | `.gemini/settings.json` | BeforeTool `write_file`, `replace`, `read_file`, `read_many_files` | AfterTool `write_file`, `replace` | AfterAgent | exit 2 + stderr |

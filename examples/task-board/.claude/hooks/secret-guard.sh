@@ -14,11 +14,17 @@ check_path() {
     *.example|*.sample|*.template) ;;
     */.env|*/.env.*|.env|.env.*|*.env|*/.envrc|.envrc)
       echo "Blocked: .env files are off-limits. Do not work around this; the user must handle .env themselves.${BASH_CTX:+ If you only need to mention the name (commit message, docs), write the text to a file and use git commit -F or gh pr create --body-file; never read or write the file itself.}" >&2; exit 2;;
-    */id_rsa|*/id_dsa|*/id_ecdsa|*/id_ed25519|id_rsa|id_dsa|id_ecdsa|id_ed25519|*/.aws/credentials|*/.netrc|.netrc|*/.pgpass|*/.git-credentials)
+    */id_rsa|*/id_dsa|*/id_ecdsa|*/id_ed25519|id_rsa|id_dsa|id_ecdsa|id_ed25519|*/.aws/credentials|*/.netrc|.netrc|*/.pgpass|*/.git-credentials|*/.ssh|.ssh)
       echo "Blocked: private key / credential files are off-limits unless the user explicitly authorizes." >&2; exit 2;;
   esac
 }
 check_path "$f"
+# Grep's glob names files too: a glob aimed at .env or a key must not slip past the path check.
+g=$(printf '%s' "$in" | jq -r '.tool_input.glob // empty'); g=${g//\\//}
+if [ -n "$g" ]; then
+  check_path "$g"
+  case "${g##*/}" in .env\**|.en\?*|.e\?v*|.e\*|*.env|.envrc*|id_\**|id_rsa*|id_ed*) echo "Blocked: a glob aimed at .env or key files is off-limits." >&2; exit 2;; esac
+fi
 # A symlink must not smuggle a secret path past the name check: judge the resolved target too.
 if [ -n "$f" ]; then   # always resolve: a symlinked directory (~/.aws -> elsewhere) hides the name too
   tgt=$(readlink -f "$f" 2>/dev/null || realpath "$f" 2>/dev/null || true)   # no-op on old macOS lacking both

@@ -89,11 +89,16 @@ fi
 cd "$proj" || exit 0   # slow checks run from the project dir
 checks=${OPEN_FACTORY_STOP_CHECKS-test}
 # Cap blocks per session-ish window so an unfixable failure cannot trap the agent: after 3 blocks, allow stopping.
-cnt="${TMPDIR:-/tmp}/open-factory-stop-$(printf '%s' "$PWD" | cksum | cut -d' ' -f1)"
-n=$(cat "$cnt" 2>/dev/null || echo 0)
-block() { echo $((n + 1)) > "$cnt" 2>/dev/null; fail "$1" "$2"; }
+# The counter lives in a directory only this user owns (never a predictable file in a shared /tmp), and its value is
+# checked before use, so another local user cannot plant a file that is evaluated or that switches the checks off.
+od="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/open-factory-$(id -u 2>/dev/null || echo 0)"
+mkdir -m 700 "$od" 2>/dev/null || true
+if [ -d "$od" ] && [ ! -L "$od" ] && [ -O "$od" ]; then cnt="$od/stop-$(printf '%s' "$PWD" | cksum | cut -d' ' -f1)"; else cnt=""; fi
+n=0; [ -n "$cnt" ] && [ -f "$cnt" ] && [ ! -L "$cnt" ] && n=$(cat "$cnt" 2>/dev/null)
+case "$n" in ''|*[!0-9]*) n=0;; esac
+block() { [ -n "$cnt" ] && [ ! -L "$cnt" ] && echo $((n + 1)) > "$cnt" 2>/dev/null; fail "$1" "$2"; }
 # A first stop starts a fresh count, so blocks left over from an interrupted session cannot cut this one short.
-[ "$active" = "true" ] || { n=0; rm -f "$cnt" "$cnt.told"; }
+[ "$active" = "true" ] || { n=0; [ -n "$cnt" ] && rm -f "$cnt" "$cnt.told"; }
 # Packages that own the changed .rs files; fall back to the whole workspace when any file is not in a package.
 scope() {
   command -v jq >/dev/null || { echo "--workspace"; return; }
@@ -135,9 +140,9 @@ for c in $checks; do
         msg="cargo test exceeded ${tmo}s. Run only the tests for what you changed (cargo test -p <crate> <name>) and report the result, or raise OPEN_FACTORY_STOP_TIMEOUT, or set OPEN_FACTORY_STOP_CHECKS=none to stop the hook running tests."
         # Tell the agent once (exit 2 shows stderr); on the retry let it finish so a slow suite cannot trap it.
         # (a marker, not stop_hook_active, decides "once": an earlier fmt or test block makes the next stop a retry too)
-        if [ -e "$cnt.told" ]; then echo "open-factory hook: $msg It was not enforced." >&2; else touch "$cnt.told"; echo "$msg" >&2; exit 2; fi
+        if { [ -n "$cnt" ] && [ -e "$cnt.told" ]; } || { [ -z "$cnt" ] && [ "$active" = "true" ]; }; then echo "open-factory hook: $msg It was not enforced." >&2; else [ -n "$cnt" ] && touch "$cnt.told"; echo "$msg" >&2; exit 2; fi
       elif [ "$rc" != 0 ]; then block "cargo test" "$out"; fi;;
   esac
 done
-rm -f "$cnt" "$cnt.told"
+[ -n "$cnt" ] && rm -f "$cnt" "$cnt.told"
 exit 0

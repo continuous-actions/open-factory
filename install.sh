@@ -74,7 +74,7 @@ if [ "$uninstall" = 1 ]; then
     lf="${l%%:*}"; style="${l##*:}"; f="$dst/$lf"
     case "$lf" in AGENTS.md|CLAUDE.md|GEMINI.md) ;; *) echo "ignored manifest link '$l'" >&2; continue;; esac
     case "$style" in import|pointer) ;; *) echo "ignored manifest link '$l'" >&2; continue;; esac
-    [ -f "$f" ] && [ ! -L "$f" ] && safe_write "$lf" || continue
+    if [ ! -f "$f" ] || [ -L "$f" ] || ! safe_write "$lf"; then continue; fi
     tmp="$(mktemp)"
     if [ "$style" = import ]; then awk '{l=$0; sub(/\r$/,"",l)} l!="@.agents/open-factory.md"' "$f" > "$tmp"
     else awk '{r[NR]=$0; l[NR]=$0; sub(/\r$/,"",l[NR])} END{s=0;e=0;for(i=1;i<=NR;i++){if(!s&&l[i]=="<!-- open-factory:start -->")s=i;if(s&&!e&&l[i]=="<!-- open-factory:end -->")e=i}
@@ -137,11 +137,13 @@ copy_tree() { # kit-relative dir, target-relative prefix ("" for same)
 
 warnings=(); conflicts=()
 warn() { warnings+=("$1"); }
-append_line() { # file, line: append the line unless the file already has it, never gluing onto the last line
-  local f="$1" line="$2"
-  grep -qxF "$line" "$f" 2>/dev/null && return 0
-  [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ] && printf '\n' >> "$f"
-  printf '%s\n' "$line" >> "$f"
+has_line() { [ -f "$1" ] && awk -v l="$2" '{sub(/\r$/,"")} $0==l{f=1} END{exit !f}' "$1"; }   # exact line, CR-insensitive
+append_line() { # file, line: append the line unless the file already has it, never gluing onto the last line; keeps CRLF files CRLF
+  local f="$1" line="$2" eol='\n'
+  has_line "$f" "$line" && return 0
+  [ -f "$f" ] && grep -q "$(printf '\r')" "$f" && eol='\r\n'
+  [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ] && printf "%b" "$eol" >> "$f"
+  printf "%s%b" "$line" "$eol" >> "$f"
 }
 # Existing contract files are never overwritten. The kit's contract always lives at .agents/open-factory.md,
 # and an existing instruction file gets a pointer to it so the factory still loads.
@@ -158,7 +160,7 @@ link_contract() { # target-relative file, style: import|pointer
   [ -n "$(old_hash "$1")" ] && return 0   # the kit installed this file and you edited it: it already carries the contract
   copy AGENTS.md .agents/open-factory.md   # the kit contract, only written when an existing file needs a link to it
   if [ "$2" = import ]; then
-    grep -qxF "@.agents/open-factory.md" "$f" && return 0
+    has_line "$f" "@.agents/open-factory.md" && return 0
     append_line "$f" "@.agents/open-factory.md"; echo "$1:import" >> "$new_links"
   else
     grep -qF "open-factory:start" "$f" && return 0
@@ -233,10 +235,9 @@ if has claude; then
   for d in agents skills hooks rules; do copy_tree ".claude/$d" ".claude/$d/"; done
   for h in "$dst"/.claude/hooks/*.sh; do safe_exec ".claude/hooks/${h##*/}"; done
   if ! safe_write .gitignore; then refuse .gitignore
-  elif touch "$dst/.gitignore" && ! grep -qxF '.claude/settings.local.json' "$dst/.gitignore"; then
-    # make sure the last line ends with a newline so we never glue onto an existing entry
-    [ -s "$dst/.gitignore" ] && [ -n "$(tail -c1 "$dst/.gitignore")" ] && printf '\n' >> "$dst/.gitignore"
-    echo '.claude/settings.local.json' >> "$dst/.gitignore"; gi_added=1
+  else
+    touch "$dst/.gitignore"
+    if ! has_line "$dst/.gitignore" '.claude/settings.local.json'; then append_line "$dst/.gitignore" '.claude/settings.local.json'; gi_added=1; fi
   fi
 fi
 has codex   && copy_tree dist/codex/.codex ".codex/"

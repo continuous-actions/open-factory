@@ -4,6 +4,7 @@
 command -v jq >/dev/null || { echo "Blocked: open-factory secret guard requires jq." >&2; exit 2; }
 in=$(cat)
 f=$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty')
+f=${f//\\//}   # Windows backslashes -> slashes
 lc=$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]')
 case "$lc" in
   *.example|*.sample|*.template) ;;

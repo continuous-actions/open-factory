@@ -3,7 +3,7 @@
 # Fixture-based tests for .claude/hooks/*. Usage: bash tests/hooks/run.sh
 # Feeds sample hook JSON on stdin (as Claude Code does) and asserts exit code and stderr.
 # Exit 2 = blocking error (stderr goes to Claude); 0 = allow.
-# `known` cases document current limitations: they never fail the run, they just report.
+# (a `known` helper exists for documenting future limitations without failing the run)
 set -u
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$T/../.." && pwd)"
@@ -44,7 +44,8 @@ done
 for p in /p/.env.example /p/.env.sample /p/.env.template /p/.ENV.EXAMPLE /p/environment.ts /p/src/dotenv.rs /p/envelope.md /p/docs/env.md; do
   t "allow path $p" $S "$(fp "$p")" 0
 done
-known "backslash Windows path C:\\p\\.env.local is allowed (false negative)" $S '{"tool_input":{"file_path":"C:\\p\\.env.local"}}' 0
+t "backslash Windows path C:\\p\\.env.local blocked" $S '{"tool_input":{"file_path":"C:\\p\\.env.local"}}' 2 "\.env"
+t "backslash Windows path C:\\p\\.env.example allowed" $S '{"tool_input":{"file_path":"C:\\p\\.env.example"}}' 0
 t "secret inside .env.example still blocked" $S "{\"tool_input\":{\"file_path\":\"/p/.env.example\",\"content\":\"k=AKIAABCDEFGHIJKLMNOP\"}}" 2 "secret"
 t "notebook_path .env blocked" $S '{"tool_input":{"notebook_path":"/p/.env"}}' 2 "\.env"
 t "Read tool .env blocked"     $S '{"tool_name":"Read","tool_input":{"file_path":"/p/.env"}}' 2 "\.env"
@@ -125,12 +126,24 @@ PROJ=/p
 printf 'fn a() { x.unwrap(); }\nfn b() { y.expect("z"); }\n' > "$tmp/two.rs"
 PROJ="$tmp" run $P "$(rj "$tmp/two.rs")"; [ "$(printf '%s\n' "$err" | grep -c 'two.rs:')" = 2 ] && ok "two hits listed" || bad "two hits listed" "$err"
 
-# ---- known limitations (documented, non-failing)
-known "cfg(test) + other attribute + mod is not exempted (false positive)" $P "$(rj "$FX/cfg_test_attr_between.rs")" 2
-known "production code after a cfg(test) mod is never scanned (false negative)" $P "$(rj "$FX/prod_after_test_mod.rs")" 0
-known "trailing // comment after code is flagged (false positive)" $P "$(rj "$FX/trailing_comment.rs")" 2
-known "/* block comment */ is flagged (false positive)" $P "$(rj "$FX/block_comment.rs")" 2
-known "string literal containing .unwrap() is flagged (false positive)" $P "$(rj "$FX/string_literal.rs")" 2
+# lexer / scope behaviour
+t "mod tests; (external file) does not hide later production code" $P "$(rj "$FX/mod_decl_then_prod.rs")" 2 "mod_decl_then_prod.rs:4"
+t "cfg(test) + other attribute + mod is exempt" $P "$(rj "$FX/cfg_test_attr_between.rs")" 0
+t "production code after a cfg(test) mod is scanned" $P "$(rj "$FX/prod_after_test_mod.rs")" 2 "prod_after_test_mod.rs:4"
+t "trailing // comment after clean code ok" $P "$(rj "$FX/trailing_comment.rs")" 0
+t "trailing // comment with code before still flagged" $P "$(rj "$FX/trailing_comment_hit.rs")" 2 "trailing_comment_hit.rs:1"
+t "/* block comment */ ignored" $P "$(rj "$FX/block_comment.rs")" 0
+t "multi-line nested block comment ignored" $P "$(rj "$FX/block_multiline.rs")" 0
+t "code after a block comment on same line flagged" $P "$(rj "$FX/block_then_code.rs")" 2 "block_then_code.rs:1"
+t "string literal containing .unwrap() ignored" $P "$(rj "$FX/string_literal.rs")" 0
+t "raw/multi-line strings and char literals ignored" $P "$(rj "$FX/raw_string.rs")" 0
+t "real unwrap after a string on same line flagged" $P "$(rj "$FX/string_then_code.rs")" 2 "string_then_code.rs:1"
+t "braces inside test mod strings do not end the exemption" $P "$(rj "$FX/cfg_test_brace_string.rs")" 2 "cfg_test_brace_string.rs:6"
+# Windows-style path and out-of-root files
+t "backslash path to a .rs file is checked" $P "$(printf '{"tool_input":{"file_path":"%s"}}' "$(printf '%s' "$FX/unwrap.rs" | sed 's#/#\\\\#g')")" 2 "unwrap.rs"
+mkdir -p "$tmp/outside/tests/crate/src"; printf '[package]\nname="o"\nversion="0.1.0"\n' > "$tmp/outside/tests/crate/Cargo.toml"; cp "$FX/unwrap.rs" "$tmp/outside/tests/crate/src/lib.rs"
+err=$(printf '%s' "$(rj "$tmp/outside/tests/crate/src/lib.rs")" | CLAUDE_PROJECT_DIR=/elsewhere bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 2 ]; then ok "out-of-root file under a tests/ ancestor is judged by its crate, not the full path"; else bad "out-of-root tests/ ancestor" "rc=$rc"; fi
 
 # ------------------------------------------------------------------- fmt-check
 F=fmt-check.sh
@@ -150,7 +163,10 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: clean tree passes" "$tmp/c1" 0
   printf 'fn   main( ){ }\n' > "$tmp/c1/src/main.rs"
   chkf "fmt: unformatted change blocks" "$tmp/c1" 2 "cargo fmt --check"
-  chkf "fmt: stop_hook_active=true never loops" "$tmp/c1" 0 "" '{"stop_hook_active":true}'
+  chkf "fmt: stop_hook_active=true still blocks unformatted code" "$tmp/c1" 2 "cargo fmt --check" '{"stop_hook_active":true}'
+  printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"; printf '#[test]\nfn t() {\n    panic!()\n}\n' > "$tmp/c1/src/lib.rs"
+  chkf "fmt: stop_hook_active=true skips slow checks" "$tmp/c1" 0 "" '{"stop_hook_active":true}' OPEN_FACTORY_STOP_CHECKS=test
+  rm "$tmp/c1/src/lib.rs"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/main.rs"
   mkdir -p "$tmp/c1/src/bin"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/bin/new.rs"; printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
   chkf "fmt: untracked unformatted .rs blocks" "$tmp/c1" 2 "cargo fmt --check"
   rm -r "$tmp/c1/src/bin"

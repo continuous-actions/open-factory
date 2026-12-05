@@ -3,18 +3,81 @@
 # Allow a justified invariant with a trailing "// factory:allow-panic" comment.
 command -v jq >/dev/null || { echo "open-factory hook: jq is required" >&2; exit 1; }
 f=$(jq -r '.tool_input.file_path // empty') || exit 0
+f=${f//\\//}   # Windows backslashes -> slashes
 case "$f" in *.rs) ;; *) exit 0;; esac
-rel="${f#"${CLAUDE_PROJECT_DIR:-}"/}"
-case "/$rel" in */tests/*|*/benches/*|*/examples/*|*/tests.rs|*_test.rs|*_tests.rs) exit 0;; esac
 [ -f "$f" ] || exit 0
+# Path relative to the project root; if the file is outside it (symlink, drive letter, casing),
+# fall back to the nearest Cargo.toml ancestor, else to the bare file name. Never the full path.
+root=${CLAUDE_PROJECT_DIR:-}; root=${root//\\//}; root=${root%/}
+lf=$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]'); lr=$(printf '%s' "$root" | tr '[:upper:]' '[:lower:]')
+if [ -n "$root" ] && [ "${lf#"$lr"/}" != "$lf" ]; then
+  rel=${f:$((${#root}+1))}
+else
+  d=${f%/*}; rel=${f##*/}
+  while [ -n "$d" ] && [ "$d" != "${d%/*}" ]; do
+    if [ -f "$d/Cargo.toml" ]; then rel=${f:$((${#d}+1))}; break; fi
+    d=${d%/*}
+  done
+fi
+case "/$rel" in */tests/*|*/benches/*|*/examples/*|*/tests.rs|*_test.rs|*_tests.rs) exit 0;; esac
+# Tiny Rust lexer: blanks out comments, string/char literals and #[cfg(test)] mod bodies, then
+# scans what is left. Production code after a test module is still scanned.
 hits=$(awk '
-  /^[[:space:]]*#\[cfg\((all\(|any\()?test/ {pend=1; next}
-  pend && /^[[:space:]]*(pub[[:space:]]+)?mod[[:space:]]/ {exit}
-  {pend=0}
-  /^[[:space:]]*\/\// {next}
-  /factory:allow-panic/ {next}
-  /\.unwrap\(\)|\.expect\(|panic!\(|todo!\(|unimplemented!\(/ {print FILENAME":"NR": "$0}
-' "$f")
+function strip(line,   out, i, n, c, d, h, j, k, ok) {
+  out = ""; n = length(line); i = 1
+  while (i <= n) {
+    c = substr(line, i, 1); d = substr(line, i + 1, 1)
+    if (blk > 0) {
+      if (c == "*" && d == "/") { blk--; i += 2 } else if (c == "/" && d == "*") { blk++; i += 2 } else i++
+      continue
+    }
+    if (raw >= 0) {
+      if (c == "\"") {
+        ok = 1; for (k = 1; k <= raw; k++) if (substr(line, i + k, 1) != "#") { ok = 0; break }
+        if (ok) { i += 1 + raw; raw = -1; continue }
+      }
+      i++; continue
+    }
+    if (str) {
+      if (c == "\\") i += 2; else { if (c == "\"") str = 0; i++ }
+      continue
+    }
+    if (c == "/" && d == "/") break
+    if (c == "/" && d == "*") { blk++; i += 2; continue }
+    if (c == "\"") { str = 1; out = out " "; i++; continue }
+    if ((c == "r" || (c == "b" && d == "r")) && substr(line, i - 1, 1) !~ /[A-Za-z0-9_]/) {
+      j = i + (c == "b" ? 2 : 1); h = 0
+      while (substr(line, j, 1) == "#") { h++; j++ }
+      if (substr(line, j, 1) == "\"") { raw = h; out = out " "; i = j + 1; continue }
+    }
+    if (c == "\x27") {
+      if (d == "\\") { j = index(substr(line, i + 2), "\x27"); if (j) { out = out " "; i += 2 + j; continue } }
+      else if (substr(line, i + 2, 1) == "\x27") { out = out " "; i += 3; continue }
+    }
+    out = out c; i++
+  }
+  return out
+}
+BEGIN { blk = 0; raw = -1; str = 0; pend = 0; depth = 0 }
+{
+  s = strip($0)
+  if (depth > 0) {                       # inside a #[cfg(test)] mod: only track braces
+    t = s; o = gsub(/\{/, "{", t); cl = gsub(/\}/, "}", t); depth += o - cl
+    if (depth < 0) depth = 0
+    next
+  }
+  if (s ~ /#\[cfg\((all\(|any\()?test/) pend = 1
+  r = s; gsub(/#\[[^]]*\]/, "", r)       # drop attributes on this line
+  if (r ~ /^[[:space:]]*$/) next         # attribute-only line: keep pending state
+  if (pend && r ~ /^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?mod[[:space:]]/) {
+    pend = 0
+    if (r ~ /\{/) { t = r; sub(/^[^{]*/, "", t); o = gsub(/\{/, "{", t); cl = gsub(/\}/, "}", t); depth = o - cl; if (depth < 0) depth = 0 }
+    next
+  }
+  pend = 0
+  if ($0 ~ /factory:allow-panic/) next
+  if (r ~ /\.unwrap\(\)|\.expect\(|panic!\(|todo!\(|unimplemented!\(/) print FILENAME":"NR": "$0
+}' "$f")
 if [ -n "$hits" ]; then
   echo "Open Factory policy: avoid unwrap/expect/panic!/todo!/unimplemented! in production code (mark real invariants with // factory:allow-panic). Found:" >&2
   echo "$hits" >&2

@@ -1,1 +1,1 @@
-fn a() { b.unwrap(); } // note
+fn a() { b.len(); } // x.unwrap() note

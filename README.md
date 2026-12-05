@@ -126,7 +126,7 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 | Codex | yes | yes | yes | no (`rules-src/` is there to read) | hooks, unverified live |
 | Cursor | yes | yes | yes | yes | hooks, unverified live |
 | Gemini CLI | yes | yes | yes | no | hooks, unverified live |
-| Copilot | yes | yes | yes | yes | secret guard only |
+| Copilot | yes | yes | yes | yes | secret guard only, unverified live |
 
 <details>
 <summary>Caveats for each tool</summary>

@@ -13,13 +13,13 @@ Facts checked 2026-12-05 against each project's own README. These tools evolve q
 
 ## When to pick Open Factory
 - You have a Rust (or Rust plus WASM) workspace and want working defaults today.
-- You want a small, readable kit that you can audit in ten minutes, with no runtime or daemon (it needs `jq`, plus `cargo`, `git` and `gh` for the workflow).
+- You want a small, readable kit that you can audit in ten minutes, with no runtime or daemon (`jq` for the Claude Code hooks, plus `cargo` and `git`; `gh` is optional).
 - You want independent review and a cautious self-merge path built in.
 - You use Claude Code, Codex, Cursor, Gemini CLI or Copilot, or a mix across a team.
 
 ## When to pick something else
 - You need product discovery, PRDs and UX roles, or spec documents as first-class artifacts: look at BMAD-METHOD or Spec Kit.
-- You need multiple AI vendors or a hosted control plane: look at OpenHands or Ruflo.
+- You need runtime multi-provider model routing or a hosted control plane: look at OpenHands or Ruflo.
 - You only want PR-comment automation: use claude-code-action. Combining it with Open Factory is reasonable.
 
 ## Honest limits of Open Factory

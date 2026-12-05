@@ -10,14 +10,14 @@
 git clone https://github.com/continuous-actions/open-factory
 ./open-factory/install.sh --tool auto /path/to/your/rust-project
 ```
-`--tool` takes a comma list of `claude,codex,cursor,gemini,copilot`, or `all`, or `auto` (detects tools on your PATH or existing tool folders, falls back to `claude`).
+`--tool` takes a comma list of `claude,codex,cursor,gemini,copilot`, or `all`, or `auto` (detects `claude`, `codex`, `cursor` and `gemini` on your PATH or as existing folders, and Copilot by an existing `.github/instructions/`; falls back to `claude`).
 
 Always installed: `AGENTS.md`, `.agents/skills/` and `rules-src/`. Per tool:
 
 | Tool | Extra files |
 |---|---|
 | Claude Code | `CLAUDE.md` (imports `AGENTS.md`), `.claude/` (settings, hooks, agents, skills, rules); adds `.claude/settings.local.json` to `.gitignore` |
-| Codex | `.codex/` (agents, hooks config) |
+| Codex | `.codex/agents/` (agent TOML files) |
 | Cursor | `.cursor/rules/` |
 | Gemini CLI | `GEMINI.md`, `.gemini/` |
 | Copilot | `.github/agents/`, `.github/instructions/` |
@@ -34,15 +34,22 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 ## What you should see
 - Your tool reads `AGENTS.md` (Claude Code via `CLAUDE.md`, Gemini CLI via `GEMINI.md`), then typically works through the three skills in order: `understand-plan`, `implement-verify`, `audit-deliver`.
 - Read-only subagents (researcher, reviewers) are spawned for exploration and review.
-- If it writes `unwrap()` in production code, the panic hook flags it right after the edit and it fixes the code.
-- On finishing a turn with changed Rust files, `cargo fmt --check` is checked, and a failure is sent back to Claude to fix.
+- On Claude Code: if it writes `unwrap()` in production code, the panic hook flags it right after the edit and it fixes the code. On finishing a turn with changed Rust files, `cargo fmt --check` runs and a failure is sent back to fix. Other tools have these rules as written instructions only.
 - The final report lists checks as passed with evidence, or marked UNVERIFIED.
 
 ## Check it is installed
 - Claude Code: run `/hooks` and `/agents`; you should see the three hooks and the eight agents. Ask it to create `.env` with a dummy value; it must be refused.
-- Other tools: check that the tool lists the skills from `.agents/skills/` and the agents for its folder. Guards are advisory there.
+- Other tools: check that the tool lists the skills from `.agents/skills/` (and agents, where it supports them: Cursor has none). Guards are advisory there.
 
 ## Uninstall
-Delete what the installer created: `AGENTS.md`, `.agents/`, `rules-src/`, and for the tools you chose `CLAUDE.md` and `.claude/`, `.codex/`, `.cursor/`, `GEMINI.md` and `.gemini/`, and the factory files in `.github/agents/` and `.github/instructions/`. Also delete any `*.factory-new` files and the `.claude/settings.local.json` line added to `.gitignore`.
+Delete only what the installer printed as `installed`, never what it printed as `kept existing`: your tool folders (`.codex/`, `.cursor/`, `.gemini/`, `.claude/`) and `AGENTS.md` may hold your own files. The factory files are:
+
+- `AGENTS.md`, `rules-src/` and the four skills in `.agents/skills/` (`understand-plan`, `implement-verify`, `audit-deliver`, `land-pr`)
+- Claude Code: `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/` (three scripts), the eight agents, four skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
+- Codex: the eight files in `.codex/agents/`
+- Cursor: the two files in `.cursor/rules/`
+- Gemini CLI: `GEMINI.md` and the eight files in `.gemini/agents/`
+- Copilot: the eight `*.agent.md` files in `.github/agents/` and two `*.instructions.md` files in `.github/instructions/`
+- Any `*.factory-new` files
 
 Next: [How it works](how-it-works.md), then [Running unattended](unattended.md) before leaving it alone.

@@ -53,7 +53,7 @@ Do this before any scheduled run:
 - Enable branch protection on `main`: required status checks, required review, no direct pushes, and no bypass for the account the agent uses. The Claude Code docs say to protect `main` with a branch rule a scheduled task cannot bypass.
 - Let the agent push to a feature branch and open a PR. Merging is a decision you make, or one you delegate by invoking `land-pr`.
 
-## Optional stricter stop checks
+## Optional stricter stop checks (Claude Code)
 Put this in `.claude/settings.local.json` so the Stop hook sends clippy and test failures back to Claude. On a retry it skips these slower checks, so keep CI as the real gate:
 ```json
 { "env": { "OPEN_FACTORY_STOP_CHECKS": "clippy test" } }
@@ -61,7 +61,7 @@ Put this in `.claude/settings.local.json` so the Stop hook sends clippy and test
 This makes every stop slower, so enable it for unattended runs, not interactive ones.
 
 ## Self-merge with land-pr
-`land-pr` is never triggered by the model. When you invoke it, it confirms green CI on the PR head, runs `pr-reviewer` (which did not author the change), fixes valid findings, re-confirms CI on the final commit and squash-merges pinned to that SHA so a moved head fails the merge. It never skips tests or bypasses checks. Use it only for work you have authorized to self-merge.
+On Claude Code, `land-pr` is never triggered by the model (on other tools the same rule is written instructions only). When you invoke it, it confirms green CI on the PR head, runs `pr-reviewer` (which did not author the change), fixes valid findings, re-confirms CI on the final commit and squash-merges pinned to that SHA so a moved head fails the merge. It never skips tests or bypasses checks. Use it only for work you have authorized to self-merge.
 
 ## Morning checklist
 - Read the PR description and the final report: what was verified, what is UNVERIFIED.

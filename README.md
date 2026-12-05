@@ -100,7 +100,7 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    W["Agent works"] --> G1["🚧 Guards block secrets<br/>and flag risky code"]
+    W["Agent works"] --> G1["🚧 Guards block secrets<br/>and flag risky code<br/>(Claude Code)"]
     G1 --> G2["🧪 CI must pass<br/>(your repo setting)"]
     G2 --> G3["🕵️ Independent review"]
     G3 --> G4["🔐 Protected main branch<br/>(your repo setting)"]
@@ -113,7 +113,7 @@ Open Factory packages these parts as files in your repo. CI, branch protection a
 |---|---|
 | Contract | `AGENTS.md`: a short statement of autonomy, workflow and commands (Claude Code and Gemini CLI import it) |
 | Stations | Skills in `.agents/skills/`: `understand-plan`, `implement-verify`, `audit-deliver`, `land-pr` |
-| Specialists | Eight subagents with their own models and effort; reviewers are read-only |
+| Specialists | Eight subagents; Claude Code gets per-agent models, effort and read-only tool limits, other tools less |
 | Quality gates | Independent read-only reviewers and a CI-gated, manual `land-pr` merge |
 | Guard rails | Hooks and deny rules for secrets, production panics and formatting (enforced on Claude Code only today) |
 | Limits | Per-agent turn limits in the kit; you add run caps (`--max-turns`, `--max-budget-usd`) and branch protection (see [unattended runs](docs/unattended.md)) |
@@ -125,7 +125,7 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 | Tool | Instructions | Skills | Agents | Path rules | Hook guards |
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes | yes | enforced (hooks and deny rules) |
-| Codex | yes | yes | yes | nested `AGENTS.md` only | advisory |
+| Codex | yes | yes | yes | none from the kit | advisory |
 | Cursor | yes | yes | no | yes | advisory |
 | Gemini CLI | yes | yes | yes | no | advisory |
 | Copilot | yes | yes | yes | yes | advisory |
@@ -136,7 +136,7 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 
 ### Built With
 
-* Markdown, Bash and [jq](https://jqlang.org/) for the kit itself
+* Markdown, Bash, Python 3 (the adapter generator) and [jq](https://jqlang.org/) (Claude Code hooks)
 * Targets [![Rust][rust-badge]][rust-url] and WASM workspaces
 * [AGENTS.md](https://agents.md) and [Agent Skills](https://agentskills.io) formats, with generated adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot
 * GitHub Actions for CI
@@ -162,7 +162,7 @@ Choose one method, not both: with both, the hooks fire twice.
    git clone https://github.com/continuous-actions/open-factory
    ./open-factory/install.sh --tool auto /path/to/your/rust-project
    ```
-   `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects tools on your PATH or existing tool folders and falls back to `claude`. `AGENTS.md`, `.agents/skills/` and `rules-src/` always install. Existing files are never overwritten. Conflicts land beside them as `*.factory-new`, and `.gitignore` only gets one line appended.
+   `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects `claude`, `codex`, `cursor` and `gemini` on your PATH or as existing folders, and Copilot by an existing `.github/instructions/`, and falls back to `claude`. `AGENTS.md`, `.agents/skills/` and `rules-src/` always install. Existing files are never overwritten. Conflicts land beside them as `*.factory-new`, and, for the Claude Code adapter, `.gitignore` gets one line appended.
 2. Or, as a Claude Code plugin
    ```
    /plugin marketplace add continuous-actions/open-factory

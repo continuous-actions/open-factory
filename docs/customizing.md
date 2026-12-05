@@ -1,12 +1,25 @@
 # Customizing
 
-Principle from Anthropic's best practices: write down only what Claude cannot learn from the repo, and enforce with hooks only what can never have exceptions. If you keep adding emphasis to an `AGENTS.md` line and Claude still misses it, move it to a hook. If a hook enforces only a preference, delete it.
+Principle from Anthropic's best practices: write down only what the agent cannot learn from the repo, and enforce with hooks only what can never have exceptions. If you keep adding emphasis to an `AGENTS.md` line and the agent still misses it, move it to a hook. If a hook enforces only a preference, delete it.
+
+## Two places you can customize
+
+- **In your own project (after `install.sh`).** The installer copies the finished files, not the generator. Edit the installed files directly. Where a thing exists once per tool, change every copy for the tools you use.
+- **In a fork of the kit.** Edit the sources, run `python3 -I adapters/generate.py`, and re-run `install.sh` on your projects. CI in the kit fails if generated files are stale. Use this if you maintain the factory for a team.
+
+| What | In your project, edit | In a kit fork, edit |
+|---|---|---|
+| Contract | `AGENTS.md` (not the generated `CLAUDE.md` / `GEMINI.md` imports) | `AGENTS.md` |
+| Skills | `.agents/skills/<name>/SKILL.md`, plus the copy in `.claude/skills/` for Claude Code | `.agents/skills/` |
+| Agents | the per-tool file: `.claude/agents/`, `.codex/agents/`, `.gemini/agents/`, `.github/agents/` | `agents-src/` |
+| Path rules | `.claude/rules/<x>.md`, `.cursor/rules/<x>.mdc` (`globs:`), `.github/instructions/<x>.instructions.md` (`applyTo:`) | `rules-src/` |
+| Hooks and deny rules | `.claude/settings.json`, `.claude/hooks/` (Claude Code only) | the same, hand-kept |
 
 ## AGENTS.md
-Edit `AGENTS.md`, not the generated `CLAUDE.md` or `GEMINI.md`. After any change to a source file (`AGENTS.md`, `.agents/skills`, `agents-src`, `rules-src`) run `python3 -I adapters/generate.py`; CI fails on stale output. Keep it short. Edit the verification commands to match your repo (workspace flags, features, a `just` or `xtask` entry point), add the facts Claude cannot find by reading code (a required env var for integration tests, a deploy process, a decision made in a meeting), and change the "when to ask" policy to match your risk tolerance. On Claude Code, personal preferences go in `CLAUDE.local.md` or `.claude/settings.local.json`, not in the shared file.
+Keep it short. Edit the verification commands to match your repo (workspace flags, features, a `just` or `xtask` entry point), add the facts the agent cannot find by reading code (a required env var for integration tests, a deploy process, a decision made in a meeting), and change the "when to ask" policy to match your risk tolerance. On Claude Code, personal preferences go in `CLAUDE.local.md` or `.claude/settings.local.json`, not in the shared file.
 
 ## Rules
-Add files to `rules-src/` with `paths:` front matter so they load only when matching files are touched (generated into `.claude/rules`, `.cursor/rules` and `.github/instructions`):
+Add a rule file with `paths:` (or the tool's equivalent) so it loads only when matching files are touched. In a kit fork, write it once in `rules-src/`:
 ```markdown
 ---
 paths:
@@ -14,20 +27,25 @@ paths:
 ---
 Migrations are append-only. Never edit an applied migration.
 ```
+Rules only reach a tool if its folder gets a copy (see the table above). Codex gets no path rules from the kit and Gemini CLI none either, so keep must-know rules in `AGENTS.md`.
 
 ## Agents
-Add `agents-src/<name>.md` with front matter such as `description`, `access` (read-only or write), `tier`, `effort` and `max_turns`, then regenerate. See the existing files for the exact fields.
-- Reviewers and researchers: mark them read-only. Claude Code enforces this with a tool list; other tools rely on the prompt.
-- Implementers: mark them writable and tell them which files they own.
-- Write a description that says when to use the agent; Claude uses it to decide when to delegate.
+In a kit fork, add `agents-src/<name>.md` with this front matter, then regenerate:
+- `name` and `description` (say when to use the agent; it decides when the lead delegates)
+- `access`: `read-only` (Read, Glob, Grep), `read-execute` (adds Bash, e.g. to run `cargo`) or `full`
+- `tier`: `fast`, `balanced` or `deep`
+- `effort`: `low`, `medium`, `high`, `xhigh` or `max`
+- `max_turns`
+
+Claude Code enforces `access` with a tool list. Other tools get no tool limits from the adapter, so read-only roles there rely on the prompt. Mark reviewers and researchers `read-only`; implementers `full`, and tell them which files they own.
 
 ## Skills
-Add `.agents/skills/<name>/SKILL.md` with a `description` that states when it applies. For anything with side effects (merging, deploying, publishing) set `disable-model-invocation: true` so only you can run it, as `land-pr` does.
+Add `<name>/SKILL.md` with a `description` that states when it applies. For anything with side effects (merging, deploying, publishing) set `disable-model-invocation: true`. That is honored on Claude Code, so only you can start it; on other tools treat it as a written instruction, not a guarantee.
 
 ## Hooks
 Hooks are enforced on Claude Code only. Edit `.claude/settings.json`. Keep hooks fast and mechanical.
 - Silence a single panic finding with `// factory:allow-panic <reason>` on that line.
-- Remove the `rust-panic-check` entry if you do not want the policy; the rule in `.claude/rules/rust.md` remains advisory.
+- Remove the `rust-panic-check` entry if you do not want the policy; the Rust rule file remains advisory.
 - Add a hook only for something that must always or never happen, such as "never edit `src/gen/`".
 
 ## Permissions

@@ -22,7 +22,7 @@ for a in sorted(root.glob(".claude/agents/*.md")):
         tools = d.get("tools", "")
         if not tools: errs.append(f"{a}: read-only agent must declare tools (omitting inherits Edit/Write)")
         elif re.search(r"\b(Edit|Write|MultiEdit|NotebookEdit)\b", tools): errs.append(f"{a}: read-only agent must not have write tools")
-for s in sorted(root.glob(".claude/skills/*/SKILL.md")):
+for s in sorted(root.glob(".agents/skills/*/SKILL.md")):
     d = fm(s)
     if d.get("name") != s.parent.name: errs.append(f"{s}: name must equal directory")
     if not d.get("description"): errs.append(f"{s}: missing description")

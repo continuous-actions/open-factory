@@ -33,7 +33,7 @@ scope() {
     while IFS=$'\t' read -r name dir; do
       case "$abs" in "$dir"/*) found=$name;; esac
     done < <(printf '%s' "$meta" | jq -r '.packages[] | [.name, (.manifest_path | sub("/Cargo.toml$"; ""))] | @tsv' | awk -F'\t' '{print length($2) "\t" $0}' | sort -n | cut -f2-)
-    [ -z "$found" ] && all=1 || case " $pk " in *" $found "*) ;; *) pk="$pk $found";; esac
+    if [ -z "$found" ]; then all=1; else case " $pk " in *" $found "*) ;; *) pk="$pk $found";; esac; fi
   done
   if [ "$all" = 1 ] || [ -z "$pk" ]; then echo "--workspace"; else for p in $pk; do printf -- '-p %s ' "$p"; done; fi
 }
@@ -45,9 +45,10 @@ for c in $checks; do
     clippy) [ "$active" = "true" ] && continue
       out=$(cargo clippy --workspace --all-targets -- -D warnings 2>&1) || block "cargo clippy" "$out";;
     test) tmo=${OPEN_FACTORY_STOP_TIMEOUT:-300}
-      # shellcheck disable=SC2046
+      sc=$(scope)
+      # shellcheck disable=SC2086
       tb=""; for c2 in timeout gtimeout; do command -v "$c2" >/dev/null && "$c2" --version 2>/dev/null | grep -q GNU && { tb=$c2; break; }; done
-      if [ -n "$tb" ]; then out=$("$tb" "$tmo" cargo test -q $(scope) 2>&1); rc=$?; else out=$(cargo test -q $(scope) 2>&1); rc=$?; fi
+      if [ -n "$tb" ]; then out=$("$tb" "$tmo" cargo test -q $sc 2>&1); rc=$?; else out=$(cargo test -q $sc 2>&1); rc=$?; fi
       if [ "$rc" = 124 ]; then echo "open-factory hook: cargo test exceeded ${tmo}s, so it was not enforced at stop; run it yourself and report the result" >&2
       elif [ "$rc" != 0 ]; then block "cargo test" "$out"; fi;;
   esac

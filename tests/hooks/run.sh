@@ -296,6 +296,9 @@ w "codex: secret starting with ++ in added line blocked" codex secret "$(cj appl
 ++$AWS
 *** End Patch" '{command:$s}')")" 2 "" "secret"
 w "codex: unparsable patch headers fail closed" codex secret "$(cj apply_patch "$(jq -Rn --arg s $'*** Begin Patch\n*** Update File:\n*** End Patch' '{command:$s}')")" 2 "" "parse"
+w "codex: patch text under 'input' key blocked" codex secret "$(cj apply_patch "$(jq -Rn --arg s $'*** Begin Patch\n*** Add File: .env\n+X=1\n*** End Patch' '{input:$s}')")" 2 "" "\.env"
+w "codex: apply_patch with unknown payload shape fails closed" codex secret "$(cj apply_patch '{"weird":"x"}')" 2 "" "parse"
+w "content with no path field is still scanned" cursor secret "$(cu preToolUse "\"tool_name\":\"Write\",\"tool_input\":{\"contents\":\"$AWS\"}")" 2 '"permission":"deny"' "secret"
 w "wrapper fails closed on invalid JSON payload (secret)" gemini secret 'not json' 2
 w "relative tests/ path from apply_patch keeps the tests exemption" codex panic "$(mkdir -p "$wp/tests"; cp "$FX/unwrap.rs" "$wp/tests/it.rs"; printf '{"cwd":"%s","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\\n*** Update File: tests/it.rs\\n*** End Patch"}}' "$wp")" 0
 mkdir -p "$wp/crates/core/src"; cp "$FX/unwrap.rs" "$wp/crates/core/src/lib.rs"

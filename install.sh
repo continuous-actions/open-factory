@@ -78,7 +78,7 @@ done
 if [ -n "$hook_tools" ]; then
   for h in secret-guard rust-panic-check fmt-check; do copy ".claude/hooks/$h.sh" ".agents/hooks/$h.sh"; done
   chmod +x "$dst"/.agents/hooks/*.sh 2>/dev/null || true
-  command -v jq >/dev/null || echo "warning: jq is required by the hook guards; install it (without it the secret guard blocks every file access)."
+  command -v jq >/dev/null || echo "warning: jq is required by the hook guards; install it (without it the secret guard blocks file access, and on Copilot every tool call)."
 fi
 if [ -n "$hook_tools" ]; then
   for t in $hook_tools; do

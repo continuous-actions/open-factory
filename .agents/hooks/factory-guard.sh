@@ -53,7 +53,7 @@ records() { # <with_content: 1|0>
     (.tool_input // .toolArgs // .tool_args // (if .file_path then {file_path: .file_path} else {} end)) as $a0
     | ($a0 | if type == "string" then (. as $s | try fromjson catch {command: $s}) else . end) as $a1
     | (if ($a1 | type) == "object" then $a1 else {command: ($a1 | tostring)} end) as $a
-    | ($a.command // "" | if type == "array" then join("\n") else tostring end) as $cmd
+    | ($a.command // $a.input // $a.patch // "" | if type == "array" then join("\n") else tostring end) as $cmd
     | if ($cmd | test("\\*\\*\\* *(Add|Update|Delete) File:")) then
         ([$cmd | split("\n")[] | rtrimstr("\r") | capture("^\\s*\\*\\*\\* *(Add|Update|Delete) File: *(?<p>.+?)\\s*$").p?,
                                   (rtrimstr("\r") | capture("^\\s*\\*\\*\\* *Move to: *(?<p>.+?)\\s*$").p?)] | map(select(. != null))) as $ps
@@ -64,7 +64,8 @@ records() { # <with_content: 1|0>
         ([$a.file_path, $a.filePath, $a.absolute_path, $a.path, $a.target_file, $a.notebook_path, ($a.paths[]?)] | map(select(type == "string" and . != ""))) as $ps
         | ([$a.content, $a.contents, $a.file_text, $a.insert_text, $a.text, $a.new_string, $a.new_str, $a.new_source, $a.code_edit, ($a.edits[]? | objects | (.new_string, .newText))]
            | map(select(type == "string")) | join("\n")) as $body
-        | $ps[] | {tool_input: ({file_path: abs} + (if $wc == 1 then {content: $body} else {} end))}
+        | if ($ps | length) == 0 and ((.tool_name // .toolName // "") | test("apply_patch")) then error("apply_patch payload without a recognizable patch") else . end
+        | (if ($ps | length) == 0 and $body != "" then [""] else $ps end)[] | {tool_input: ({file_path: (if . == "" then "" else abs end)} + (if $wc == 1 then {content: $body} else {} end))}
       end'
 }
 

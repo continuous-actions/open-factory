@@ -14,7 +14,9 @@ chk "env.example allowed"    secret-guard.sh '{"tool_input":{"file_path":"/p/.en
 chk "anthropic key blocked"  secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","content":"k=sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}' 2
 chk "plain code allowed"     secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","content":"fn main(){}"}}' 0
 chk "multiedit secret"       secret-guard.sh '{"tool_input":{"file_path":"/p/a.rs","edits":[{"new_string":"AKIAABCDEFGHIJKLMNOP"}]}}' 2
-d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+# The cleanup trap uses its own readonly variable so a test that reuses `d` (or any loop variable) can never make it delete the wrong directory.
+readonly OF_TMP=$(mktemp -d); trap 'rm -rf "$OF_TMP"' EXIT
+d=$OF_TMP
 printf '#[cfg(test)]\nuse x::y;\nfn a(){ b.unwrap(); }\n' > "$d/y.rs"
 printf '/// a.unwrap()\nfn a(){ b.unwrap(); } // factory:allow-panic: invariant\n#[cfg(test)]\nmod t { fn z(){ q.unwrap(); } }\n' > "$d/z.rs"
 chk "panic flagged"          rust-panic-check.sh "{\"tool_input\":{\"file_path\":\"$d/y.rs\"}}" 2

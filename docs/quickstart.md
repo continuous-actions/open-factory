@@ -37,6 +37,8 @@ claude   # or codex, cursor, gemini, or Copilot in your editor
 ```
 Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in crates/platform. It must not affect crates/core."* The factory will inspect the repo, plan, implement, run the checks, have independent reviewers look at the change and report what it ran and what it could not verify.
 
+**Already have a codebase with old `unwrap()` calls?** The hooks only flag lines the agent changes, so old code never blocks it. For the CI and pre-commit gate, use `bash scripts/factory-check.sh --changed` instead of the default `--all`: it scans only the lines you changed since `main`. Fmt and clippy still cover the whole project (add `--quick` to skip clippy until the old code is clean). In CI, check out with `fetch-depth: 0`.
+
 ## What you should see
 - Your tool reads `AGENTS.md` (Claude Code via `CLAUDE.md`, Gemini CLI via `GEMINI.md`), then typically works through the three skills in order: `understand-plan`, `implement-verify`, `audit-deliver`.
 - Read-only subagents (researcher, reviewers) are spawned for exploration and review.

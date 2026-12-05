@@ -1,5 +1,21 @@
 # Running unattended
 
+## Overnight safety, in one picture
+
+```mermaid
+flowchart TB
+    S["🌙 You start a run"] --> L["⏱️ Capped by turns and spend"]
+    L --> W["Agent works on its own branch"]
+    W --> C["🧪 Checks run"]
+    C --> R["🕵️ Reviewer checks the change"]
+    R --> P["📬 Pull request opened"]
+    P --> M{"🔐 Protected main"}
+    M -->|you approve| Done["✅ Merged"]
+    M -->|not approved| Wait["⏸️ Waits for you in the morning"]
+```
+
+If anything goes wrong, the worst case is an open pull request you do not merge.
+
 Before leaving a run alone, answer five questions (from the Claude Code [best practices](https://code.claude.com/docs/en/best-practices#let-claude-run-without-you)):
 
 1. **Does it know what done looks like?** Give a spec, a goal condition, or a failing test to turn green.

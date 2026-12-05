@@ -34,7 +34,10 @@ for c in cmds:
         if not (root/ref).is_file(): errs.append(f"settings.json references missing {ref}")
 hooks = {str(p.relative_to(root)) for p in root.glob(".claude/hooks/*.sh")}
 used = {ref for c in cmds for ref in re.findall(r"\.claude/hooks/[\w.-]+\.sh", c)}
-for h in sorted(hooks - used): errs.append(f"{h} is not wired in settings.json")
+# agent-scoped hooks are wired in an agent's own frontmatter instead
+agent_text = "".join(a.read_text() for a in root.glob(".claude/agents/*.md"))
+for h in sorted(hooks - used):
+    if h not in agent_text: errs.append(f"{h} is not wired in settings.json or an agent's frontmatter")
 if "Read(./.env)" not in settings.get("permissions", {}).get("deny", []): errs.append("settings.json must deny reading .env")
 # unattended-run settings fragment: valid JSON, sandboxed, and it must not loosen the kit's permissions
 frag_path = root/"docs/examples/unattended-settings.json"

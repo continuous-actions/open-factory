@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2015  # ok/bad always return 0, so A && ok || bad is a safe if/else here
+# Fixture-based tests for .claude/hooks/*. Usage: bash tests/hooks/run.sh
+# Feeds sample hook JSON on stdin (as Claude Code does) and asserts exit code and stderr.
+# Exit 2 = blocking error (stderr goes to Claude); 0 = allow.
+# `known` cases document current limitations: they never fail the run, they just report.
+set -u
+T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$T/../.." && pwd)"
+H="$ROOT/.claude/hooks"
+FX="$T/fixtures"
+fail=0 pass=0
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/hooktest.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+# copy fixtures outside any tests/ dir (the hook exempts paths containing /tests/)
+cp -R "$FX" "$tmp/fx"; FX="$tmp/fx"
+
+# run <hook> <json> [VAR=val ...] -> sets rc, err
+run() {
+  local hook=$1 json=$2; shift 2
+  err=$(printf '%s' "$json" | env CLAUDE_PROJECT_DIR="${PROJ:-/p}" "$@" bash "$H/$hook" 2>&1 >/dev/null); rc=$?
+}
+ok()  { pass=$((pass+1)); echo "ok    $1"; }
+bad() { fail=$((fail+1)); echo "FAIL  $1 ($2)"; }
+# t <name> <hook> <json> <want_rc> [stderr_regex] [VAR=val ...]
+t() {
+  local name=$1 hook=$2 json=$3 want=$4 re=${5:-}; shift 4; [ $# -gt 0 ] && shift
+  run "$hook" "$json" "$@"
+  if [ "$rc" != "$want" ]; then bad "$name" "rc=$rc want $want; stderr: $err"
+  elif [ -n "$re" ] && ! printf '%s' "$err" | grep -Eq "$re"; then bad "$name" "stderr lacks /$re/: $err"
+  elif [ -z "$re" ] && [ "$want" = 0 ] && [ -n "$err" ]; then bad "$name" "unexpected stderr: $err"
+  else ok "$name"; fi
+}
+known() { # known <name> <hook> <json> <current_rc> : documents current behaviour, never fails
+  run "$2" "$3"; echo "known $1 (rc=$rc; expected-ideal differs: see tests/hooks/README.md)"
+  [ "$rc" = "$4" ] || echo "      note: behaviour changed (now rc=$rc, was $4); update README"
+}
+
+# ---------------------------------------------------------------- secret-guard
+S=secret-guard.sh
+fp() { printf '{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$1"; }
+for p in /p/.env /p/.ENV /p/.env.local /p/.env.production /p/sub/dir/.env /p/.envrc /p/sub/.envrc /p/prod.env /p/.env.local.bak .env .env.local ".envrc" "C:/p/.env"; do
+  t "block path $p" $S "$(fp "$p")" 2 "\.env"
+done
+for p in /p/.env.example /p/.env.sample /p/.env.template /p/.ENV.EXAMPLE /p/environment.ts /p/src/dotenv.rs /p/envelope.md /p/docs/env.md; do
+  t "allow path $p" $S "$(fp "$p")" 0
+done
+known "backslash Windows path C:\\p\\.env.local is allowed (false negative)" $S '{"tool_input":{"file_path":"C:\\p\\.env.local"}}' 0
+t "secret inside .env.example still blocked" $S "{\"tool_input\":{\"file_path\":\"/p/.env.example\",\"content\":\"k=AKIAABCDEFGHIJKLMNOP\"}}" 2 "secret"
+t "notebook_path .env blocked" $S '{"tool_input":{"notebook_path":"/p/.env"}}' 2 "\.env"
+t "Read tool .env blocked"     $S '{"tool_name":"Read","tool_input":{"file_path":"/p/.env"}}' 2 "\.env"
+t "no tool_input allowed"      $S '{}' 0
+t "no file_path allowed"       $S '{"tool_input":{"command":"ls"}}' 0
+t "path with spaces blocked"   $S '{"tool_input":{"file_path":"/p/my dir/.env"}}' 2
+
+c() { printf '{"tool_input":{"file_path":"/p/a.rs","content":%s}}' "$(jq -Rn --arg s "$1" '$s')"; }
+AWS="AKIA$(printf 'ABCDEFGHIJKLMNOP')"
+GH="ghp_$(printf 'a%.0s' $(seq 36))"
+PAT="github_pat_$(printf 'a%.0s' $(seq 60))"
+SK="sk-ant-api03-$(printf 'a%.0s' $(seq 40))"
+SKP="sk-proj-$(printf 'a%.0s' $(seq 40))"
+SKL="sk_live_$(printf 'a%.0s' $(seq 20))"
+SLACK="xoxb-1234567890-abcdefghij"
+PEM="-----BEGIN RSA PRIVATE KEY-----"
+for pair in "aws:$AWS" "github token:$GH" "github pat:$PAT" "anthropic:$SK" "openai proj:$SKP" "stripe live:$SKL" "slack:$SLACK" "pem rsa:$PEM" "pem plain:-----BEGIN PRIVATE KEY-----" "pem openssh:-----BEGIN OPENSSH PRIVATE KEY-----"; do
+  t "secret in content: ${pair%%:*}" $S "$(c "key = ${pair#*:}")" 2 "secret"
+done
+t "secret mid-multiline blocked" $S "$(c "$(printf 'line1\nline2 %s\nline3' "$AWS")")" 2 "secret"
+for pair in "short sk-:sk-abc" "AKIA too short:AKIA123" "ghp too short:ghp_abc" "prose:the quick brown fox" "word task-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx:task-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "public key header:-----BEGIN PUBLIC KEY-----"; do
+  t "benign content: ${pair%%:*}" $S "$(c "${pair#*:}")" 0
+done
+t "new_string secret"     $S "{\"tool_input\":{\"file_path\":\"/p/a.rs\",\"new_string\":\"$AWS\"}}" 2 "secret"
+t "new_source secret"     $S "{\"tool_input\":{\"notebook_path\":\"/p/a.ipynb\",\"new_source\":\"$AWS\"}}" 2 "secret"
+t "multiedit secret"      $S "{\"tool_input\":{\"file_path\":\"/p/a.rs\",\"edits\":[{\"new_string\":\"ok\"},{\"new_string\":\"$AWS\"}]}}" 2 "secret"
+t "multiedit clean"       $S '{"tool_input":{"file_path":"/p/a.rs","edits":[{"new_string":"a"},{"new_string":"b"}]}}' 0
+t "old_string secret ignored (removal is fine)" $S "{\"tool_input\":{\"file_path\":\"/p/a.rs\",\"old_string\":\"$AWS\",\"new_string\":\"x\"}}" 0
+
+# fails closed when jq is missing: PATH holds only the basics, no jq
+nojq="$tmp/nojq"; mkdir -p "$nojq"
+for b in tr grep cat head awk sed env printf mktemp git; do p=$(command -v "$b" 2>/dev/null) && [ -n "$p" ] && ln -sf "$p" "$nojq/$b"; done
+BASH_BIN=$(command -v bash)
+err=$(printf '{"tool_input":{"file_path":"/p/.env"}}' | PATH="$nojq" "$BASH_BIN" "$H/secret-guard.sh" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q jq; then ok "secret-guard fails closed without jq"; else bad "secret-guard fails closed without jq" "rc=$rc $err"; fi
+err=$(printf '{"tool_input":{"file_path":"/p/a.rs"}}' | PATH="$nojq" "$BASH_BIN" "$H/rust-panic-check.sh" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 1 ] && printf '%s' "$err" | grep -q jq; then ok "rust-panic-check reports missing jq (non-blocking rc=1)"; else bad "rust-panic-check without jq" "rc=$rc $err"; fi
+if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1; then
+  mkdir -p "$tmp/nj/src"; printf '[package]\nname="p"\nversion="0.1.0"\nedition="2021"\n' > "$tmp/nj/Cargo.toml"; printf 'fn   main( ){ }\n' > "$tmp/nj/src/main.rs"; git -C "$tmp/nj" init -q >/dev/null 2>&1
+  err=$(printf '{}' | CLAUDE_PROJECT_DIR="$tmp/nj" bash "$H/fmt-check.sh" 2>&1 >/dev/null); rcj=$?
+  err=$(printf '{}' | CLAUDE_PROJECT_DIR="$tmp/nj" PATH="$nojq:$(dirname "$(command -v cargo)")" "$BASH_BIN" "$H/fmt-check.sh" 2>&1 >/dev/null); rc=$?
+  if [ "$rcj" != 0 ] && [ "$rc" = 0 ]; then ok "fmt-check skips silently without jq (and does check with jq)"; else bad "fmt-check without jq" "with jq rc=$rcj, without rc=$rc"; fi
+fi
+
+# ------------------------------------------------------------ rust-panic-check
+P=rust-panic-check.sh
+PROJ="$FX"
+rj() { printf '{"hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"%s"}}' "$1"; }
+for f in unwrap expect panic todo unimplemented; do
+  t "flags $f" $P "$(rj "$FX/$f.rs")" 2 "$f.rs:1"
+done
+for f in clean safe_alternatives allow_marker comments_only cfg_test_mod; do
+  t "allows $f" $P "$(rj "$FX/$f.rs")" 0
+done
+t "cfg(test) on non-mod item does not exempt following code" $P "$(rj "$FX/cfg_test_non_mod.rs")" 2 "cfg_test_non_mod.rs:3"
+touch "$FX/README.md"
+t "non-rust file ignored"          $P "$(rj "$FX/README.md")" 0
+t "missing file ignored"           $P "$(rj "$tmp/nope.rs")" 0
+t "no file_path ignored"           $P '{"tool_input":{}}' 0
+t "empty object ignored"           $P '{}' 0
+
+# path-based test exemptions (copy a violating file to each location)
+for rel in tests/a.rs crate/tests/it.rs benches/b.rs examples/e.rs src/tests.rs src/foo_test.rs src/foo_tests.rs; do
+  mkdir -p "$tmp/proj/$(dirname "$rel")"; cp "$FX/unwrap.rs" "$tmp/proj/$rel"
+  err=$(printf '%s' "$(rj "$tmp/proj/$rel")" | CLAUDE_PROJECT_DIR="$tmp/proj" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+  if [ "$rc" = 0 ]; then ok "exempt path $rel"; else bad "exempt path $rel" "rc=$rc $err"; fi
+done
+mkdir -p "$tmp/proj/src"; cp "$FX/unwrap.rs" "$tmp/proj/src/lib.rs"
+err=$(printf '%s' "$(rj "$tmp/proj/src/lib.rs")" | CLAUDE_PROJECT_DIR="$tmp/proj" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 2 ]; then ok "production path src/lib.rs flagged"; else bad "production path flagged" "rc=$rc"; fi
+# a project that itself lives under a dir named tests/ must still be checked relative to the project root
+mkdir -p "$tmp/tests/proj/src"; cp "$FX/unwrap.rs" "$tmp/tests/proj/src/lib.rs"
+err=$(printf '%s' "$(rj "$tmp/tests/proj/src/lib.rs")" | CLAUDE_PROJECT_DIR="$tmp/tests/proj" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 2 ]; then ok "project root under tests/ dir still flagged"; else bad "project root under tests/ dir" "rc=$rc (exemption matched outside the project root)"; fi
+
+PROJ=/p
+# stderr lists every hit, with file:line
+printf 'fn a() { x.unwrap(); }\nfn b() { y.expect("z"); }\n' > "$tmp/two.rs"
+PROJ="$tmp" run $P "$(rj "$tmp/two.rs")"; [ "$(printf '%s\n' "$err" | grep -c 'two.rs:')" = 2 ] && ok "two hits listed" || bad "two hits listed" "$err"
+
+# ---- known limitations (documented, non-failing)
+known "cfg(test) + other attribute + mod is not exempted (false positive)" $P "$(rj "$FX/cfg_test_attr_between.rs")" 2
+known "production code after a cfg(test) mod is never scanned (false negative)" $P "$(rj "$FX/prod_after_test_mod.rs")" 0
+known "trailing // comment after code is flagged (false positive)" $P "$(rj "$FX/trailing_comment.rs")" 2
+known "/* block comment */ is flagged (false positive)" $P "$(rj "$FX/block_comment.rs")" 2
+known "string literal containing .unwrap() is flagged (false positive)" $P "$(rj "$FX/string_literal.rs")" 2
+
+# ------------------------------------------------------------------- fmt-check
+F=fmt-check.sh
+stopj='{"hook_event_name":"Stop","stop_hook_active":false}'
+if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command -v git >/dev/null; then
+  mk() { # mk <dir>: fresh cargo+git project with one commit
+    mkdir -p "$1/src"; ( cd "$1" && git init -q . && git config user.email t@t && git config user.name t &&
+      printf '[package]\nname="p"\nversion="0.1.0"\nedition="2021"\n' > Cargo.toml && printf 'fn main() {}\n' > src/main.rs &&
+      git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1; git -C "$1" rev-parse HEAD >/dev/null 2>&1 || { echo "FAIL  setup: could not commit in $1"; fail=$((fail+1)); }; }
+  rf() { err=$(printf '%s' "${2:-$stopj}" | env CLAUDE_PROJECT_DIR="$1" ${3:+"$3"} bash "$H/$F" 2>&1 >/dev/null); rc=$?; }
+  chkf() { # chkf <name> <dir> <want> [re] [json] [ENV=val]
+    rf "$2" "${5:-}" "${6:-}"
+    if [ "$rc" != "$3" ]; then bad "$1" "rc=$rc want $3; $err"
+    elif [ -n "${4:-}" ] && ! printf '%s' "$err" | grep -Eq "$4"; then bad "$1" "stderr lacks /$4/: $err"
+    else ok "$1"; fi; }
+  mk "$tmp/c1"
+  chkf "fmt: clean tree passes" "$tmp/c1" 0
+  printf 'fn   main( ){ }\n' > "$tmp/c1/src/main.rs"
+  chkf "fmt: unformatted change blocks" "$tmp/c1" 2 "cargo fmt --check"
+  chkf "fmt: stop_hook_active=true never loops" "$tmp/c1" 0 "" '{"stop_hook_active":true}'
+  mkdir -p "$tmp/c1/src/bin"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/bin/new.rs"; printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
+  chkf "fmt: untracked unformatted .rs blocks" "$tmp/c1" 2 "cargo fmt --check"
+  rm -r "$tmp/c1/src/bin"
+  mk "$tmp/c2"; printf 'fn   main( ){ }\n' > "$tmp/c2/src/main.rs"; ( cd "$tmp/c2" && git -c commit.gpgsign=false commit -qam bad ) >/dev/null 2>&1
+  chkf "fmt: committed-but-unformatted with no pending .rs change is skipped" "$tmp/c2" 0
+  mk "$tmp/c3"; printf 'notes\n' > "$tmp/c3/NOTES.md"
+  chkf "fmt: non-rust change skipped" "$tmp/c3" 0
+  mkdir -p "$tmp/c4"; printf 'fn   x( ){ }\n' > "$tmp/c4/a.rs"
+  chkf "fmt: no Cargo.toml skipped" "$tmp/c4" 0
+  chkf "fmt: bad CLAUDE_PROJECT_DIR does not block" "$tmp/does-not-exist" 0
+  mk "$tmp/c5"; printf 'fn main() {\n    let _x = 1;\n}\n' > "$tmp/c5/src/main.rs"
+  chkf "fmt: formatted change passes" "$tmp/c5" 0
+  if cargo clippy --version >/dev/null 2>&1; then
+    printf 'fn main() {\n    let v = vec![1];\n    let _n = v.len() == 0;\n}\n' > "$tmp/c5/src/main.rs"
+    chkf "fmt: STOP_CHECKS=clippy blocks on warnings" "$tmp/c5" 2 "cargo clippy" "" OPEN_FACTORY_STOP_CHECKS=clippy
+    chkf "fmt: clippy not run by default" "$tmp/c5" 0
+  else echo "skip  clippy cases (clippy not installed)"; fi
+  printf 'fn main() {}\n\n#[test]\nfn fails() {\n    assert_eq!(1, 2);\n}\n' > "$tmp/c5/src/main.rs"
+  chkf "fmt: STOP_CHECKS=test blocks on failing test" "$tmp/c5" 2 "cargo test" "" OPEN_FACTORY_STOP_CHECKS=test
+  chkf "fmt: unknown STOP_CHECKS entry ignored" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=bogus
+  mkdir -p "$tmp/sp ace dir"; mk "$tmp/sp ace dir/p"; printf 'fn   m( ){ }\n' > "$tmp/sp ace dir/p/src/main.rs"
+  chkf "fmt: project path with spaces" "$tmp/sp ace dir/p" 2 "cargo fmt --check"
+else echo "skip  fmt-check cargo cases (cargo/rustfmt/git not available)"; fi
+
+# ------------------------------------------------------------ settings wiring
+SJ="$ROOT/.claude/settings.json"
+jq -e . "$SJ" >/dev/null && ok "settings.json is valid JSON" || bad "settings.json valid" "parse error"
+while IFS=$'\t' read -r ev matcher cmd; do
+  script=$(printf '%s' "$cmd" | sed -E 's/.*\/(\.claude\/hooks\/[A-Za-z0-9_.-]+\.sh).*/\1/')
+  if [ -f "$ROOT/$script" ]; then ok "wiring: $ev ($matcher) -> $script exists"; else bad "wiring: $ev" "missing $script"; fi
+  case "$ev" in PreToolUse|PostToolUse|Stop) ok "wiring: $ev is a supported event";; *) bad "wiring: event $ev" "unsupported";; esac
+done < <(jq -r '.hooks | to_entries[] | .key as $e | .value[] | (.matcher // "-") as $m | .hooks[] | [$e,$m,.command] | @tsv' "$SJ")
+for h in "$H"/*.sh; do
+  jq -e --arg n "$(basename "$h")" '[.. | .command? // empty] | any(contains($n))' "$SJ" >/dev/null && ok "wiring: $(basename "$h") is registered" || bad "wiring: $(basename "$h")" "script not referenced in settings.json"
+done
+jq -e '.hooks.PreToolUse[0].matcher | test("Read") and test("Edit") and test("Write") and test("MultiEdit") and test("NotebookEdit")' "$SJ" >/dev/null \
+  && ok "wiring: secret-guard matcher covers Read/Edit/Write/MultiEdit/NotebookEdit" || bad "wiring: secret-guard matcher" "tool missing"
+# the registered command string runs under bash with a spaced project dir
+mkdir -p "$tmp/my proj/.claude/hooks"; cp "$H"/*.sh "$tmp/my proj/.claude/hooks/"
+cmd=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$SJ")
+err=$(printf '{"tool_input":{"file_path":"/x/.env"}}' | CLAUDE_PROJECT_DIR="$tmp/my proj" bash -c "$cmd" 2>&1 >/dev/null); rc=$?
+[ "$rc" = 2 ] && ok "wiring: registered command runs from a spaced CLAUDE_PROJECT_DIR" || bad "wiring: spaced project dir" "rc=$rc $err"
+
+# ---------------------------------------------------------------------- hygiene
+for h in "$H"/*.sh; do
+  bash -n "$h" && ok "syntax $(basename "$h")" || bad "syntax $(basename "$h")" "bash -n failed"
+  head -1 "$h" | grep -q '^#!/usr/bin/env bash' && ok "shebang $(basename "$h")" || bad "shebang $(basename "$h")" "expected #!/usr/bin/env bash"
+  ! grep -q $'\r' "$h" && ok "LF endings $(basename "$h")" || bad "LF endings $(basename "$h")" "CRLF found (breaks bash on Windows checkouts)"
+done
+
+echo; echo "$pass passed, $fail failed"
+[ "$fail" = 0 ]

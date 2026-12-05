@@ -1,0 +1,13 @@
+[package]
+name = "task-board"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+task-board-core.workspace = true
+task-board-platform.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

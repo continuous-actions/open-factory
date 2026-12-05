@@ -106,7 +106,18 @@ scope() {
     done < <(printf '%s' "$meta" | jq -r '.packages[] | [.name, (.manifest_path | sub("/Cargo.toml$"; ""))] | @tsv' | awk -F'\t' '{print length($2) "\t" $0}' | sort -n | cut -f2-)
     if [ -z "$found" ]; then all=1; else case " $pk " in *" $found "*) ;; *) pk="$pk $found";; esac; fi
   done
-  if [ "$all" = 1 ] || [ -z "$pk" ]; then echo "--workspace"; else for p in $pk; do printf -- '-p %s ' "$p"; done; fi
+  if [ "$all" = 1 ] || [ -z "$pk" ]; then echo "--workspace"; return; fi
+  # Add the workspace crates that depend on a changed crate (directly or not), so a breaking change is caught
+  # where it lands. Needs the dependency graph; offline so a missing registry cannot stall the hook.
+  if full=$(cargo metadata --offline --format-version 1 2>/dev/null); then
+    more=$(printf '%s' "$full" | jq -r --arg names "$pk" '
+      . as $m | ($m.workspace_members) as $ws
+      | ([$m.packages[] | select(.name as $n | ($names | split(" ") | index($n))) | .id]) as $start
+      | def grow($s): ([$m.resolve.nodes[] | select(.id as $i | ($ws | index($i)) and ($s | index($i) | not) and (any(.dependencies[]; . as $d | $s | index($d)))) | .id]) as $n
+          | if ($n | length) == 0 then $s else grow($s + $n) end;
+        grow($start) as $all | [$m.packages[] | select(.id as $i | $all | index($i)) | .name] | join(" ")' 2>/dev/null) && [ -n "$more" ] && pk=" $more"
+  fi
+  for p in $pk; do printf -- '-p %s ' "$p"; done
 }
 if [ "$checks" = "none" ]; then checks=""; fi
 [ -z "$checks" ] && exit 0
@@ -120,7 +131,10 @@ for c in $checks; do
       tb=""; for c2 in timeout gtimeout; do command -v "$c2" >/dev/null && "$c2" --version 2>/dev/null | grep -q GNU && { tb=$c2; break; }; done
       # shellcheck disable=SC2086
       if [ -n "$tb" ]; then out=$("$tb" "$tmo" cargo test -q $sc 2>&1); rc=$?; else out=$(cargo test -q $sc 2>&1); rc=$?; fi
-      if [ "$rc" = 124 ]; then echo "open-factory hook: cargo test exceeded ${tmo}s, so it was not enforced at stop; run it yourself and report the result" >&2
+      if [ "$rc" = 124 ]; then
+        msg="cargo test exceeded ${tmo}s. Run only the tests for what you changed (cargo test -p <crate> <name>) and report the result, or raise OPEN_FACTORY_STOP_TIMEOUT, or set OPEN_FACTORY_STOP_CHECKS=none to stop the hook running tests."
+        # Tell the agent once (exit 2 shows stderr); on the retry let it finish so a slow suite cannot trap it.
+        if [ "$active" = "true" ]; then echo "open-factory hook: $msg It was not enforced." >&2; else rm -f "$cnt"; echo "$msg" >&2; exit 2; fi
       elif [ "$rc" != 0 ]; then block "cargo test" "$out"; fi;;
   esac
 done

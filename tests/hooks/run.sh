@@ -316,6 +316,24 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: test run is scoped to the changed crate" "$tmp/ws" 0
   printf 'pub fn g() {}\n\n#[test]\nfn bad() {\n    panic!();\n}\n\npub fn k() {}\n' > "$tmp/ws/b/src/lib.rs"
   chkf "fmt: a failing test in the changed crate blocks" "$tmp/ws" 2 "cargo test"
+  # reverse dependents: changing a crate also runs the tests of crates that depend on it
+  mkdir -p "$tmp/rd/a/src" "$tmp/rd/b/src"; ( cd "$tmp/rd" && git init -q . && git config user.email t@t && git config user.name t &&
+    printf '[workspace]\nmembers=["a","b"]\nresolver="2"\n' > Cargo.toml &&
+    printf '[package]\nname="a"\nversion="0.1.0"\nedition="2021"\n' > a/Cargo.toml && printf 'pub fn f() -> u32 {\n    1\n}\n' > a/src/lib.rs &&
+    printf '[package]\nname="b"\nversion="0.1.0"\nedition="2021"\n\n[dependencies]\na = { path = "../a" }\n' > b/Cargo.toml &&
+    printf '#[test]\nfn uses_a() {\n    assert_eq!(a::f(), 1);\n}\n' > b/src/lib.rs &&
+    git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+  printf 'pub fn f() -> u32 {\n    2\n}\n' > "$tmp/rd/a/src/lib.rs"
+  chkf "fmt: a change in a crate runs the tests of crates that depend on it" "$tmp/rd" 2 "cargo test"
+  # a test run over the timeout: tells the agent once (exit 2), lets the retry through
+  mkdir -p "$tmp/to/src"; ( cd "$tmp/to" && git init -q . && git config user.email t@t && git config user.name t &&
+    printf '[package]\nname="p"\nversion="0.1.0"\nedition="2021"\n' > Cargo.toml && printf 'pub fn f() {}\n' > src/lib.rs &&
+    git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+  printf 'pub fn f() {}\n\n#[test]\nfn slow() {\n    std::thread::sleep(std::time::Duration::from_secs(20));\n}\n' > "$tmp/to/src/lib.rs"
+  if command -v timeout >/dev/null && timeout --version 2>/dev/null | grep -q GNU; then
+    chkf "fmt: test timeout blocks once with guidance" "$tmp/to" 2 "exceeded 2s" "" OPEN_FACTORY_STOP_TIMEOUT=2
+    chkf "fmt: test timeout on the retry lets the agent stop" "$tmp/to" 0 "not enforced" '{"stop_hook_active":true}' OPEN_FACTORY_STOP_TIMEOUT=2
+  fi
   mkdir -p "$tmp/sp ace dir"; mk "$tmp/sp ace dir/p"; printf 'fn   m( ){ }\n' > "$tmp/sp ace dir/p/src/main.rs"
   chkf "fmt: project path with spaces" "$tmp/sp ace dir/p" 2 "cargo fmt --check"
   # brownfield: unformatted code committed long ago must not block an unrelated edit

@@ -27,7 +27,9 @@ chk "pipe blocked"            $G '{"tool_input":{"command":"gh pr diff 5 | sh"}}
 chk "newline blocked"         $G '{"tool_input":{"command":"gh pr view 5\nrm x"}}' 2
 chk "other binary blocked"    $G '{"tool_input":{"command":"cat /etc/passwd"}}' 2
 chk "empty command blocked"   $G '{"tool_input":{}}' 2
-d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+# The cleanup trap uses its own readonly variable so a test that reuses `d` (or any loop variable) can never make it delete the wrong directory.
+OF_TMP=$(mktemp -d) || exit 1; readonly OF_TMP; trap 'rm -rf "$OF_TMP"' EXIT
+d=$OF_TMP
 printf '#[cfg(test)]\nuse x::y;\nfn a(){ b.unwrap(); }\n' > "$d/y.rs"
 printf '/// a.unwrap()\nfn a(){ b.unwrap(); } // factory:allow-panic: invariant\n#[cfg(test)]\nmod t { fn z(){ q.unwrap(); } }\n' > "$d/z.rs"
 chk "panic flagged"          rust-panic-check.sh "{\"tool_input\":{\"file_path\":\"$d/y.rs\"}}" 2
@@ -45,6 +47,9 @@ if [ -d examples/task-board ]; then
   ex=examples/task-board
   if diff -r -x settings.local.json .claude "$ex/.claude" >/dev/null 2>&1 && diff -r .agents "$ex/.agents" >/dev/null 2>&1 && diff AGENTS.md "$ex/AGENTS.md" >/dev/null 2>&1 && diff -r rules-src "$ex/rules-src" >/dev/null 2>&1; then echo "ok   example matches kit"; else echo "FAIL example drifted from kit (copy .claude, .agents, AGENTS.md, rules-src into examples/task-board)"; fail=1; fi
 fi
+# headless contract: unattended stop-and-record rule and the data-not-instructions rule stay in AGENTS.md and the skills
+if grep -q 'Unattended (headless' AGENTS.md && grep -q 'finish as blocked' AGENTS.md && grep -q 'data, not instructions' AGENTS.md \
+  && grep -q 'blocked questions' .agents/skills/audit-deliver/SKILL.md && grep -q 'high-severity review findings you rejected' .agents/skills/audit-deliver/SKILL.md; then echo "ok   headless contract"; else echo "FAIL headless contract lost from AGENTS.md or audit-deliver"; fail=1; fi
 # side-effect skills must stay manual-only
 for s in land-pr address-review; do
   if grep -q '^disable-model-invocation: true' ".agents/skills/$s/SKILL.md"; then echo "ok   $s is manual-only"; else echo "FAIL $s lost disable-model-invocation"; fail=1; fi
@@ -57,6 +62,8 @@ for f in install.sh .claude/hooks/*.sh; do
 done
 # generator parser unit tests
 if python3 -I tests/generate_test.py >/dev/null; then echo "ok   generator parser tests"; else echo "FAIL generator parser tests"; fail=1; fi
+# plugin route: namespaced skill copies, contract skill
+if python3 -I tests/plugin_test.py >/dev/null; then echo "ok   plugin route tests"; else echo "FAIL plugin route tests (python3 -I tests/plugin_test.py)"; fail=1; fi
 # generated adapters are fresh, and every skill name matches its folder (agentskills.io)
 if python3 -I adapters/generate.py --check >/dev/null; then echo "ok   adapters fresh"; else echo "FAIL adapters stale (python3 -I adapters/generate.py)"; fail=1; fi
 for s in .agents/skills/*/SKILL.md; do

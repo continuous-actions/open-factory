@@ -1,6 +1,6 @@
 ---
 name: wasm-specialist
-description: Read-only audit of WASM and cross-platform compatibility (wasm32-unknown-unknown, native targets, async/runtime and dependency constraints).
+description: "Read-only audit of WASM and cross-platform compatibility (wasm32-unknown-unknown, native targets, async/runtime and dependency constraints)."
 tools: Read, Glob, Grep, Bash
 model: sonnet
 effort: high

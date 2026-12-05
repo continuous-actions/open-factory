@@ -1,6 +1,6 @@
 ---
 name: audit-deliver
-description: Step 3 of the factory (audit, deliver). Use before declaring significant work done: independent review, fixes, concise report.
+description: "Step 3 of the factory (audit, deliver). Use before declaring significant work done: independent review, fixes, concise report."
 ---
 1. Spawn read-only reviewers in parallel as relevant: `adversarial-reviewer`, `security-auditor`, `wasm-specialist`. They must not be the author.
 2. Validate each finding yourself; fix real ones; reject false positives with a reason; re-verify.

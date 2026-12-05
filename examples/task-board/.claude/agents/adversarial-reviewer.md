@@ -1,6 +1,6 @@
 ---
 name: adversarial-reviewer
-description: Independent read-only reviewer that did not author the code. Use for significant changes before delivery to find defects the author missed.
+description: "Independent read-only reviewer that did not author the code. Use for significant changes before delivery to find defects the author missed."
 tools: Read, Glob, Grep
 model: opus
 effort: xhigh

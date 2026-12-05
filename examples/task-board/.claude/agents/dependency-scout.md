@@ -1,6 +1,6 @@
 ---
 name: dependency-scout
-description: Cheap read-only lookups: which crates and versions a workspace uses, where an item is defined, whether a link or file exists. Use for simple fact-finding that needs no judgment.
+description: "Cheap read-only lookups: which crates and versions a workspace uses, where an item is defined, whether a link or file exists. Use for simple fact-finding that needs no judgment."
 tools: Read, Glob, Grep
 model: haiku
 effort: low

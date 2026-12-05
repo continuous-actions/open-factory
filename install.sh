@@ -1,27 +1,71 @@
 #!/usr/bin/env bash
-# Install the Open Factory kit into a target Rust project.
-# Usage: ./install.sh [target-dir]   (default: current directory)
+# Install the Open Factory kit into a target project.
+# Usage: ./install.sh [--tool claude,codex,cursor,gemini,copilot|all|auto] [target-dir]
 # Never overwrites: existing files are kept and the kit's version is written beside them as *.factory-new.
 set -euo pipefail
 src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-dst="$(cd "${1:-.}" && pwd)"
+tools=auto; dst=.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tool) tools="${2:?--tool needs a value}"; shift 2;;
+    --tool=*) tools="${1#--tool=}"; shift;;
+    -h|--help) sed -n 2,4p "$0"; exit 0;;
+    -*) echo "unknown option: $1" >&2; exit 1;;
+    *) dst="$1"; shift;;
+  esac
+done
+dst="$(cd "$dst" && pwd)"
 [ "$src" = "$dst" ] && { echo "Target is the kit itself; pass a project directory." >&2; exit 1; }
-command -v jq >/dev/null || { echo "error: jq is required by the hooks; install it and re-run." >&2; exit 1; }
-copy() { # rel path
-  local rel="$1" out="$dst/$1"
+
+if [ "$tools" = auto ]; then
+  tools=""
+  for t in claude codex cursor gemini; do
+    if command -v "$t" >/dev/null 2>&1 || [ -d "$dst/.$t" ]; then tools="$tools,$t"; fi
+  done
+  [ -d "$dst/.github" ] && [ -d "$dst/.github/instructions" ] && tools="$tools,copilot"
+  tools="${tools#,}"; [ -n "$tools" ] || tools=claude
+  echo "auto-detected tools: $tools"
+elif [ "$tools" = all ]; then tools=claude,codex,cursor,gemini,copilot; fi
+IFS=, read -r -a tool_list <<< "$tools"
+for t in "${tool_list[@]}"; do
+  case "$t" in claude|codex|cursor|gemini|copilot) ;; *) echo "unknown tool: $t (use claude,codex,cursor,gemini,copilot,all,auto)" >&2; exit 1;; esac
+done
+has() { local t; for t in "${tool_list[@]}"; do [ "$t" = "$1" ] && return 0; done; return 1; }
+
+copy() { # kit-relative source path, target-relative path
+  local rel="$1" out="$dst/$2"
   mkdir -p "$(dirname "$out")"
   if [ -e "$out" ] || [ -L "$out" ]; then
-    if cmp -s "$src/$rel" "$out"; then echo "unchanged $rel"
-    else cp "$src/$rel" "$out.factory-new"; echo "kept existing $rel (kit version: $rel.factory-new, merge by hand)"; fi
-  else cp "$src/$rel" "$out"; echo "installed $rel"; fi
+    if cmp -s "$src/$rel" "$out"; then echo "unchanged $2"
+    else cp "$src/$rel" "$out.factory-new"; echo "kept existing $2 (kit version: $2.factory-new, merge by hand)"; fi
+  else cp "$src/$rel" "$out"; echo "installed $2"; fi
 }
-for f in CLAUDE.md .claude/settings.json; do copy "$f"; done
-(cd "$src" && find .claude/agents .claude/skills .claude/hooks .claude/rules -type f) | while read -r f; do copy "$f"; done
-chmod +x "$dst"/.claude/hooks/*.sh 2>/dev/null || true
-touch "$dst/.gitignore"
-if ! grep -qxF '.claude/settings.local.json' "$dst/.gitignore"; then
-  # ensure the last line ends with a newline before appending, so we never glue onto an existing entry
-  [ -s "$dst/.gitignore" ] && [ -n "$(tail -c1 "$dst/.gitignore")" ] && printf '\n' >> "$dst/.gitignore"
-  echo '.claude/settings.local.json' >> "$dst/.gitignore"
+copy_tree() { # kit-relative dir, target-relative prefix ("" for same)
+  local dir="$1" prefix="$2" f
+  while read -r f; do copy "$dir/$f" "$prefix$f"; done < <(cd "$src/$dir" && find . -type f | sed 's#^\./##')
+}
+
+if has claude && ! command -v jq >/dev/null; then echo "error: jq is required by the Claude Code hooks; install it and re-run." >&2; exit 1; fi
+
+# Portable core, always installed
+copy AGENTS.md AGENTS.md
+copy_tree .agents ".agents/"
+copy_tree rules-src "rules-src/"
+
+if has claude; then
+  copy CLAUDE.md CLAUDE.md
+  copy .claude/settings.json .claude/settings.json
+  for d in agents skills hooks rules; do copy_tree ".claude/$d" ".claude/$d/"; done
+  chmod +x "$dst"/.claude/hooks/*.sh 2>/dev/null || true
+  touch "$dst/.gitignore"
+  if ! grep -qxF '.claude/settings.local.json' "$dst/.gitignore"; then
+    # make sure the last line ends with a newline so we never glue onto an existing entry
+    [ -s "$dst/.gitignore" ] && [ -n "$(tail -c1 "$dst/.gitignore")" ] && printf '\n' >> "$dst/.gitignore"
+    echo '.claude/settings.local.json' >> "$dst/.gitignore"
+  fi
 fi
-echo "Done. Start Claude Code in $dst and describe what you want built."
+has codex   && copy_tree dist/codex/.codex ".codex/"
+has cursor  && copy_tree dist/cursor/.cursor ".cursor/"
+has gemini  && { copy dist/gemini/GEMINI.md GEMINI.md; copy_tree dist/gemini/.gemini ".gemini/"; }
+has copilot && copy_tree dist/copilot/.github ".github/"
+echo "Done ($tools). Hook guards are enforced for Claude Code only; other tools get instructions, skills and agents."

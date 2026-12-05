@@ -33,6 +33,43 @@ if diff -r .claude/agents examples/task-board/.claude/agents >/dev/null 2>&1 || 
 for f in install.sh .claude/hooks/*.sh; do
   if [ "$(git ls-files -s "$f" | cut -c1-6)" = 100755 ] || [ ! -d .git ]; then echo "ok   exec $f"; else echo "FAIL exec bit $f"; fail=1; fi
 done
+# generated adapters are fresh, and every skill name matches its folder (agentskills.io)
+if python3 -I adapters/generate.py --check >/dev/null; then echo "ok   adapters fresh"; else echo "FAIL adapters stale (python3 -I adapters/generate.py)"; fail=1; fi
+for s in .agents/skills/*/SKILL.md; do
+  n=$(sed -n 's/^name: *//p' "$s" | head -1)
+  if [ "$n" = "$(basename "$(dirname "$s")")" ]; then echo "ok   skill name $n"; else echo "FAIL skill name mismatch $s"; fail=1; fi
+done
+# generated frontmatter descriptions must be quoted (they contain ": ")
+for f in .claude/agents/*.md dist/gemini/.gemini/agents/*.md dist/copilot/.github/agents/*.md; do
+  if grep -q '^description: "' "$f"; then echo "ok   quoted description $f"; else echo "FAIL unquoted description $f"; fail=1; fi
+done
+# strict YAML parse of all frontmatter when PyYAML is available
+if python3 -I -c 'import yaml' 2>/dev/null; then
+  if python3 -I - <<'PY'
+import os, sys, yaml
+bad = 0
+for top in ('.agents', 'agents-src', 'rules-src', '.claude', 'dist', 'examples'):
+    for dp, _, fs in os.walk(top):
+        for fn in fs:
+            if not fn.endswith(('.md', '.mdc')):
+                continue
+            f = os.path.join(dp, fn)
+            s = open(f, encoding='utf-8').read()
+            if not s.startswith('---\n'):
+                continue
+            head = s.split('---\n', 2)[1]
+            if fn.endswith('.mdc'):  # Cursor writes unquoted glob lists, which strict YAML rejects
+                head = '\n'.join(l for l in head.splitlines() if not l.startswith('globs:'))
+            try: yaml.safe_load(head)
+            except Exception as e: print('bad yaml', f, e); bad = 1
+sys.exit(bad)
+PY
+  then echo "ok   strict yaml frontmatter"; else echo "FAIL strict yaml frontmatter"; fail=1; fi
+else echo "skip strict yaml (no PyYAML)"; fi
+# multi-tool install
+m="$d/multi"; mkdir -p "$m"
+if bash install.sh --tool codex,cursor,gemini,copilot "$m" >/dev/null 2>&1 && [ -f "$m/AGENTS.md" ] && [ -f "$m/.agents/skills/land-pr/SKILL.md" ] && [ -f "$m/.codex/agents/pr-reviewer.toml" ] && [ -f "$m/.cursor/rules/rust.mdc" ] && [ -f "$m/GEMINI.md" ] && [ -f "$m/.github/agents/pr-reviewer.agent.md" ] && [ ! -e "$m/.claude" ]; then echo "ok   multi-tool install"; else echo "FAIL multi-tool install"; fail=1; fi
+if bash install.sh --tool bogus "$m" >/dev/null 2>&1; then echo "FAIL bogus tool accepted"; fail=1; else echo "ok   bogus tool rejected"; fi
 # installer
 t="$d/target dir"; mkdir -p "$t"
 if bash install.sh "$t" >/dev/null 2>&1 && [ -x "$t/.claude/hooks/secret-guard.sh" ] && [ -f "$t/CLAUDE.md" ]; then echo "ok   install"; else echo "FAIL install"; fail=1; fi

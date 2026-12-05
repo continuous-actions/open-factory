@@ -2,17 +2,9 @@
 
 ## Overnight safety, in one picture
 
-```mermaid
-flowchart TB
-    S["🌙 You start a run"] --> L["⏱️ Capped by turns and spend"]
-    L --> W["Agent works on its own branch"]
-    W --> C["🧪 Checks run"]
-    C --> R["🕵️ Reviewer checks the change"]
-    R --> P["📬 Pull request opened"]
-    P --> M{"🔐 Protected main<br/>(your repo setting)"}
-    M -->|you approve| Done["✅ Merged"]
-    M -->|not approved| Wait["⏸️ Waits for you in the morning"]
-```
+![Overnight run: capped, works on its own branch, checks, review, pull request, and a protected main waits for your approval](../assets/diagrams/overnight.png)
+
+<sub>Source: [`assets/diagrams/overnight.mmd`](../assets/diagrams/overnight.mmd)</sub>
 
 With `main` protected and the agent limited to a feature branch, a bad run cannot merge itself, so usually you just close the pull request. It can still run any command you allowed and spend up to your cap, so keep production credentials out and use a sandbox.
 

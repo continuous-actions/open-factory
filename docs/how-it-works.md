@@ -2,22 +2,9 @@
 
 ## The flow at a glance
 
-```mermaid
-sequenceDiagram
-    actor You
-    participant Lead as Lead agent
-    participant Helpers as Builders and scouts
-    participant Checks as Guards and checks
-    participant Review as Independent reviewers
-    You->>Lead: "Please build X"
-    Lead->>Helpers: Explore, then build in parallel
-    Helpers-->>Lead: Code, tests, findings
-    Lead->>Checks: Format, lint, test
-    Checks-->>Lead: Pass, or fix and retry
-    Lead->>Review: Here is the change. Try to break it
-    Review-->>Lead: Problems, or all clear
-    Lead-->>You: Pull request and honest report
-```
+![How a request flows from you to the lead agent, builders, checks and reviewers and back](../assets/diagrams/crew.png)
+
+<sub>Source: [`assets/diagrams/crew.mmd`](../assets/diagrams/crew.mmd)</sub>
 
 In plain words: the lead plans and delegates, the helpers do the work, automatic checks keep things tidy, and reviewers who did not write the code look for mistakes before you see anything.
 

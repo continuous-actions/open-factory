@@ -22,7 +22,7 @@ cnt="${TMPDIR:-/tmp}/open-factory-stop-$(printf '%s' "$PWD" | cksum | cut -d' ' 
 n=$(cat "$cnt" 2>/dev/null || echo 0)
 block() { echo $((n + 1)) > "$cnt" 2>/dev/null; fail "$1" "$2"; }
 # A first stop starts a fresh count, so blocks left over from an interrupted session cannot cut this one short.
-[ "$active" = "true" ] || { n=0; rm -f "$cnt"; }
+[ "$active" = "true" ] || { n=0; rm -f "$cnt" "$cnt.told"; }
 # Packages that own the changed .rs files; fall back to the whole workspace when any file is not in a package.
 scope() {
   command -v jq >/dev/null || { echo "--workspace"; return; }
@@ -38,13 +38,13 @@ scope() {
   if [ "$all" = 1 ] || [ -z "$pk" ]; then echo "--workspace"; return; fi
   # Add the workspace crates that depend on a changed crate (directly or not), so a breaking change is caught
   # where it lands. Needs the dependency graph; offline so a missing registry cannot stall the hook.
-  if full=$(cargo metadata --offline --format-version 1 2>/dev/null); then
+  if full=$(cargo metadata --offline --filter-platform "$(rustc -vV | sed -n 's/^host: //p')" --format-version 1 2>/dev/null); then
     more=$(printf '%s' "$full" | jq -r --arg names "$pk" '
       . as $m | ($m.workspace_members) as $ws
-      | ([$m.packages[] | select(.name as $n | ($names | split(" ") | index($n))) | .id]) as $start
+      | ([$m.packages[] | select((.id as $i | $ws | index($i)) and (.name as $n | ($names | split(" ") | index($n)))) | .id]) as $start
       | def grow($s): ([$m.resolve.nodes[] | select(.id as $i | ($ws | index($i)) and ($s | index($i) | not) and (any(.dependencies[]; . as $d | $s | index($d)))) | .id]) as $n
           | if ($n | length) == 0 then $s else grow($s + $n) end;
-        grow($start) as $all | [$m.packages[] | select(.id as $i | $all | index($i)) | .name] | join(" ")' 2>/dev/null) && [ -n "$more" ] && pk=" $more"
+        grow($start) as $all | [$m.packages[] | select(.id as $i | $all | index($i)) | "\(.name)@\(.version)"] | join(" ")' 2>/dev/null) && [ -n "$more" ] && pk=" $more"
   fi
   for p in $pk; do printf -- '-p %s ' "$p"; done
 }
@@ -63,9 +63,10 @@ for c in $checks; do
       if [ "$rc" = 124 ]; then
         msg="cargo test exceeded ${tmo}s. Run only the tests for what you changed (cargo test -p <crate> <name>) and report the result, or raise OPEN_FACTORY_STOP_TIMEOUT, or set OPEN_FACTORY_STOP_CHECKS=none to stop the hook running tests."
         # Tell the agent once (exit 2 shows stderr); on the retry let it finish so a slow suite cannot trap it.
-        if [ "$active" = "true" ]; then echo "open-factory hook: $msg It was not enforced." >&2; else rm -f "$cnt"; echo "$msg" >&2; exit 2; fi
+        # (a marker, not stop_hook_active, decides "once": an earlier fmt or test block makes the next stop a retry too)
+        if [ -e "$cnt.told" ]; then echo "open-factory hook: $msg It was not enforced." >&2; else touch "$cnt.told"; echo "$msg" >&2; exit 2; fi
       elif [ "$rc" != 0 ]; then block "cargo test" "$out"; fi;;
   esac
 done
-rm -f "$cnt"
+rm -f "$cnt" "$cnt.told"
 exit 0

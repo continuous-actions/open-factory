@@ -9,7 +9,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --tool) tools="${2:?--tool needs a value}"; shift 2;;
     --tool=*) tools="${1#--tool=}"; shift;;
-    -h|--help) sed -n 2,5p "$0"; exit 0;;
+    -h|--help) sed -n 2,4p "$0"; exit 0;;
+    -*) echo "unknown option: $1" >&2; exit 1;;
     *) dst="$1"; shift;;
   esac
 done
@@ -44,13 +45,14 @@ copy_tree() { # kit-relative dir, target-relative prefix ("" for same)
   while read -r f; do copy "$dir/$f" "$prefix$f"; done < <(cd "$src/$dir" && find . -type f | sed 's#^\./##')
 }
 
+if has claude && ! command -v jq >/dev/null; then echo "error: jq is required by the Claude Code hooks; install it and re-run." >&2; exit 1; fi
+
 # Portable core, always installed
 copy AGENTS.md AGENTS.md
 copy_tree .agents ".agents/"
 copy_tree rules-src "rules-src/"
 
 if has claude; then
-  command -v jq >/dev/null || { echo "error: jq is required by the Claude Code hooks; install it and re-run." >&2; exit 1; }
   copy CLAUDE.md CLAUDE.md
   copy .claude/settings.json .claude/settings.json
   for d in agents skills hooks rules; do copy_tree ".claude/$d" ".claude/$d/"; done

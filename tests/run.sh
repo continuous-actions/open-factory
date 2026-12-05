@@ -39,6 +39,10 @@ for s in .agents/skills/*/SKILL.md; do
   n=$(sed -n 's/^name: *//p' "$s" | head -1)
   if [ "$n" = "$(basename "$(dirname "$s")")" ]; then echo "ok   skill name $n"; else echo "FAIL skill name mismatch $s"; fail=1; fi
 done
+# generated frontmatter descriptions must be quoted (they contain ": ")
+for f in .claude/agents/*.md dist/gemini/.gemini/agents/*.md dist/copilot/.github/agents/*.md; do
+  if grep -q '^description: "' "$f"; then echo "ok   quoted description $f"; else echo "FAIL unquoted description $f"; fail=1; fi
+done
 # multi-tool install
 m="$d/multi"; mkdir -p "$m"
 if bash install.sh --tool codex,cursor,gemini,copilot "$m" >/dev/null 2>&1 && [ -f "$m/AGENTS.md" ] && [ -f "$m/.agents/skills/land-pr/SKILL.md" ] && [ -f "$m/.codex/agents/pr-reviewer.toml" ] && [ -f "$m/.cursor/rules/rust.mdc" ] && [ -f "$m/GEMINI.md" ] && [ -f "$m/.github/agents/pr-reviewer.agent.md" ] && [ ! -e "$m/.claude" ]; then echo "ok   multi-tool install"; else echo "FAIL multi-tool install"; fail=1; fi

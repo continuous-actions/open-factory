@@ -1,6 +1,6 @@
 ---
 name: rust-specialist
-description: Idiomatic Rust implementation: ownership, error handling, API design. Use for delegated implementation units with explicit file ownership.
+description: "Idiomatic Rust implementation: ownership, error handling, API design. Use for delegated implementation units with explicit file ownership."
 model: sonnet
 effort: high
 maxTurns: 60

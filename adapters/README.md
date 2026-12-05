@@ -18,9 +18,9 @@ Codex, Cursor and Copilot read `AGENTS.md` natively. Claude Code reads `CLAUDE.m
 | Tool | Instructions | Skills | Agents | Path rules | Hook guards |
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes (model/effort/tools) | yes | enforced (hooks + deny rules) |
-| Codex | yes | yes | yes (reasoning effort; no tool limits) | nested AGENTS.md only | not yet (advisory) |
+| Codex | yes | yes | yes (reasoning effort; adapter emits no tool limits) | nested AGENTS.md only | not yet (advisory) |
 | Cursor | yes | yes | no | yes (.mdc) | not yet (advisory) |
-| Gemini CLI | yes (via GEMINI.md) | yes | yes (no tool limits) | no | not yet (advisory) |
-| Copilot | yes | yes | yes (no tool limits) | yes (instructions) | not yet (advisory) |
+| Gemini CLI | yes (via GEMINI.md) | yes | yes (adapter emits no tool limits) | no | not yet (advisory) |
+| Copilot | yes | yes | yes (adapter emits no tool limits) | yes (instructions) | not yet (advisory) |
 
-Read-only agent roles are enforced by tool lists only on Claude Code; elsewhere they rely on the prompt. Hook schemas for the other tools differ (event names, payloads) and are not claimed until an adapter is verified. Gemini CLI may be superseded by Antigravity CLI; re-verify before relying on it.
+Read-only agent roles are enforced by tool lists only on Claude Code; for the other tools the adapter does not yet emit tool or sandbox limits (their formats support some), so they rely on the prompt. Cursor subagent support and the skills locations for Cursor, Gemini and Copilot come from docs reads and are unverified at runtime. Hook schemas for the other tools differ (event names, payloads) and are not claimed until an adapter is verified. Gemini CLI may be superseded by Antigravity CLI; re-verify before relying on it.

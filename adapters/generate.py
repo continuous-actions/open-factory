@@ -5,7 +5,7 @@ Sources (edit these):  AGENTS.md, .agents/skills/, agents-src/, rules-src/
 Generated (do not edit): CLAUDE.md, .claude/{agents,rules,skills}, dist/<tool>/...
 Usage: python3 -I adapters/generate.py [--check]   (--check fails if outputs are stale)
 """
-import os, re, shutil, sys, tempfile
+import json, os, re, shutil, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLAUDE_TIER = {"fast": "haiku", "balanced": "sonnet", "deep": "opus"}
@@ -46,17 +46,17 @@ def build(out):
         n, d = meta["name"], meta["description"]
         tools = CLAUDE_TOOLS[meta["access"]]
         write(out, f".claude/agents/{fn}",
-              f"---\nname: {n}\ndescription: {d}\n" + (f"tools: {tools}\n" if tools else "") +
+              f"---\nname: {n}\ndescription: {json.dumps(d)}\n" + (f"tools: {tools}\n" if tools else "") +
               f"model: {CLAUDE_TIER[meta['tier']]}\neffort: {meta['effort']}\nmaxTurns: {meta['max_turns']}\n---\n{body}")
         assert "'''" not in body
         write(out, f"dist/codex/.codex/agents/{n}.toml",
-              f'name = "{n}"\ndescription = "{d.replace(chr(34), chr(39))}"\n'
+              f'name = "{n}"\ndescription = {json.dumps(d)}\n'
               f'model_reasoning_effort = "{CODEX_EFFORT[meta["effort"]]}"\n'
               f"developer_instructions = '''\n{body.strip()}\n'''\n")
         write(out, f"dist/gemini/.gemini/agents/{fn}",
-              f"---\nname: {n}\ndescription: {d}\nmax_turns: {meta['max_turns']}\n---\n{body}")
+              f"---\nname: {n}\ndescription: {json.dumps(d)}\nmax_turns: {meta['max_turns']}\n---\n{body}")
         write(out, f"dist/copilot/.github/agents/{n}.agent.md",
-              f"---\nname: {n}\ndescription: {d}\n---\n{body}")
+              f"---\nname: {n}\ndescription: {json.dumps(d)}\n---\n{body}")
     # path-scoped rules
     for fn in sorted(os.listdir(src("rules-src"))):
         meta, body = split(src("rules-src", fn))
@@ -69,7 +69,7 @@ def build(out):
               f"---\napplyTo: \"{','.join(globs)}\"\n---\n{body}")
 
 
-def tree(d, ignore_top):
+def tree(d):
     res = {}
     for dp, _, fs in os.walk(d):
         for f in fs:
@@ -83,11 +83,11 @@ def main():
     tmp = tempfile.mkdtemp()
     try:
         build(tmp)
-        new = tree(tmp, None)
+        new = tree(tmp)
         owned = [".claude/agents", ".claude/rules", ".claude/skills", "dist"]
         cur = {}
         for o in owned:
-            for rel, data in tree(os.path.join(ROOT, o), None).items() if os.path.isdir(os.path.join(ROOT, o)) else []:
+            for rel, data in tree(os.path.join(ROOT, o)).items() if os.path.isdir(os.path.join(ROOT, o)) else []:
                 cur[os.path.join(o, rel)] = data
         if os.path.exists(os.path.join(ROOT, "CLAUDE.md")):
             cur["CLAUDE.md"] = open(os.path.join(ROOT, "CLAUDE.md"), "rb").read()

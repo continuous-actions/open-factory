@@ -1,6 +1,6 @@
 ---
 name: architecture-researcher
-description: Read-only repo exploration, dependency analysis and architecture alternatives. Use before substantial changes or for broad searches.
+description: "Read-only repo exploration, dependency analysis and architecture alternatives. Use before substantial changes or for broad searches."
 tools: Read, Glob, Grep
 model: sonnet
 effort: medium

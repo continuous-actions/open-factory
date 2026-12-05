@@ -1,6 +1,6 @@
 ---
 name: security-auditor
-description: Read-only security review: threat modeling, input validation, secrets, filesystem and dependency risks.
+description: "Read-only security review: threat modeling, input validation, secrets, filesystem and dependency risks."
 tools: Read, Glob, Grep, Bash
 model: opus
 effort: xhigh

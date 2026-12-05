@@ -80,6 +80,17 @@ New-Item -ItemType Directory (Join-Path $w9 '.cursor') | Out-Null
 & $inst $w9 *>&1 | Out-Null
 Check 'auto detects existing .cursor' (Test-Path (Join-Path $w9 '.cursor\rules'))
 Check 'unknown tool rejected' ((Run (NewDir) 'bogus') -eq 1)
+Check 'mixed auto list rejected' ((Run (NewDir) 'codex,auto') -eq 1)
+Check 'mixed all list rejected' ((Run (NewDir) 'claude,all') -eq 1)
+$w10 = NewDir
+& $inst $w10 -Tool all *>&1 | Out-Null
+& $inst $w10 -Tool all *>&1 | Out-Null
+Check 'all reinstall idempotent' (@(Get-ChildItem $w10 -Recurse -Force -Filter '*.factory-new').Count -eq 0)
+$w11 = NewDir
+New-Item -ItemType Directory (Join-Path $w11 '.github\instructions') -Force | Out-Null
+& $inst $w11 *>&1 | Out-Null
+Check 'auto detects copilot via .github/instructions' (Test-Path (Join-Path $w11 '.github\agents'))
+Check 'auto does not install claude when only copilot detected' (-not (Test-Path (Join-Path $w11 'CLAUDE.md')))
 
 $w7 = Join-Path (NewDir) 'br[ack]et'; New-Item -ItemType Directory $w7 | Out-Null
 Check 'bracket path' ((Run $w7 'claude') -eq 0 -and (Test-Path -LiteralPath (Join-Path $w7 'CLAUDE.md')))

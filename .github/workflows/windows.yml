@@ -25,7 +25,7 @@ jobs:
           auth=$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)
           git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "${REF}"
           test "$(git rev-parse FETCH_HEAD)" = "${GITHUB_SHA}" || { echo "ref moved since event; re-run"; exit 1; }
-          git -c core.autocrlf=false checkout --detach FETCH_HEAD
+          git -c core.autocrlf=true checkout --detach FETCH_HEAD
       - name: Ensure jq
         run: command -v jq >/dev/null || choco install jq -y --no-progress
       - name: Test install.ps1 (Windows PowerShell 5.1)
@@ -40,7 +40,7 @@ jobs:
           w=$(mktemp -d)/ws; mkdir -p "$w"
           pwsh -NoProfile -File ./install.ps1 "$(cygpath -w "$w")" -Tool claude >/dev/null
           set +e
-          echo '{"tool_input":{"file_path":".env"}}' | CLAUDE_PROJECT_DIR="$w" bash "$w/.claude/hooks/secret-guard.sh" >/dev/null 2>&1
+          echo "{\"tool_input\":{\"file_path\":\"$(cygpath -m "$w")/.env\"}}" | CLAUDE_PROJECT_DIR="$w" bash "$w/.claude/hooks/secret-guard.sh" >/dev/null 2>&1
           rc=$?
           set -e
           [ "$rc" -eq 2 ] || { echo ".env not blocked (rc=$rc)"; exit 1; }

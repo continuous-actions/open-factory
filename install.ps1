@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-  Install the Open Factory kit into a target Rust project (Windows PowerShell 5.1+ or PowerShell 7+).
+  Install the Open Factory kit into a target Rust project (Windows; PowerShell 5.1+ or 7+).
 .DESCRIPTION
   Mirrors install.sh. Never overwrites: existing files are kept and the kit's version is written
-  beside them as *.factory-new. Safe to re-run.
+  beside them as *.factory-new. Safe to re-run. Tool names are matched case-insensitively and trimmed (slightly looser than install.sh).
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\install.ps1 C:\path\to\project
 #>
@@ -22,9 +22,8 @@ $cmp = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { [StringComparison
 function Resolve-Real([string]$p) { $i = Get-Item -LiteralPath $p -Force; if ($i.PSObject.Properties['Target'] -and $i.Target) { $t = @($i.Target)[0]; if (Test-Path -LiteralPath $t) { return (Resolve-Path -LiteralPath $t).ProviderPath } }; $p }
 if ((Resolve-Real $src).TrimEnd('\','/').Equals((Resolve-Real $dst).TrimEnd('\','/'), $cmp)) { [Console]::Error.WriteLine('Target is the kit itself; pass a project directory.'); exit 1 }
 function Test-SameBytes([string]$a, [string]$b) {
-  $fa = Get-Item -LiteralPath $a; $fb = Get-Item -LiteralPath $b
-  if ($fa.Length -ne $fb.Length) { return $false }
   $ba = [System.IO.File]::ReadAllBytes($a); $bb = [System.IO.File]::ReadAllBytes($b)
+  if ($ba.Length -ne $bb.Length) { return $false }
   for ($i = 0; $i -lt $ba.Length; $i++) { if ($ba[$i] -ne $bb[$i]) { return $false } }
   return $true
 }
@@ -60,17 +59,17 @@ function Copy-Tree([string]$dir, [string]$prefix) {
 $AllTools = @('claude', 'codex', 'cursor', 'gemini', 'copilot')
 $sel = @($Tool | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
 if ($sel.Count -eq 0) { [Console]::Error.WriteLine('error: -Tool is empty'); exit 1 }
-if ($sel -contains 'auto') {
+if ($sel.Count -eq 1 -and $sel[0] -eq 'auto') {
   $sel = @($AllTools[0..3] | Where-Object { (Get-Command $_ -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $dst ".$_") -PathType Container) })
   if (Test-Path -LiteralPath (Join-Path $dst '.github\instructions') -PathType Container) { $sel += 'copilot' }
   if ($sel.Count -eq 0) { $sel = @('claude') }
   Write-Host "auto-detected tools: $($sel -join ',')"
-} elseif ($sel -contains 'all') { $sel = $AllTools }
+} elseif ($sel.Count -eq 1 -and $sel[0] -eq 'all') { $sel = $AllTools }
 foreach ($t in $sel) { if ($AllTools -notcontains $t) { [Console]::Error.WriteLine("error: unknown tool: $t (use claude,codex,cursor,gemini,copilot,all,auto)"); exit 1 } }
 $useClaude = $sel -contains 'claude'
 if ($useClaude) {
   if (-not (Get-Command jq -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('error: jq is required by the Claude Code hooks; install it (winget install jqlang.jq) and re-run.'); exit 1 }
-  if (-not (Get-Command bash -ErrorAction SilentlyContinue)) { Write-Warning 'bash not found on PATH. The hooks run via bash; install Git for Windows (Git Bash) or WSL.' }
+  if (-not (Get-Command bash -ErrorAction SilentlyContinue)) { Write-Warning 'bash not found on PATH. The hooks run via bash; install Git for Windows (Git Bash).' }
 }
 
 # Portable core, always installed
@@ -108,4 +107,4 @@ if (-not $has) {
 }
 
 Write-Host "Done ($($sel -join ',')). Hook guards are enforced for Claude Code only; other tools get instructions, skills and agents."
-if ($useClaude) { Write-Host 'Note: Claude Code hooks are bash scripts; on Windows they need Git Bash (or WSL) on PATH.' }
+if ($useClaude) { Write-Host 'Note: Claude Code hooks are bash scripts; on Windows they need Git Bash on PATH.' }

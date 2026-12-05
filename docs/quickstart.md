@@ -10,6 +10,8 @@
 git clone https://github.com/continuous-actions/open-factory
 ./open-factory/install.sh /path/to/your/rust-project
 ```
+**Windows (PowerShell):** `git clone https://github.com/continuous-actions/open-factory`, then `powershell -ExecutionPolicy Bypass -File .\open-factory\install.ps1 C:\path\to\your\rust-project [-Tool claude,codex,cursor,gemini,copilot|all|auto]`. It behaves like `install.sh`. For the Claude tool you need `jq` (`winget install jqlang.jq`) and Git for Windows, because the hooks run through Git Bash.
+
 The installer copies `CLAUDE.md`, `.claude/settings.json` and the agents, skills, hooks and rules into your project, and adds `.claude/settings.local.json` to `.gitignore`. It never overwrites: if a file already exists and differs, the kit's version is written beside it as `<name>.factory-new` and you merge by hand. Re-running is safe.
 
 ## First run

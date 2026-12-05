@@ -4,7 +4,7 @@
 set -u
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd); fail=0
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 printf '#!/usr/bin/env bash\necho "$@" >> "$GH_LOG"\nwhile [ $# -gt 0 ]; do [ "$1" = --body-file ] && cat "$2" >> "$GH_LOG"; shift; done\n' > "$d/gh"; chmod +x "$d/gh"
 mkrepo() { # builds $d/work (agent clone) and $d/remote.git, prints nothing
   rm -rf "$d/work" "$d/remote.git" "$d/pub" "$d/art"; mkdir -p "$d/art"
@@ -43,7 +43,9 @@ mkrepo; (cd "$d/work" && echo b >> src/a && git commit -qam c); bundle; echo "Wh
 run "question goes into the PR body" 0 "Question from the agent"
 AGENT_RESULT=failure run "partial run is flagged" 0 "Partial run"
 rm "$d/art/question.md"; echo "k sk-ant-api03-aaaaaaaaaaaaaaaaaaaa" > "$d/art/pr-body.md"; run "secret PR body is withheld" 0 "withheld"
-mkrepo; (cd "$d/work" && echo 'k=sk-ant-api03-aaaaaaaaaaaaaaaaaaaa' > src/k && git add -A && git commit -qm add && git rm -q src/k && git commit -qm drop); bundle
+mkrepo; (cd "$d/work" && echo 'k=sk-ant-api03-aaaaaaaaaaaaaaaaaaaa' > src/k && echo b >> src/a && git add -A && git commit -qm add && git rm -q src/k && git commit -qm drop); bundle
 run "secret added then deleted is not published in history" 0 "pr create --draft"
 if [ "$(git -C "$d/remote.git" rev-list --count "$base..refs/heads/factory/issue-7")" = 1 ] && ! git -C "$d/remote.git" log -p refs/heads/factory/issue-7 | grep -q sk-ant; then echo "ok   published history is one clean commit"; else echo "FAIL history not squashed or leaks"; fail=1; fi
+mkrepo; (cd "$d/work" && echo x > src/t && git add -A && git commit -qm add && git rm -q src/t && git commit -qm drop); bundle
+run "no net change publishes nothing" 0 "no net change"
 exit $fail

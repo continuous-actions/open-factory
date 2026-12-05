@@ -38,8 +38,9 @@ added=$(mktemp); grep -a '^+' "$diff_file" > "$added" || true
 if grep -aqE "$SECRET" "$added"; then fail_comment "The factory run's diff looks like it contains a secret, so it was not published."; fi
 url=${PUSH_URL:-https://github.com/${REPO}.git}
 auth=$(printf 'x-access-token:%s' "${GH_TOKEN:-}" | base64 | tr -d '\n')
+if git diff --quiet "$BASE_SHA" factory-result; then comment "The factory run's commits made no net change; nothing published."; exit 0; fi
 # Publish ONE commit built from the scanned tree, so history and commit messages the agent wrote are never pushed.
-c=$(git -c user.name=open-factory -c user.email=open-factory@users.noreply.github.com commit-tree "factory-result^{tree}" -p "$BASE_SHA" -m "Factory: resolve #${N}")
+c=$(git -c user.name=open-factory -c user.email=open-factory@users.noreply.github.com commit-tree "factory-result^{tree}" -p "$BASE_SHA" -m "Factory: resolve #${N}") || fail_comment "Could not build the result commit; not published."
 git -c "http.extraheader=AUTHORIZATION: basic ${auth}" push "$url" "${c}:refs/heads/factory/issue-${N}" \
   || fail_comment "Pushing factory/issue-${N} failed (does the branch already exist? delete it and re-label)."
 body=$(mktemp); printf 'Closes #%s\n\n' "$N" > "$body"

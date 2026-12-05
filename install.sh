@@ -156,3 +156,9 @@ if [ ${#warnings[@]} -gt 0 ]; then
   for w in "${warnings[@]}"; do echo "  - $w" >&2; done
 fi
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
+if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
+  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents rules-src .gitignore; do [ -e "$dst/$p" ] && kit+=("$p"); done
+  echo "Next: commit the kit on its own (cd $dst && git add ${kit[*]} && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
+else
+  echo "Next: start your tool in $dst and describe an outcome."
+fi

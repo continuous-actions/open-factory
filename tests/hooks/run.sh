@@ -644,8 +644,38 @@ for pair in "codex/.codex/hooks.json:.hooks.PreToolUse[0].hooks[0].command" "gem
   if [ "$rc" = 2 ]; then ok "$cfg secret hook blocks when the wrapper is missing"; else bad "$cfg fail-closed" "rc=$rc $err"; fi
 done
 
+# ---------------------------------------------------------------------- pr-guard-paths (land-pr gate)
+PG="$ROOT/scripts/pr-guard-paths.sh"
+pgr=$(mktemp -d); trap 'rm -rf "$pgr"' EXIT
+git -C "$pgr" init -q -b main 2>/dev/null || git -C "$pgr" init -q
+pgit() { git -C "$pgr" -c user.email=t@t -c user.name=t "$@"; }
+mkdir -p "$pgr/.claude/hooks" "$pgr/src"
+echo g > "$pgr/.claude/hooks/secret-guard.sh"; echo '{}' > "$pgr/.claude/settings.json"; echo a > "$pgr/AGENTS.md"; echo c > "$pgr/src/lib.rs"
+pgit add -A; pgit commit -qm base; pgit tag base
+pgcase() { # pgcase <name> <expected-rc> <expected-output-regex> ; the branch commit is built by the caller
+  local out rc; out=$(cd "$pgr" && bash "$PG" base HEAD 2>&1); rc=$?
+  if [ "$rc" = "$2" ] && [[ "$out" =~ $3 ]]; then ok "pr-guard-paths: $1"; else bad "pr-guard-paths: $1" "rc=$rc out=$out"; fi
+  pgit checkout -q base 2>/dev/null; pgit checkout -q --detach base
+}
+pgit checkout -q --detach base
+echo x >> "$pgr/src/lib.rs"; pgit commit -qam code; pgcase "ordinary source change passes" 0 'files 1'
+mkdir -p "$pgr/docs"; pgit mv .claude/hooks/secret-guard.sh docs/old-guard.sh; pgit commit -qm rename; pgcase "rename out of a protected path is caught by the old path" 1 'PROTECTED.*\.claude/hooks/secret-guard\.sh'
+pgit mv .claude/settings.json settings-moved.json; pgit commit -qm rename2; pgcase "settings.json moved away is caught" 1 'PROTECTED.*\.claude/settings\.json'
+mkdir -p "$pgr/.claude/skills/evil b"; echo s > "$pgr/.claude/skills/evil b/SKILL.md"; pgit add -A; pgit commit -qm space; pgcase "path containing ' b/' is caught" 1 'PROTECTED.*evil b/SKILL\.md'
+mkdir -p "$pgr/.CLAUDE/hooks"; echo z > "$pgr/.CLAUDE/hooks/x.sh"; pgit add -A; pgit commit -qm case; pgcase "case variant of a protected dir is caught" 1 'PROTECTED.*\.CLAUDE'
+mkdir -p "$pgr/.github/workflows"; echo w > "$pgr/.github/workflows/ci.yml"; pgit add -A; pgit commit -qm ci; pgcase "workflow change is caught" 1 'PROTECTED.*ci\.yml'
+echo b >> "$pgr/AGENTS.md"; pgit commit -qam agents; pgcase "AGENTS.md change is caught" 1 'PROTECTED.*AGENTS\.md'
+mkdir -p "$pgr/sub/pkg"; echo b > "$pgr/sub/pkg/CLAUDE.md"; pgit add -A; pgit commit -qm nested; pgcase "nested CLAUDE.md is caught" 1 'PROTECTED.*sub/pkg/CLAUDE\.md'
+mkdir -p "$pgr/docs"; ln -s ../.claude/hooks "$pgr/docs/hooks-link"; pgit add -A; pgit commit -qm sym; pgcase "new symlink is caught" 1 'PROTECTED symlink'
+pgit rm -q .claude/hooks/secret-guard.sh; pgit commit -qm del; pgcase "deleting a guard is caught" 1 'PROTECTED.*secret-guard'
+pgit commit -q --allow-empty -m empty; pgcase "empty change passes" 0 'files 0'
+out=$(cd "$pgr" && bash "$PG" base no-such-rev 2>&1); rc=$?
+[ "$rc" = 2 ] && ok "pr-guard-paths: unknown rev fails closed" || bad "pr-guard-paths unknown rev" "rc=$rc $out"
+out=$(cd "$pgr" && bash "$PG" 2>&1); rc=$?
+[ "$rc" = 2 ] && ok "pr-guard-paths: missing args fail closed" || bad "pr-guard-paths args" "rc=$rc $out"
+
 # ---------------------------------------------------------------------- hygiene
-for h in "$H"/*.sh "$W" "$FC"; do
+for h in "$H"/*.sh "$W" "$FC" "$PG"; do
   bash -n "$h" && ok "syntax $(basename "$h")" || bad "syntax $(basename "$h")" "bash -n failed"
   head -1 "$h" | grep -q '^#!/usr/bin/env bash' && ok "shebang $(basename "$h")" || bad "shebang $(basename "$h")" "expected #!/usr/bin/env bash"
   ! grep -q $'\r' "$h" && ok "LF endings $(basename "$h")" || bad "LF endings $(basename "$h")" "CRLF found (breaks bash on Windows checkouts)"

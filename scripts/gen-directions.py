@@ -161,7 +161,7 @@ ANIM_PROP = {
 
 def anim_css(name, state):
     k = list(CAST).index(name)
-    sync = f".b{{animation-delay:-{(k * 0.37) % 3:.2f}s}}.ey{{animation-duration:{3.9 + 0.2 * k:.1f}s;animation-delay:-{k * 0.6:.1f}s}}" if state in ("idle", "working") and not (name == "dependency-scout" and state == "working") else ""
+    sync = f".b{{animation-delay:-{(k * 0.37) % 3:.2f}s}}.ey{{animation-duration:{3.9 + 0.2 * k:.1f}s;animation-delay:-{k * 0.6:.1f}s}}" if state in ("idle", "working") and not (name in ("dependency-scout", "pr-reviewer") and state == "working") else ""
     return "<style>" + ANIM_COMMON + ANIM_STATE[state] + ANIM_PROP.get(name, {}).get(state, "") + sync + "}</style>"
 
 

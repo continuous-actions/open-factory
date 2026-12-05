@@ -58,6 +58,10 @@ jobs:
       fail-fast: false
       matrix:
         ps: [pwsh, powershell]
+        fixtures:
+          - "empty existing detected contracts"
+          - "atagents linked settings kitsettings"
+          - "arrayjson badjson hookconf modhooks gitignore"
     defaults:
       run:
         shell: bash
@@ -79,4 +83,5 @@ jobs:
       - name: Parity - install.sh and install.ps1 (${{ matrix.ps }}) produce identical trees
         env:
           PARITY_SHELLS: ${{ matrix.ps }}
+          PARITY_FIXTURES: ${{ matrix.fixtures }}
         run: bash tests/parity.sh

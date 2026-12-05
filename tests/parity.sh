@@ -29,7 +29,7 @@ fixture() { # name dir
 }
 tools=(claude codex cursor gemini copilot all auto "claude,codex" "copilot,codex")
 for ps in "${shells[@]}"; do
-for fx in empty existing detected contracts atagents linked settings kitsettings arrayjson badjson hookconf modhooks gitignore; do
+for fx in ${PARITY_FIXTURES:-empty existing detected contracts atagents linked settings kitsettings arrayjson badjson hookconf modhooks gitignore}; do
   for tool in "${tools[@]}"; do
     a=$(mktemp -d); b=$(mktemp -d); name="$ps/$fx/$tool"
     fixture "$fx" "$a"; fixture "$fx" "$b"

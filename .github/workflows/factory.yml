@@ -130,7 +130,9 @@ jobs:
           g fetch --depth=1 origin "${REF}"
           git checkout --detach FETCH_HEAD
           # the agent started from BASE_SHA; the default branch may have moved since
-          if [ -n "${BASE_SHA}" ]; then g fetch --depth=1 origin "${BASE_SHA}"; fi
+          if [ -n "${BASE_SHA}" ] && ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            g fetch --depth=1 origin "${BASE_SHA}" || g fetch --deepen=200 origin "${REF}" || true
+          fi
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

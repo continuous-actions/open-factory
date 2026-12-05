@@ -23,7 +23,7 @@ run "clean change publishes a draft PR" 0 "pr create --draft"
 if git -C "$d/remote.git" rev-parse -q --verify refs/heads/factory/issue-7 >/dev/null; then echo "ok   branch pushed"; else echo "FAIL branch not pushed"; fail=1; fi
 mkrepo; (cd "$d/work" && git mv .claude/hooks/h.sh src/h.sh && git commit -qm mv); bundle
 run "rename out of .claude/hooks is refused" 1 "protected paths"
-mkrepo; (cd "$d/work" && mkdir -p ".github/wörkflows" .github && echo x > .github/w.yml && git add -A && git commit -qm gh); bundle
+mkrepo; (cd "$d/work" && mkdir -p ".github/wörk" && echo x > ".github/wörk/w.yml" && git add -A && git commit -qm gh); bundle
 run "new .github file is refused" 1 "protected paths"
 mkrepo; (cd "$d/work" && echo 'k=sk-ant-api03-aaaaaaaaaaaaaaaaaaaa' > src/k && git add -A && git commit -qm k); bundle
 run "secret in diff is refused" 1 "secret"
@@ -33,4 +33,12 @@ mkrepo; echo "Which crate?" > "$d/art/question.md"
 run "question is posted as a comment" 0 "issue comment 7"
 mkrepo
 run "no bundle comments instead of failing" 0 "ended without a change"
+mkrepo; (cd "$d/work" && mkdir -p .Claude && echo x > .Claude/settings.local.json && git add -A && git commit -qm case); bundle
+run "mixed-case .Claude is refused" 1 "protected paths"
+mkrepo; (cd "$d/work" && { echo 'k=sk-ant-api03-aaaaaaaaaaaaaaaaaaaa'; head -c 200000 /dev/zero | tr '\0' 'a' | fold -w 80; } > src/big && git add -A && git commit -qm big); bundle
+run "secret hidden in a large diff is refused" 1 "secret"
+mkrepo; echo "key sk-ant-api03-aaaaaaaaaaaaaaaaaaaa" > "$d/art/question.md"
+run "secret in question is not posted" 1 "secret"
+mkrepo; (cd "$d/work" && echo b >> src/a && git commit -qam c); bundle; echo "Which crate?" > "$d/art/question.md"
+run "question goes into the PR body" 0 "pr create --draft"
 exit $fail

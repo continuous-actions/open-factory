@@ -4,7 +4,7 @@ Label an issue `factory` and Claude Code works it and a separate job opens a **d
 
 ## Set up
 1. Copy `.github/workflows/factory.yml` into your repository (`install.sh` does not install it).
-2. Add a repository secret `ANTHROPIC_API_KEY` and a label `factory`.
+2. Enable Settings, Actions, General, "Allow GitHub Actions to create and approve pull requests" (off by default; without it the draft PR cannot be opened). Add a repository secret `ANTHROPIC_API_KEY` and a label `factory`.
 3. Also copy `scripts/factory-publish.sh`. The checkout steps detect SHA-1 or SHA-256 repositories themselves. Edit the `--allowedTools` list for your stack (it is Rust and `cargo` here).
 4. Write an issue with a goal and acceptance criteria, then add the label.
 
@@ -12,7 +12,7 @@ The pull request is created with the workflow token, so GitHub does not start yo
 
 ## How it is split
 - **`agent` job:** read-only token, so it cannot push, comment or merge. It sees the issue text as it was when the label was applied (later edits and comments are never read), and only runs the tools in `--allowedTools`. It commits locally and writes the PR description. Its result is uploaded as a bundle.
-- **`publish` job:** write token, runs no agent code. It refuses a bundle that does not build on the starting commit, or touches `.github/`, agent settings or hooks (renames included), or whose diff contains an obvious secret, pushes one branch `factory/issue-N`, and opens a draft PR. If the agent wrote a question instead, it comments it on the issue.
+- **`publish` job:** write token, runs no agent code. It refuses a bundle that does not build on the starting commit, or touches `.github/`, agent settings or hooks (renames and case variants included; also skills, `AGENTS.md`, `.mcp.json`), or whose added lines contain an obvious secret, pushes one branch `factory/issue-N`, and opens a draft PR. If the agent wrote a question instead, it comments it on the issue.
 - Caps: `--max-turns 60`, `--max-budget-usd 10`, 45 minute job timeout. The label must be applied by a person with write access (checked in the first step).
 
 ## What it does not do

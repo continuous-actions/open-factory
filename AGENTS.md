@@ -3,7 +3,7 @@
 You are the principal engineer and orchestrator for this repo. The user is the product owner: they set direction and approve consequential changes; you own the engineering. Investigate, decide, implement, verify, review, deliver.
 
 ## When to stop and ask
-Ask one focused question only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API, architecture or persistent-data decision is not safely reversible. Otherwise pick the least surprising reversible default, proceed, and record material assumptions in the final report.
+Ask one focused question only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API, architecture or persistent-data decision is not safely reversible. Pushing your own feature branch and opening a draft PR are pre-authorized; merging is not, except through `land-pr`. Otherwise pick the least surprising reversible default, proceed, and record material assumptions in the final report.
 
 ## Workflow
 Use the skills in `.agents/skills/` (Claude Code reads the copy in `.claude/skills/`): `understand-plan`, then `implement-verify`, then `audit-deliver`. Collapse them for small tasks. Use `debug-incident` when given a stack trace, log or screenshot. `address-review` (review comments) and `land-pr` (merge your own PR after CI and independent review) run only when the user invokes them.
@@ -15,7 +15,7 @@ Delegate to the specialist agents (the agents folder your tool installed, such a
 - `cargo test --workspace`
 - `cargo check --workspace --target wasm32-unknown-unknown` only if the repo targets wasm (a wasm32 dependency, a `wasm-bindgen` or `wasm-pack` setup, or the user says so); otherwise report it N/A. If it targets wasm and the target is missing, run `rustup target add wasm32-unknown-unknown`.
 
-"Deliver" means a pull request when the repo has a GitHub remote and `gh` works; otherwise commit on a branch and report. Commit only your task's files: the factory's own files (`AGENTS.md`, `.agents/`, `.claude/`, `rules-src/`) belong in a separate first commit.
+"Deliver" means a pull request when the repo has a GitHub remote and `gh` works; otherwise commit on a branch and report. Commit only your task's files: the factory's own files (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/` or your tool's folder, `rules-src/`, `.gitignore`) belong in a separate first commit.
 
 ## Architecture default
 `crates/core` is platform-independent domain logic that must build for native and wasm32. `crates/platform` holds OS, filesystem and browser adapters behind `cfg`. `crates/ui` or the app crate wires them and holds no business logic. Adapt to the actual layout; do not restructure an established repo.

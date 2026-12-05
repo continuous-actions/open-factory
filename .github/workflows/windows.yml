@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           w=$(mktemp -d)/ws; mkdir -p "$w"
-          pwsh -NoProfile -File ./install.ps1 "$(cygpath -w "$w")" >/dev/null
+          pwsh -NoProfile -File ./install.ps1 "$(cygpath -w "$w")" -Tool claude >/dev/null
           set +e
           echo '{"tool_input":{"file_path":".env"}}' | CLAUDE_PROJECT_DIR="$w" bash "$w/.claude/hooks/secret-guard.sh" >/dev/null 2>&1
           rc=$?

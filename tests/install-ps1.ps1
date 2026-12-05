@@ -13,7 +13,11 @@ function Run($t, $tool = 'all') {
 }
 
 $w = NewDir
-& $inst $w *>&1 | Out-Null
+& $inst $w -Tool claude *>&1 | Out-Null
+Check 'AGENTS.md installed' (Test-Path (Join-Path $w 'AGENTS.md'))
+Check '.agents skills installed' (Test-Path (Join-Path $w '.agents\skills\understand-plan\SKILL.md'))
+Check 'rules-src installed' (Test-Path (Join-Path $w 'rules-src\rust.md'))
+Check 'claude only: no .codex' (-not (Test-Path (Join-Path $w '.codex')))
 Check 'CLAUDE.md installed' (Test-Path (Join-Path $w 'CLAUDE.md'))
 Check 'settings.json installed' (Test-Path (Join-Path $w '.claude\settings.json'))
 $bad = 0
@@ -34,34 +38,47 @@ Check 'hook bytes identical to kit' ([System.Linq.Enumerable]::SequenceEqual($ho
 Check 'installed hooks have LF endings' (@(Get-ChildItem (Join-Path $w '.claude\hooks') -File | Where-Object { [System.IO.File]::ReadAllBytes($_.FullName) -contains 13 }).Count -eq 0)
 
 # idempotent
-& $inst $w *>&1 | Out-Null
+& $inst $w -Tool claude *>&1 | Out-Null
 Check 'reinstall creates no .factory-new' (@(Get-ChildItem $w -Recurse -Force -Filter '*.factory-new').Count -eq 0)
 Check 'gitignore entry not duplicated' (@((Get-Content (Join-Path $w '.gitignore')) | Where-Object { $_ -eq '.claude/settings.local.json' }).Count -eq 1)
 
 # never overwrites
 $w2 = NewDir
 Set-Content (Join-Path $w2 'CLAUDE.md') 'mine' -NoNewline
-& $inst $w2 *>&1 | Out-Null
+& $inst $w2 -Tool claude *>&1 | Out-Null
 Check 'existing file kept' ((Get-Content (Join-Path $w2 'CLAUDE.md') -Raw) -eq 'mine')
 Check 'kit version beside it' (Test-Path (Join-Path $w2 'CLAUDE.md.factory-new'))
 
 # .gitignore without trailing newline
 $w3 = NewDir
 [System.IO.File]::WriteAllText((Join-Path $w3 '.gitignore'), '.env')
-& $inst $w3 *>&1 | Out-Null
+& $inst $w3 -Tool claude *>&1 | Out-Null
 $lines = Get-Content (Join-Path $w3 '.gitignore')
 Check 'gitignore newline not glued' ($lines[0] -eq '.env' -and $lines -contains '.claude/settings.local.json')
 
 # CRLF .gitignore keeps CRLF
 $w4 = NewDir
 [System.IO.File]::WriteAllText((Join-Path $w4 '.gitignore'), "target`r`n")
-& $inst $w4 *>&1 | Out-Null
+& $inst $w4 -Tool claude *>&1 | Out-Null
 Check 'CRLF gitignore stays CRLF' ([System.IO.File]::ReadAllText((Join-Path $w4 '.gitignore')) -eq "target`r`n.claude/settings.local.json`r`n")
 
-# tool selection
+# tool selection: non-claude tools need no jq, skip .claude and its gitignore entry
 $w6 = NewDir
-& $inst $w6 -Tool agents *>&1 | Out-Null
-Check '-Tool agents skips .claude' (-not (Test-Path (Join-Path $w6 '.claude')))
+& $inst $w6 -Tool codex,cursor,gemini,copilot *>&1 | Out-Null
+Check 'no .claude without claude tool' (-not (Test-Path (Join-Path $w6 '.claude')))
+Check 'AGENTS.md always installed' (Test-Path (Join-Path $w6 'AGENTS.md'))
+Check 'codex files' (Test-Path (Join-Path $w6 '.codex\agents'))
+Check 'cursor rules' (Test-Path (Join-Path $w6 '.cursor\rules'))
+Check 'gemini files' ((Test-Path (Join-Path $w6 'GEMINI.md')) -and (Test-Path (Join-Path $w6 '.gemini\agents')))
+Check 'copilot files' (Test-Path (Join-Path $w6 '.github\agents'))
+Check 'no .gitignore entry without claude' (-not (Test-Path (Join-Path $w6 '.gitignore')))
+$w8 = NewDir
+& $inst $w8 -Tool all *>&1 | Out-Null
+Check '-Tool all installs everything' ((Test-Path (Join-Path $w8 '.claude\settings.json')) -and (Test-Path (Join-Path $w8 '.codex')) -and (Test-Path (Join-Path $w8 '.github\instructions')))
+$w9 = NewDir
+New-Item -ItemType Directory (Join-Path $w9 '.cursor') | Out-Null
+& $inst $w9 *>&1 | Out-Null
+Check 'auto detects existing .cursor' (Test-Path (Join-Path $w9 '.cursor\rules'))
 Check 'unknown tool rejected' ((Run (NewDir) 'bogus') -eq 1)
 
 $w7 = Join-Path (NewDir) 'br[ack]et'; New-Item -ItemType Directory $w7 | Out-Null
@@ -74,7 +91,7 @@ Check 'refuses missing dir' ((Run (Join-Path $w 'nope')) -eq 1)
 
 # paths with spaces
 $w5 = Join-Path (NewDir) 'my project'; New-Item -ItemType Directory $w5 | Out-Null
-& $inst $w5 *>&1 | Out-Null
+& $inst $w5 -Tool claude *>&1 | Out-Null
 Check 'path with spaces' (Test-Path (Join-Path $w5 '.claude\settings.json'))
 
 if ($script:fail) { exit 1 }

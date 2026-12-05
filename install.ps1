@@ -97,8 +97,9 @@ function Install-Contract([string]$rel, [string]$style) {
   $f = Join-Path $dst $rel
   if (-not (Test-PathAny $f)) { return }
   # .NET file APIs follow links, so a CLAUDE.md -> AGENTS.md link reads (and is left alone) like its target
-  if ((Test-Path -LiteralPath $f -PathType Leaf) -and ([System.IO.File]::ReadAllText($f).Contains('open-factory'))) { return }
   if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return }
+  $item = Get-Item -LiteralPath $f -Force
+  if ($item.PSObject.Properties['LinkType'] -and $item.LinkType -and ([System.IO.File]::ReadAllText($f).Contains('open-factory'))) { return }
   if (Test-SameContent (Join-Path $src 'AGENTS.md') $f) { return }
   $text = [System.IO.File]::ReadAllText($f)
   if ($text.TrimEnd("`r", "`n") -ceq '@AGENTS.md') { return }

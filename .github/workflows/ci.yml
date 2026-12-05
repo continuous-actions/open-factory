@@ -9,6 +9,16 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout cannot fetch by SHA in this SHA-256 repository, so fetch by ref name.
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${REPO}.git"
+          git fetch --depth=1 origin "${REF}"
+          git checkout --detach FETCH_HEAD
       - run: shellcheck install.sh .claude/hooks/*.sh tests/run.sh
       - run: bash tests/run.sh

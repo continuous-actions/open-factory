@@ -10,6 +10,10 @@ import json, os, re, shutil, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLAUDE_TIER = {"fast": "haiku", "balanced": "sonnet", "deep": "opus"}
 CLAUDE_TOOLS = {"read-only": "Read, Glob, Grep", "read-execute": "Read, Glob, Grep, Bash", "full": None}
+# Per-tool tool limits for read-only roles (absent = inherit everything).
+GEMINI_TOOLS = {"read-only": ["read_file", "list_directory", "glob", "grep_search"],
+                "read-execute": ["read_file", "list_directory", "glob", "grep_search", "run_shell_command"], "full": None}
+COPILOT_TOOLS = {"read-only": ["read", "search"], "read-execute": ["read", "search", "execute"], "full": None}
 CODEX_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
 
 
@@ -53,11 +57,18 @@ def build(out):
         write(out, f"dist/codex/.codex/agents/{n}.toml",
               f'name = "{n}"\ndescription = {json.dumps(d, ensure_ascii=False)}\n'
               f'model_reasoning_effort = "{CODEX_EFFORT[meta["effort"]]}"\n'
+              + ('sandbox_mode = "read-only"\n' if meta["access"] == "read-only" else "") +
               f"developer_instructions = '''\n{body.strip()}\n'''\n")
+        gt, ct = GEMINI_TOOLS[meta["access"]], COPILOT_TOOLS[meta["access"]]
         write(out, f"dist/gemini/.gemini/agents/{fn}",
-              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\nmax_turns: {meta['max_turns']}\n---\n{body}")
+              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n" +
+              (f"tools: {json.dumps(gt)}\n" if gt else "") + f"max_turns: {meta['max_turns']}\n---\n{body}")
         write(out, f"dist/copilot/.github/agents/{n}.agent.md",
-              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n---\n{body}")
+              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n" +
+              (f"tools: {json.dumps(ct)}\n" if ct else "") + f"---\n{body}")
+        write(out, f"dist/cursor/.cursor/agents/{fn}",
+              f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n" +
+              ("readonly: true\n" if meta["access"] != "full" else "") + f"---\n{body}")
     # path-scoped rules
     for fn in sorted(os.listdir(src("rules-src"))):
         meta, body = split(src("rules-src", fn))

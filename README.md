@@ -130,7 +130,7 @@ It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs
 | Gemini CLI | yes | yes | yes | no | advisory |
 | Copilot | yes | yes | yes | yes | advisory |
 
-"Advisory" means the rule is written in the instructions and agents are told to follow it, but nothing blocks a break. Read-only reviewer roles are enforced by tool lists on Claude Code only. Tool details come from each tool's docs as of Dec 2026; Cursor subagents and some skill locations are unverified at runtime, and Gemini CLI may be superseded by Antigravity CLI. See [adapters/README.md](adapters/README.md).
+"Advisory" means the rule is written in the instructions and agents are told to follow it, but nothing blocks a break. Read-only reviewer roles carry tool or sandbox limits in every adapter that supports them (Claude Code, Codex, Gemini, Copilot, Cursor); hooks stay Claude Code only. CI loads the kit in the real Codex, Gemini and Claude Code CLIs; Cursor and Copilot are checked against their docs only, and Gemini CLI may be superseded by Antigravity CLI. See [adapters/README.md](adapters/README.md).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

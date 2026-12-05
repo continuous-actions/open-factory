@@ -39,7 +39,7 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 
 ## Check it is installed
 - Claude Code: run `/hooks` and `/agents`; you should see the three hooks and the eight agents. Ask it to create `.env` with a dummy value; it must be refused.
-- Other tools: check that the tool lists the skills from `.agents/skills/` (and agents, where it supports them: Cursor has none). Guards are advisory there.
+- Other tools: check that the tool lists the skills from `.agents/skills/` (and agents in `.cursor/agents`, `.codex/agents`, `.gemini/agents` or `.github/agents`). Guards are advisory there.
 
 ## Uninstall
 Delete only what the installer printed as `installed`, never what it printed as `kept existing`: your tool folders (`.codex/`, `.cursor/`, `.gemini/`, `.claude/`) and `AGENTS.md` may hold your own files. The factory files are:

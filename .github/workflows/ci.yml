@@ -65,3 +65,8 @@ jobs:
           rc=$?
           set -e
           [ "$rc" -eq 2 ] || { echo "fmt hook did not flag unformatted code (rc=$rc)"; exit 1; }
+      - name: plugin.json agent list matches .claude/agents
+        run: |
+          jq -r '.agents[]' .claude-plugin/plugin.json | sed 's#^\./##' | sort > /tmp/plugin-agents.txt
+          find .claude/agents -name '*.md' | sort > /tmp/kit-agents.txt
+          diff /tmp/plugin-agents.txt /tmp/kit-agents.txt

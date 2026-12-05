@@ -10,6 +10,13 @@ git clone https://github.com/continuous-actions/open-factory
 Needs `jq` (the installer checks). Existing files are never overwritten (`.gitignore` only gets one line appended); conflicts land beside them as `*.factory-new`.
 Then run `claude` in your project and ask for something.
 
+### Or install as a Claude Code plugin
+```
+/plugin marketplace add continuous-actions/open-factory
+/plugin install open-factory@open-factory
+```
+Pick the plugin or `install.sh`, not both: with both, the hooks fire twice. The hooks need `jq` either way. (`claude plugin validate .` is not run in CI because the Claude CLI is not installed on the runner; run it locally before releases.)
+
 ## What you get
 | Path | Purpose |
 |---|---|

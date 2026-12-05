@@ -78,6 +78,10 @@ Think of it as a small bakery. You order a cake, the baker plans it, helpers bak
 
 ![Who does what: you, the lead agent, scouts, builders and reviewers.](assets/diagrams/roles.png)
 
+#### Meet the crew
+
+![Eight agent characters: Archie maps the code, Scout looks things up, Rusty writes Rust, Beaker writes tests, Wassa checks WASM, Warden checks security, Nitpick tries to break the change and Stamp gives the final yes or no.](assets/cast.png)
+
 #### One source, many tools
 
 ![One source of truth (AGENTS.md, skills, agents, rules) feeds a generator that produces setup for Claude Code, Codex, Cursor, Gemini CLI and Copilot.](assets/diagrams/fit.png)

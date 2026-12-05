@@ -38,14 +38,14 @@ Registered in `.claude/settings.json`; scripts live in `.claude/hooks/`. They ne
 
 | Hook | Event | Behavior |
 |---|---|---|
-| `secret-guard.sh` | PreToolUse on Read, Edit, Write, MultiEdit, NotebookEdit | Blocks `.env`/`.envrc` paths (`*.example`, `*.sample`, `*.template` allowed) and blocks writes whose content looks like a secret (AWS keys, private keys, GitHub and Slack tokens, `sk-` style keys). Fails closed without `jq` |
-| `rust-panic-check.sh` | PostToolUse on Edit, Write, MultiEdit | After editing a non-test `.rs` file, rejects `unwrap()`, `expect(`, `panic!(`, `todo!(`, `unimplemented!(`. Skips tests, benches, examples and `#[cfg(test)]` modules. Comment lines are ignored. A line ending with `// factory:allow-panic` is allowed |
-| `fmt-check.sh` | Stop | If Rust files changed, requires `cargo fmt --all -- --check` to pass before Claude can finish. Opt in to more with `OPEN_FACTORY_STOP_CHECKS` |
+| `secret-guard.sh` | PreToolUse on Read, Edit, Write, NotebookEdit | Blocks `.env`/`.envrc` paths (the hook allows `*.example`, `*.sample`, `*.template`, but the deny rule `Read(./.env.*)` still blocks a root `.env.example`) and blocks writes whose content looks like a secret (AWS keys, private keys, GitHub and Slack tokens, `sk-` style keys). Fails closed without `jq` |
+| `rust-panic-check.sh` | PostToolUse on Edit, Write, MultiEdit | After an edit to a non-test `.rs` file, flags `unwrap()`, `expect(`, `panic!(`, `todo!(`, `unimplemented!(`. It runs after the edit lands and feeds the finding back to Claude to fix. It skips tests, benches and examples, and stops scanning a file at the first `#[cfg(test)] mod`, so keep test modules at the bottom. Comment lines are ignored, and a line containing `// factory:allow-panic` is allowed |
+| `fmt-check.sh` | Stop | If Rust files changed, blocks the first stop if `cargo fmt --all -- --check` fails and sends the failure to Claude. It blocks once: on the retry stop it lets Claude finish, and it passes silently if `jq`, `cargo` or `git` is missing or `Cargo.toml` is not at the project root. It is a nudge, not a gate; CI is the gate. Opt in to more checks with `OPEN_FACTORY_STOP_CHECKS` |
 
 A blocking hook exits with code 2 and its message goes back to Claude, which fixes the cause.
 
 ## Deny rules
-`permissions.deny` blocks Read, Edit and Write of `.env` and `.env.*`. Together with the hook this covers Claude's file tools. **Bash is not covered**: a shell command such as `cat .env` is outside these rules. If that matters, add Bash deny rules or run in a sandbox (see [Running unattended](unattended.md)).
+`permissions.deny` blocks Read, Edit and Write of `.env` and `.env.*`. Together with the hook this covers Claude's file tools. **Bash is only partly covered**: Claude Code recognizes simple file commands like `cat` and applies the deny rules, but scripts, subprocesses that open files themselves and commands like `grep -r` that read without naming the file are not covered, and the hook never sees Bash at all. If that matters, add Bash deny rules or run in a sandbox (see [Running unattended](unattended.md)).
 
 ## Rules
 `.claude/rules/rust.md` and `.claude/rules/wasm-core.md` load only when Claude touches matching files (`**/*.rs`, and `crates/core` or `core/src`). They hold the Rust conventions (no production panics, safe Rust, injected clocks, path validation) and the rule that the core crate must build for native and `wasm32-unknown-unknown`.

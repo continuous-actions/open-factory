@@ -34,7 +34,7 @@ Edit `.claude/settings.json`. Keep hooks fast and mechanical.
 `permissions.deny` is enforced by Claude Code. Add entries for paths or commands that must never run, for example `Bash(rm -rf *)` or `Read(./secrets/**)`. Check the current syntax in the [permissions docs](https://code.claude.com/docs/en/permissions).
 
 ## Non-Rust projects
-The workflow, agents and `land-pr` are language-neutral. Replace the Rust commands in `CLAUDE.md` and the skills, delete `rust-panic-check.sh` and `fmt-check.sh` (or rewrite them for your toolchain) and drop the Rust rules.
+The workflow, agents and `land-pr` are language-neutral. Replace the Rust commands in `CLAUDE.md` and the skills, delete `rust-panic-check.sh` and `fmt-check.sh` and their entries in `.claude/settings.json` (or rewrite them for your toolchain; a missing script fails on every edit) and drop the Rust rules.
 
 ## Updating the kit
-Pull the kit repo and re-run `install.sh` on your project. Files you changed are kept; the new kit version appears as `*.factory-new` for you to merge.
+Pull the kit repo and re-run `install.sh` on your project. The installer never overwrites, so every file that differs from the new kit version is kept (whether or not you edited it) and the kit's version appears as `*.factory-new` for you to diff and merge.

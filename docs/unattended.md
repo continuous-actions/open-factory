@@ -13,14 +13,14 @@ Before leaving a run alone, answer five questions (from the Claude Code [best pr
 claude -p "Implement issue #12 per its acceptance criteria. Open a draft PR." \
   --max-turns 50 --max-budget-usd 10 \
   --permission-mode dontAsk \
-  --allowedTools "Read,Edit,Write,Glob,Grep,Bash(cargo *),Bash(git *),Bash(gh pr *)"
+  --allowedTools "Read,Edit,Write,Glob,Grep,Bash(cargo *),Bash(git add *),Bash(git commit *),Bash(git push origin HEAD:refs/heads/factory/*),Bash(gh pr create *),Bash(gh pr view *),Bash(gh pr checks *)"
 ```
 - `--max-turns` and `--max-budget-usd` bound a run. A run that hits the turn limit exits with an error.
-- `--permission-mode dontAsk` refuses anything not pre-approved by `--allowedTools`, which is safer than guessing at prompts nobody will answer. `--permission-mode auto` is also supported with `-p`; read how its blocking thresholds behave non-interactively first.
+- `--permission-mode dontAsk` refuses anything that would prompt and is not pre-approved by `--allowedTools` (read-only file access and built-in read-only commands still run), which is safer than guessing at prompts nobody will answer. `--permission-mode auto` is also supported with `-p`; read how its blocking thresholds behave non-interactively first (the headless docs pair it with `--permission-prompts none` for unattended runs).
 - Do **not** use `--bare` for factory runs: it skips the repo's hooks, skills and `CLAUDE.md`, which is the factory.
 - Start with three small tasks, read what went wrong, adjust the prompt, then scale.
 
-Adjust the allowed tools to your needs; the example is a starting point, not a vetted policy.
+The allow list deliberately excludes `gh pr merge`, force pushes and pushes to `main`. Adjust it to your needs; it is a starting point, not a vetted policy.
 
 ## Work in isolation
 - Parallel sessions: `claude -w <name>` starts a session in its own git worktree so edits cannot collide. List needed gitignored files in `.worktreeinclude`.
@@ -36,7 +36,7 @@ Do this before any scheduled run:
 - Let the agent push to a feature branch and open a PR. Merging is a decision you make, or one you delegate by invoking `land-pr`.
 
 ## Optional stricter stop checks
-Put this in `.claude/settings.local.json` so Claude cannot finish a turn until clippy and tests pass:
+Put this in `.claude/settings.local.json` so the Stop hook sends clippy and test failures back to Claude. It blocks only once per stop, so keep CI as the real gate:
 ```json
 { "env": { "OPEN_FACTORY_STOP_CHECKS": "clippy test" } }
 ```

@@ -10,7 +10,7 @@
 git clone https://github.com/continuous-actions/open-factory
 ./open-factory/install.sh /path/to/your/rust-project
 ```
-The installer copies `CLAUDE.md`, `.claude/settings.json` and the agents, skills and hooks into your project, and adds `.claude/settings.local.json` to `.gitignore`. It never overwrites: if a file already exists and differs, the kit's version is written beside it as `<name>.factory-new` and you merge by hand. Re-running is safe.
+The installer copies `CLAUDE.md`, `.claude/settings.json` and the agents, skills and hooks into your project, and adds `.claude/settings.local.json` to `.gitignore`. Check that file afterwards: if it had no trailing newline, the entry can be glued to the last line. It never overwrites: if a file already exists and differs, the kit's version is written beside it as `<name>.factory-new` and you merge by hand. Re-running is safe.
 
 Note: as of this writing the installer does not copy `.claude/rules/` (the path-scoped Rust and WASM rules). Copy that folder from the kit by hand if you want them (see [How it works](how-it-works.md#rules)).
 
@@ -22,10 +22,10 @@ claude
 Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in crates/platform. It must not affect crates/core."* The factory will inspect the repo, plan, implement, run the checks, have independent reviewers look at the change and report what it ran and what it could not verify.
 
 ## What you should see
-- Claude reads `CLAUDE.md`, then follows the three skills in order: `understand-plan`, `implement-verify`, `audit-deliver`.
+- Claude reads `CLAUDE.md`, then typically works through the three skills in order: `understand-plan`, `implement-verify`, `audit-deliver`.
 - Read-only subagents (researcher, reviewers) are spawned for exploration and review.
-- If it writes `unwrap()` in production code, the panic hook stops it and it fixes the code.
-- On finishing a turn with changed Rust files, `cargo fmt --check` must pass.
+- If it writes `unwrap()` in production code, the panic hook flags it right after the edit and it fixes the code.
+- On finishing a turn with changed Rust files, `cargo fmt --check` is checked, and a failure is sent back to Claude once.
 - The final report lists checks as passed with evidence, or marked UNVERIFIED.
 
 ## Check it is installed
@@ -33,6 +33,6 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 - Ask Claude to create `.env` with a dummy value. It must be refused.
 
 ## Uninstall
-Delete the files the installer created under `.claude/` and `CLAUDE.md`. Nothing else in your project is touched.
+Delete the files the installer created under `.claude/`, `CLAUDE.md` and any `*.factory-new` files, and remove the `.claude/settings.local.json` line it added to `.gitignore`.
 
 Next: [How it works](how-it-works.md), then [Running unattended](unattended.md) before leaving it alone.

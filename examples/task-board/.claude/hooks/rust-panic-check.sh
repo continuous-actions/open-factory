@@ -32,11 +32,12 @@ case "/$rel" in */tests/*|*/benches/*|*/examples/*|*/tests.rs|*_test.rs|*_tests.
 # flagged, so old unwrap() calls in brownfield code never block. Untracked files, files outside
 # git, or OPEN_FACTORY_FULL_SCAN=1 scan every line. A tracked file identical to HEAD has no new lines.
 unset GIT_DIFF_OPTS
+dbase=${OPEN_FACTORY_DIFF_BASE:-HEAD}; case "$dbase" in -*) dbase=HEAD; OPEN_FACTORY_FULL_SCAN=1;; esac   # an option-looking base is never passed to git
 RANGES=ALL; dir=${f%/*}; [ "$dir" = "$f" ] && dir=.; base=${f##*/}
 if [ "${OPEN_FACTORY_FULL_SCAN:-}" != 1 ] && command -v git >/dev/null 2>&1 \
    && git -C "$dir" -c core.fsmonitor=false ls-files --error-unmatch -- "$base" >/dev/null 2>&1 \
    && git -C "$dir" -c core.fsmonitor=false rev-parse --verify -q HEAD >/dev/null 2>&1; then
-  if d=$(git -C "$dir" -c core.fsmonitor=false -c diff.interHunkContext=0 diff -U0 --text --no-textconv --no-color --no-ext-diff "${OPEN_FACTORY_DIFF_BASE:-HEAD}" -- "$base" 2>/dev/null); then
+  if d=$(git -C "$dir" -c core.fsmonitor=false -c diff.interHunkContext=0 diff -U0 --text --no-textconv --no-color --no-ext-diff "$dbase" -- "$base" 2>/dev/null); then
     RANGES=$(printf '%s\n' "$d" | sed -n 's/^@@ -[0-9,]* +\([0-9]*\)\(,\([0-9]*\)\)\{0,1\} @@.*/\1 \3/p')
     [ -z "$RANGES" ] && exit 0
   fi
@@ -137,7 +138,7 @@ cur=$(lex "$f")
 headhits=""
 if [ "$RANGES" != ALL ]; then
   tmp=$(mktemp "${TMPDIR:-/tmp}/ofhead.XXXXXX") && {
-    git -C "$dir" -c core.fsmonitor=false show "${OPEN_FACTORY_DIFF_BASE:-HEAD}:./$base" > "$tmp" 2>/dev/null && headhits=$(RANGES=ALL lex "$tmp" | cut -f3-)
+    git -C "$dir" -c core.fsmonitor=false show "$dbase:./$base" > "$tmp" 2>/dev/null && headhits=$(RANGES=ALL lex "$tmp" | cut -f3-)
     rm -f "$tmp"; }
 fi
 hits=$(HEADHITS="$headhits" FILE="$f" awk -F'\t' '

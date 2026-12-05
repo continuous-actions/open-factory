@@ -28,4 +28,4 @@ Runbooks for common situations (prompting, troubleshooting, reviewing a PR, over
 ## Gotchas
 - Never read or write `.env` files; if one is needed, ask the user to handle it.
 - Do not change permission settings, hooks or safety configuration to get past a block.
-- Where installed (Claude Code today), hooks in `.claude/hooks/` are guardrails for zero-exception rules; fix the cause when one fires.
+- Where installed, hooks (`.claude/hooks/`, or `.agents/hooks/` with the wrapper for Codex, Cursor, Gemini CLI and Copilot) are guardrails for zero-exception rules; fix the cause when one fires.

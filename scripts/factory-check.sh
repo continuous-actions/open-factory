@@ -8,6 +8,8 @@
 #   --quick          skip clippy (fmt and the panic scan still run)
 #   --max-allow N    fail if the project holds more than N `factory:allow-panic` markers
 #   --install-hook   write .git/hooks/pre-commit that runs `--staged --quick` (never overwrites an existing hook)
+# --changed and --staged scope only the panic scan; fmt and clippy always cover the whole workspace (use --quick to skip clippy).
+#   In CI, --changed needs history back to the base (fetch-depth: 0); on pushes to main use --changed HEAD^.
 # Checks: production panics in Rust (same scanner the agent hooks use; markers need a reason),
 # `cargo fmt --check` and `cargo clippy -D warnings` (the workspace `[workspace.lints.clippy]` table is the real gate).
 set -u
@@ -40,14 +42,20 @@ for d in "$here/../.claude/hooks" "$here/../.agents/hooks" "$PWD/.claude/hooks" 
 root=$PWD   # the project is the directory you run from (a subdirectory of a repo works)
 export CLAUDE_PROJECT_DIR="$root"
 fail=0
+unset OPEN_FACTORY_FULL_SCAN OPEN_FACTORY_DIFF_BASE   # never inherit scan scope from the caller
 # The agent hook only flags changed lines (so old code never blocks an agent). As a gate, --all means everything,
 # --changed means lines changed since the base, --staged means lines changed since HEAD.
 case "$mode" in all) export OPEN_FACTORY_FULL_SCAN=1;; esac
 if git rev-parse --git-dir >/dev/null 2>&1; then
   if [ "$mode" = changed ]; then
     mb=""
-    for b in ${base:-origin/main main master}; do mb=$(git merge-base "$b" HEAD 2>/dev/null) && [ -n "$mb" ] && break; mb=""; done
-    [ -n "$mb" ] || { echo "factory-check: --changed could not find a base (tried ${base:-origin/main, main, master}); pass one: --changed BASE" >&2; exit 1; }
+    if [ -n "$base" ]; then mb=$(git merge-base "$base" HEAD 2>/dev/null) || mb=""
+    else for b in origin/main main master; do mb=$(git merge-base "$b" HEAD 2>/dev/null) && [ -n "$mb" ] && break; mb=""; done; fi
+    if [ -z "$mb" ]; then
+      echo "factory-check: --changed could not find a base (tried ${base:-origin/main, main, master}); pass one: --changed origin/<branch>" >&2
+      [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ] && echo "factory-check: this clone is shallow; fetch more history (CI: actions/checkout with fetch-depth: 0)" >&2
+      exit 1
+    fi
     export OPEN_FACTORY_DIFF_BASE=$mb
     files=$({ git -c core.quotePath=false diff --name-only --relative --diff-filter=ACMR "$mb" -- .; git -c core.quotePath=false ls-files --others --exclude-standard -- .; } 2>/dev/null | sort -u)
   elif [ "$mode" = staged ]; then files=$(git -c core.quotePath=false diff --cached --name-only --relative --diff-filter=ACMR 2>/dev/null)

@@ -6,6 +6,13 @@ All notable changes to Open Factory are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Hook guards for Codex, Cursor, Gemini CLI and Copilot via `.agents/hooks/factory-guard.sh` (#51).
+- `scripts/factory-check.sh`: tool-neutral gate with `--all` (full scan), `--staged`, `--changed [BASE]` for repos with old panics, `--install-hook`; `OPEN_FACTORY_DIFF_BASE` for the panic hook (#58, #65).
+
+### Changed
+- A `// factory:allow-panic` marker now needs a reason (#58).
+
 ## [0.1.0] - 2026-12-05
 
 First release. Open Factory is a plug-and-play autonomous software factory kit for Rust/WASM projects.

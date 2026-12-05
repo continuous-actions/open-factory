@@ -6,16 +6,23 @@ f=$(jq -r '.tool_input.file_path // empty') || exit 0
 f=${f//\\//}   # Windows backslashes -> slashes
 case "$f" in *.rs) ;; *) exit 0;; esac
 [ -f "$f" ] || exit 0
+# Collapse "." and ".." segments so /p/tests/../src/lib.rs is not mistaken for a test path.
+_o=""; _IFS=$IFS; IFS=/; set -f
+for _s in $f; do
+  case "$_s" in .) ;; ..) _o=${_o%/*};; "") ;; *) _o="$_o/$_s";; esac
+done
+set +f; IFS=$_IFS
+case "$f" in /*) nf=$_o;; *) nf=${_o#/};; esac   # nf: normalised, for path rules only; awk reads the real $f
 # Path relative to the project root; if the file is outside it (symlink, drive letter, casing),
 # fall back to the nearest Cargo.toml ancestor, else to the bare file name. Never the full path.
 root=${CLAUDE_PROJECT_DIR:-}; root=${root//\\//}; root=${root%/}
-lf=$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]'); lr=$(printf '%s' "$root" | tr '[:upper:]' '[:lower:]')
+lf=$(printf '%s' "$nf" | tr '[:upper:]' '[:lower:]'); lr=$(printf '%s' "$root" | tr '[:upper:]' '[:lower:]')
 if [ -n "$root" ] && [ "${lf#"$lr"/}" != "$lf" ]; then
-  rel=${f:$((${#root}+1))}
+  rel=${nf:$((${#root}+1))}
 else
-  d=${f%/*}; rel=${f##*/}
+  d=${nf%/*}; rel=${nf##*/}
   while [ -n "$d" ] && [ "$d" != "${d%/*}" ]; do
-    if [ -f "$d/Cargo.toml" ]; then rel=${f:$((${#d}+1))}; break; fi
+    if [ -f "$d/Cargo.toml" ]; then rel=${nf:$((${#d}+1))}; break; fi
     d=${d%/*}
   done
 fi
@@ -62,17 +69,30 @@ BEGIN { blk = 0; raw = -1; str = 0; pend = 0; depth = 0 }
 {
   s = strip($0)
   if (depth > 0) {                       # inside a #[cfg(test)] mod: only track braces
-    t = s; o = gsub(/\{/, "{", t); cl = gsub(/\}/, "}", t); depth += o - cl
-    if (depth < 0) depth = 0
-    next
+    rest = ""
+    for (q = 1; q <= length(s); q++) {
+      ch = substr(s, q, 1)
+      if (ch == "{") depth++
+      else if (ch == "}" && --depth == 0) { rest = substr(s, q + 1); break }
+    }
+    if (depth > 0 || rest == "") next
+    s = rest                             # code after the closing brace is production
   }
   if (s ~ /#\[cfg\((all\()?test[,)]/) pend = 1
   r = s; gsub(/#\[[^]]*\]/, "", r)       # drop attributes on this line
   if (r ~ /^[[:space:]]*$/) next         # attribute-only line: keep pending state
   if (pend && r ~ /^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?mod[[:space:]]/) {
     pend = 0
-    if (r ~ /\{/) { t = r; sub(/^[^{]*/, "", t); o = gsub(/\{/, "{", t); cl = gsub(/\}/, "}", t); depth = o - cl; if (depth < 0) depth = 0 }
-    next
+    if (r ~ /\{/) {
+      t = r; sub(/^[^{]*/, "", t); depth = 0; rest = ""
+      for (q = 1; q <= length(t); q++) {   # walk to the matching brace; code after it is production
+        ch = substr(t, q, 1)
+        if (ch == "{") depth++
+        else if (ch == "}" && --depth == 0) { rest = substr(t, q + 1); break }
+      }
+      if (rest == "") next
+      r = rest   # fall through and scan what follows the closed test mod
+    } else next
   }
   pend = 0
   if (cmt ~ /factory:allow-panic/) next

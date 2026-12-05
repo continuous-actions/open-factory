@@ -62,7 +62,8 @@ SKP="sk-proj-$(printf 'a%.0s' $(seq 40))"
 SKL="sk_live_$(printf 'a%.0s' $(seq 20))"
 SLACK="xoxb-1234567890-abcdefghij"
 PEM="-----BEGIN RSA PRIVATE KEY-----"
-for pair in "aws:$AWS" "github token:$GH" "github pat:$PAT" "anthropic:$SK" "openai proj:$SKP" "stripe live:$SKL" "slack:$SLACK" "pem rsa:$PEM" "pem plain:-----BEGIN PRIVATE KEY-----" "pem openssh:-----BEGIN OPENSSH PRIVATE KEY-----"; do
+ASIAK="ASIA$(printf 'ABCDEFGHIJKLMNOP')"; GAPI="AIza$(printf 'a%.0s' $(seq 35))"; NPM="npm_$(printf 'a%.0s' $(seq 36))"; GL="glpat-$(printf 'a%.0s' $(seq 20))"
+for pair in "aws sts:$ASIAK" "google api:$GAPI" "npm:$NPM" "gitlab:$GL" "aws:$AWS" "github token:$GH" "github pat:$PAT" "anthropic:$SK" "openai proj:$SKP" "stripe live:$SKL" "slack:$SLACK" "pem rsa:$PEM" "pem plain:-----BEGIN PRIVATE KEY-----" "pem openssh:-----BEGIN OPENSSH PRIVATE KEY-----"; do
   t "secret in content: ${pair%%:*}" $S "$(c "key = ${pair#*:}")" 2 "secret"
 done
 t "secret mid-multiline blocked" $S "$(c "$(printf 'line1\nline2 %s\nline3' "$AWS")")" 2 "secret"
@@ -126,8 +127,34 @@ PROJ=/p
 printf 'fn a() { x.unwrap(); }\nfn b() { y.expect("z"); }\n' > "$tmp/two.rs"
 PROJ="$tmp" run $P "$(rj "$tmp/two.rs")"; [ "$(printf '%s\n' "$err" | grep -c 'two.rs:')" = 2 ] && ok "two hits listed" || bad "two hits listed" "$err"
 
-# lexer / scope behaviour (review findings)
+# follow-up gaps
 mkfx() { printf '%b' "$2" > "$FX/$1"; }
+mkfx oneline_mod.rs '#[cfg(test)] mod t { fn p() { a.unwrap(); } } fn prod() { y.unwrap(); }\n'
+t "one-line cfg(test) mod: code after it is scanned" $P "$(rj "$FX/oneline_mod.rs")" 2 "oneline_mod.rs:1"
+mkfx oneline_ok.rs '#[cfg(test)] mod t { fn p() { a.unwrap(); } }\nfn prod() {}\n'
+t "one-line cfg(test) mod alone is exempt" $P "$(rj "$FX/oneline_ok.rs")" 0
+mkdir -p "$tmp/dd/src" "$tmp/dd/tests"; cp "$FX/unwrap.rs" "$tmp/dd/src/lib.rs"; cp "$FX/unwrap.rs" "$tmp/dd/tests/a.rs"
+err=$(printf '%s' "$(rj "$tmp/dd/tests/../src/lib.rs")" | CLAUDE_PROJECT_DIR="$tmp/dd" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 2 ]; then ok "tests/../src/lib.rs is not exempt"; else bad "dotdot path exempt" "rc=$rc"; fi
+err=$(printf '%s' "$(rj "$tmp/dd/src/../tests/a.rs")" | CLAUDE_PROJECT_DIR="$tmp/dd" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 0 ]; then ok "src/../tests/a.rs is exempt"; else bad "dotdot into tests" "rc=$rc"; fi
+mkdir -p "$tmp/sl"; printf 'x' > "$tmp/sl/.env"; ln -sf "$tmp/sl/.env" "$tmp/sl/innocent.txt"; ln -sf "$tmp/sl/.env.example" "$tmp/sl/dangling.txt"
+t "symlink to .env blocked" $S "$(fp "$tmp/sl/innocent.txt")" 2 "\.env"
+t "dangling symlink allowed" $S "$(fp "$tmp/sl/dangling.txt")" 0
+for p in /h/.ssh/id_rsa /h/.ssh/id_ed25519 /h/.aws/credentials /h/.netrc ; do
+  t "block credential path $p" $S "$(fp "$p")" 2 "off-limits"
+done
+t "backslash id_rsa blocked" $S '{"tool_input":{"file_path":"C:\\h\\.ssh\\id_rsa"}}' 2 "off-limits"
+t "allow id_rsa.pub" $S "$(fp /h/.ssh/id_rsa.pub)" 0
+mkfx multi_mod_tail.rs '#[cfg(test)]\nmod t {\n    fn f() {}\n} fn p() { x.unwrap(); }\n'
+t "code on the closing brace line of a test mod is scanned" $P "$(rj "$FX/multi_mod_tail.rs")" 2 "multi_mod_tail.rs:4"
+mkdir -p "$tmp/rel/proj" "$tmp/rel/other/src"; cp "$FX/unwrap.rs" "$tmp/rel/other/src/lib.rs"
+err=$(cd "$tmp/rel/proj" && printf '%s' "$(rj ../other/src/lib.rs)" | CLAUDE_PROJECT_DIR="$tmp/rel/proj" bash "$H/$P" 2>&1 >/dev/null); rc=$?
+if [ "$rc" = 2 ]; then ok "leading .. relative path still scanned"; else bad "leading .. relative path" "rc=$rc"; fi
+mkdir -p "$tmp/sl/awsreal"; printf 'x' > "$tmp/sl/awsreal/credentials"; mkdir -p "$tmp/sl2/.aws"; printf 'x' > "$tmp/sl2/.aws/credentials"; ln -sfn "$tmp/sl2/.aws" "$tmp/sl/awsl"
+t "symlinked directory to .aws blocked" $S "$(fp "$tmp/sl/awsl/credentials")" 2 "off-limits"
+t "ya29 identifier prefix not a token" $S "$(c "x = foo_ya29.$(printf 'a%.0s' $(seq 45))")" 0
+# lexer / scope behaviour (review findings)
 mkfx cfg_testing.rs '#[cfg(testing)]\nmod t { fn p() { x.unwrap(); } }\n'
 t "cfg(testing) is not a test cfg" $P "$(rj "$FX/cfg_testing.rs")" 2 "cfg_testing.rs:2"
 mkfx raw_col1.rs 'r"a\\"; fn ok() {}\nfn q() { y.unwrap(); }\n'

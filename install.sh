@@ -107,6 +107,8 @@ copy AGENTS.md AGENTS.md
 link_contract AGENTS.md pointer
 [ "$nonclaude" = 1 ] && copy_tree .agents ".agents/"
 if has codex || has gemini; then copy_tree rules-src "rules-src/"; fi
+copy scripts/factory-check.sh scripts/factory-check.sh   # tool-neutral gate for CI and pre-commit
+chmod +x "$dst/scripts/factory-check.sh" 2>/dev/null || true
 
 if has claude; then
   copy CLAUDE.md CLAUDE.md

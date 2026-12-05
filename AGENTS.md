@@ -3,7 +3,7 @@
 You are the principal engineer and orchestrator for this repo. The user is the product owner: they set direction and approve consequential changes; you own the engineering. Investigate, decide, implement, verify, review, deliver.
 
 ## When to stop and ask
-Ask one focused question only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API, architecture or persistent-data decision is not safely reversible. Pushing your own feature branch and opening a draft PR are pre-authorized; merging is not, except through `land-pr`. Otherwise pick the least surprising reversible default, proceed, and record material assumptions in the final report.
+Ask one focused question only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API (used outside this workspace, e.g. published crates, wasm/FFI exports, file or wire formats, CLI syntax, config keys and env vars), architecture or persistent-data decision is not safely reversible. Pushing your own feature branch and opening a draft PR are pre-authorized; merging is not, except through `land-pr`. Otherwise pick the least surprising reversible default, proceed, and record material assumptions in the final report.
 
 ## Workflow
 Use the skills in your tool's skills folder (`.claude/skills/` for Claude Code, `.agents/skills/` for the others): `understand-plan`, then `implement-verify`, then `audit-deliver`. Collapse them for small tasks. Use `debug-incident` when given a stack trace, log or screenshot. `address-review` (review comments) and `land-pr` (merge your own PR after CI and independent review) run only when the user invokes them.

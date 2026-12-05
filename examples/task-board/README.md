@@ -8,7 +8,7 @@ A small, real Cargo workspace showing the Open Factory kit installed and the def
 | `crates/platform` | `Store` adapters: `MemoryStore` everywhere, `FileStore` native-only via `cfg`. |
 | `crates/app` | Wiring and CLI. No business logic. |
 
-The kit was installed with `../../install.sh --tool claude .`, giving `AGENTS.md` (with `CLAUDE.md` importing it), `.agents/skills`, `rules-src/` and `.claude/` (agents, skills, hooks, rules). Production code has no `unwrap`/`expect`/`panic!`; this is enforced by workspace clippy lints and the kit's panic hook when Claude Code is started in this directory.
+The kit files here are copied from the repo root (`tests/run.sh` fails if they drift), giving `AGENTS.md` (with `CLAUDE.md` importing it), `.agents/skills`, `rules-src/` and `.claude/` (agents, skills, hooks, rules). Production code has no `unwrap`/`expect`/`panic!`; this is enforced by workspace clippy lints and the kit's panic hook when Claude Code is started in this directory.
 
 ```sh
 cargo fmt --all -- --check

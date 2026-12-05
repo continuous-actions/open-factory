@@ -48,7 +48,7 @@ Do this before any scheduled run:
 ## Optional stricter stop checks (Claude Code)
 Put this in `.claude/settings.local.json` so the Stop hook sends clippy and test failures back to Claude. On a retry it skips these slower checks, so keep CI as the real gate:
 ```json
-{ "env": { "OPEN_FACTORY_STOP_CHECKS": "clippy test" } }
+{ "env": { "OPEN_FACTORY_STOP_CHECKS": "test clippy" } }
 ```
 This makes every stop slower, so enable it for unattended runs, not interactive ones.
 

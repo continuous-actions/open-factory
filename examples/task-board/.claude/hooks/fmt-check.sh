@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Stop: when Rust files changed, require `cargo fmt --check` to pass (exit 2 returns stderr to Claude).
-# Opt in to slower checks: OPEN_FACTORY_STOP_CHECKS="clippy test" (space separated).
+# Also runs `cargo test` (scoped to the crates whose files changed) by default.
+# OPEN_FACTORY_STOP_CHECKS is a space separated list: default "test"; add clippy ("test clippy"); "" or "none" opts out.
+# OPEN_FACTORY_STOP_TIMEOUT (seconds, default 300): a test run that takes longer is reported but never blocks.
 command -v jq >/dev/null || { echo "open-factory hook: jq is missing, so the Stop-time fmt check did not run" >&2; exit 0; }
 in=$(cat)
 # On a retry (stop_hook_active) keep enforcing the cheap, auto-fixable fmt check so Claude cannot
 # finish with unformatted code. To bound the loop, a retry only blocks on a real formatting diff
-# (not on rustfmt parse/config errors) and skips the slow opt-in checks.
+# (not on rustfmt parse/config errors); tests are re-run on a retry (so a fix is verified) but clippy is not,
+# and after 3 blocks the hook lets the agent stop.
 active=$(printf '%s' "$in" | jq -r '.stop_hook_active // false')
 command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 || exit 0
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
@@ -13,11 +16,38 @@ cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 { git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep -q '\.rs$' || exit 0
 fail() { echo "$1 failed:" >&2; printf '%s\n' "$2" | head -30 >&2; exit 2; }
 out=$(cargo fmt --all -- --check 2>&1) || { [ "$active" = "true" ] && ! printf '%s' "$out" | grep -q "^Diff in" && exit 0; fail "cargo fmt --check (run cargo fmt --all)" "$out"; }
-[ "$active" = "true" ] && exit 0
-for c in ${OPEN_FACTORY_STOP_CHECKS:-}; do
+checks=${OPEN_FACTORY_STOP_CHECKS-test}
+# Cap blocks per session-ish window so an unfixable failure cannot trap the agent: after 3 blocks, allow stopping.
+cnt="${TMPDIR:-/tmp}/open-factory-stop-$(printf '%s' "$PWD" | cksum | cut -d' ' -f1)"
+n=$(cat "$cnt" 2>/dev/null || echo 0)
+block() { echo $((n + 1)) > "$cnt" 2>/dev/null; fail "$1" "$2"; }
+# Packages that own the changed .rs files; fall back to the whole workspace when any file is not in a package.
+scope() {
+  command -v jq >/dev/null || { echo "--workspace"; return; }
+  meta=$(cargo metadata --no-deps --format-version 1 2>/dev/null) || { echo "--workspace"; return; }
+  root=$(pwd -P); pk=""; all=0
+  for f in $({ git diff --name-only HEAD; git ls-files --others --exclude-standard; } 2>/dev/null | grep '\.rs$' | sort -u); do
+    abs="$root/$f"; found=""
+    while IFS=$'\t' read -r name dir; do
+      case "$abs" in "$dir"/*) found=$name;; esac
+    done < <(printf '%s' "$meta" | jq -r '.packages[] | [.name, (.manifest_path | sub("/Cargo.toml$"; ""))] | @tsv' | awk -F'\t' '{print length($2) "\t" $0}' | sort -n | cut -f2-)
+    [ -z "$found" ] && all=1 || case " $pk " in *" $found "*) ;; *) pk="$pk $found";; esac
+  done
+  if [ "$all" = 1 ] || [ -z "$pk" ]; then echo "--workspace"; else for p in $pk; do printf -- '-p %s ' "$p"; done; fi
+}
+if [ "$checks" = "none" ]; then checks=""; fi
+[ -z "$checks" ] && exit 0
+if [ "$active" = "true" ] && [ "$n" -ge 3 ]; then rm -f "$cnt"; exit 0; fi
+for c in $checks; do
   case "$c" in
-    clippy) out=$(cargo clippy --workspace --all-targets -- -D warnings 2>&1) || fail "cargo clippy" "$out";;
-    test) out=$(cargo test --workspace 2>&1) || fail "cargo test" "$out";;
+    clippy) [ "$active" = "true" ] && continue
+      out=$(cargo clippy --workspace --all-targets -- -D warnings 2>&1) || block "cargo clippy" "$out";;
+    test) tmo=${OPEN_FACTORY_STOP_TIMEOUT:-300}
+      # shellcheck disable=SC2046
+      if command -v timeout >/dev/null; then out=$(timeout "$tmo" cargo test $(scope) 2>&1); rc=$?; else out=$(cargo test $(scope) 2>&1); rc=$?; fi
+      if [ "$rc" = 124 ]; then echo "open-factory hook: cargo test exceeded ${tmo}s, so it was not enforced at stop; run it yourself and report the result" >&2
+      elif [ "$rc" != 0 ]; then block "cargo test" "$out"; fi;;
   esac
 done
+rm -f "$cnt"
 exit 0

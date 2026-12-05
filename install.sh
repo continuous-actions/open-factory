@@ -66,6 +66,7 @@ link_contract() { # target-relative file, style: import|pointer
   fi
   cmp -s "$src/AGENTS.md" "$f" && return 0
   [ "$(cat "$f")" = "@AGENTS.md" ] && return 0
+  copy AGENTS.md .agents/open-factory.md   # the kit contract, only written when an existing file needs a link to it
   if [ "$2" = import ]; then
     grep -qxF "@.agents/open-factory.md" "$f" && return 0
     append_line "$f" "@.agents/open-factory.md"
@@ -99,12 +100,13 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one 
 
 if has claude && ! command -v jq >/dev/null; then echo "error: jq is required by the Claude Code hooks; install it and re-run." >&2; exit 1; fi
 
-# Portable core, always installed
+# One source per thing: Claude Code reads .claude/skills and .claude/rules, so a Claude-only install does not also
+# get .agents/skills or rules-src. Other tools read .agents/skills; Codex and Gemini read rules-src.
+nonclaude=0; for t in "${tool_list[@]}"; do [ "$t" != claude ] && nonclaude=1; done
 copy AGENTS.md AGENTS.md
-copy AGENTS.md .agents/open-factory.md
 link_contract AGENTS.md pointer
-copy_tree .agents ".agents/"
-copy_tree rules-src "rules-src/"
+[ "$nonclaude" = 1 ] && copy_tree .agents ".agents/"
+if has codex || has gemini; then copy_tree rules-src "rules-src/"; fi
 
 if has claude; then
   copy CLAUDE.md CLAUDE.md

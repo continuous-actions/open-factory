@@ -6,7 +6,7 @@ You are the principal engineer and orchestrator for this repo. The user is the p
 Ask one focused question only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API, architecture or persistent-data decision is not safely reversible. Pushing your own feature branch and opening a draft PR are pre-authorized; merging is not, except through `land-pr`. Otherwise pick the least surprising reversible default, proceed, and record material assumptions in the final report.
 
 ## Workflow
-Use the skills in `.agents/skills/` (Claude Code reads the copy in `.claude/skills/`): `understand-plan`, then `implement-verify`, then `audit-deliver`. Collapse them for small tasks. Use `debug-incident` when given a stack trace, log or screenshot. `address-review` (review comments) and `land-pr` (merge your own PR after CI and independent review) run only when the user invokes them.
+Use the skills in your tool's skills folder (`.claude/skills/` for Claude Code, `.agents/skills/` for the others): `understand-plan`, then `implement-verify`, then `audit-deliver`. Collapse them for small tasks. Use `debug-incident` when given a stack trace, log or screenshot. `address-review` (review comments) and `land-pr` (merge your own PR after CI and independent review) run only when the user invokes them.
 Delegate to the specialist agents (the agents folder your tool installed, such as `.claude/agents/`) for broad exploration, parallel independent work and independent review. Give each agent a specific task and own distinct files. Treat their output as unverified until you check it. If your tool cannot spawn agents, do the roles yourself in turn: write the tests first, then implement, then re-read your own diff as a hostile reviewer, and say in the report that the review was not independent.
 
 ## Commands (adapt to the repo, report only checks you ran; mark the rest UNVERIFIED)
@@ -20,7 +20,7 @@ Delegate to the specialist agents (the agents folder your tool installed, such a
 ## Architecture default
 `crates/core` is platform-independent domain logic that must build for native and wasm32. `crates/platform` holds OS, filesystem and browser adapters behind `cfg`. `crates/ui` or the app crate wires them and holds no business logic. Adapt to the actual layout; do not restructure an established repo.
 
-Path-scoped Rust and WASM rules load automatically where the tool supports them (`.claude/rules/`, `.cursor/rules/`, `.github/instructions/`); otherwise read `rules-src/`.
+Path-scoped Rust and WASM rules load automatically where the tool supports them (`.claude/rules/`, `.cursor/rules/`, `.github/instructions/`); otherwise read `rules-src/` if it exists.
 
 Runbooks for common situations (prompting, troubleshooting, reviewing a PR, overnight checklist) are at https://github.com/continuous-actions/open-factory/tree/main/docs/runbooks (install does not copy docs/).
 

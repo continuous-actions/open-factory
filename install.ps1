@@ -42,10 +42,42 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 function Test-PathAny([string]$p) { $null -ne (Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue) }
 
+# Never write through a symlink that leads outside the target (mirrors install.sh safe_write): a cloned repo could
+# plant one. A link that stays inside the target is fine.
+function Resolve-Full([string]$path, [int]$depth = 0) {
+  $full = [System.IO.Path]::GetFullPath($path)
+  if ($depth -gt 32) { return $full }
+  $root = [System.IO.Path]::GetPathRoot($full)
+  $cur = $root
+  foreach ($seg in $full.Substring($root.Length).Split([char[]]@('\', '/'), [System.StringSplitOptions]::RemoveEmptyEntries)) {
+    $cur = Join-Path $cur $seg
+    $it = Get-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue
+    if ($it -and ($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and $it.PSObject.Properties['Target'] -and $it.Target) {
+      $t = @($it.Target)[0]
+      if (-not [System.IO.Path]::IsPathRooted($t)) { $t = Join-Path (Split-Path -Parent $cur) $t }
+      $cur = Resolve-Full $t ($depth + 1)
+    }
+  }
+  return $cur
+}
+$real = (Resolve-Full $dst).TrimEnd('\', '/')
+function Test-SafeWrite([string]$rel) {
+  $p = Join-Path $dst $rel
+  while (-not (Test-PathAny $p)) { $p = Split-Path -Parent $p }
+  $r = (Resolve-Full $p).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+  return $r.StartsWith($real + [System.IO.Path]::DirectorySeparatorChar, $cmp)
+}
+function Block-Write([string]$rel) {
+  $shown = $rel -replace '\\', '/'
+  $warnings.Add("$shown is, or sits inside, a symlink that points outside the target, so the installer did not write it")
+  Write-Host "skipped $shown (symlink leads outside the target)"
+}
+
 function Copy-Kit([string]$rel, [string]$outRel) {
   $from = Join-Path $src $rel
   $out = Join-Path $dst $outRel
   $shown = $outRel -replace '\\', '/'
+  if (-not (Test-SafeWrite $outRel) -or -not (Test-SafeWrite "$outRel.factory-new")) { Block-Write $outRel; return }
   # instruction files: never leave a .factory-new, Install-Contract wires them up instead
   if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md') -contains $shown -and (Test-PathAny $out)) { Write-Host "kept existing $shown"; return }
   $parent = Split-Path -Parent $out
@@ -96,6 +128,7 @@ function Add-Line([string]$path, [string]$line) {
 function Install-Contract([string]$rel, [string]$style) {
   $f = Join-Path $dst $rel
   if (-not (Test-PathAny $f)) { return }
+  if (-not (Test-SafeWrite $rel)) { Block-Write $rel; return }
   # .NET file APIs follow links, so a CLAUDE.md -> AGENTS.md link reads (and is left alone) like its target
   if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { return }
   $item = Get-Item -LiteralPath $f -Force
@@ -137,13 +170,15 @@ $e * {
   permissions: (($e.permissions // {}) * {deny: (((($e.permissions.deny // []) - $stale) + ($k.permissions.deny // [])) | unique)}),
   hooks: (reduce ($k.hooks | keys[]) as $ev (($e.hooks // {});
     # an existing kit entry (same command) gains any matcher tools the kit added since (e.g. Bash)
-    .[$ev] = (((.[$ev] // []) | map(. as $x |
+    ((.[$ev] // []) | map(. as $x |
         ((($k.hooks[$ev] // []) | map(select(.hooks[0].command == $x.hooks[0].command and .matcher != null)) | first) // null) as $kk
         | if $kk != null and $x.matcher != null
           then ($x.matcher | split("|")) as $a | ($kk.matcher | split("|")) as $b | .matcher = (($a + ($b - $a)) | join("|"))
-          else . end))
-      + [ $k.hooks[$ev][]
-      | select((.hooks[0].command) as $c | ((($e.hooks[$ev] // []) | map(.hooks[]?.command)) | index($c) | not)) ])))
+          else . end)) as $w
+    # append a kit entry unless an entry with the same matcher already runs the same command (a decoy entry with
+    # another matcher that merely lists the command does not count)
+    | .[$ev] = ($w + [ $k.hooks[$ev][]
+      | select(. as $kx | ($w | map(select(.matcher == $kx.matcher) | .hooks[]?.command) | index($kx.hooks[0].command)) == null) ])))
 }
 '@
 
@@ -152,6 +187,16 @@ function Merge-ClaudeConfig {
   $ex = Join-Path $dst '.claude\settings.json'
   $kit = Join-Path $src '.claude\settings.json'
   if (-not (Test-PathAny $ex)) { Copy-Kit '.claude\settings.json' '.claude\settings.json'; return }
+  if (-not (Test-SafeWrite '.claude\settings.json') -or -not (Test-SafeWrite '.claude\settings.json.factory-backup') -or -not (Test-SafeWrite '.claude\settings.json.factory-new')) { Block-Write '.claude\settings.json'; return }
+  foreach ($cf in @($ex, (Join-Path $dst '.claude\settings.local.json'))) {
+    if (Test-Path -LiteralPath $cf -PathType Leaf) {
+      $flag = Invoke-JqRaw @('-r', '.disableAllHooks // false', $cf)
+      if ($null -ne $flag -and $utf8.GetString([byte[]]$flag).Trim() -ceq 'true') {
+        $relf = $cf.Substring($dst.TrimEnd('\', '/').Length + 1) -replace '\\', '/'
+        $warnings.Add("$relf sets disableAllHooks: all hooks, including the kit's guards, are OFF until you remove it")
+      }
+    }
+  }
   if (Test-SameContent $kit $ex) { Write-Host 'unchanged .claude/settings.json'; return }
   $prog = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N') + '.jq')
   [System.IO.File]::WriteAllText($prog, $MergeFilter.Replace("`r", ''), $utf8)
@@ -198,7 +243,7 @@ if ($useClaude) {
   Install-Contract 'CLAUDE.md' 'import'
   Merge-ClaudeConfig
   foreach ($d in 'agents', 'skills', 'hooks', 'rules') { Copy-Tree ".claude\$d" ".claude\$d" }
-  Add-Line (Join-Path $dst '.gitignore') '.claude/settings.local.json'
+  if (Test-SafeWrite '.gitignore') { Add-Line (Join-Path $dst '.gitignore') '.claude/settings.local.json' } else { Block-Write '.gitignore' }
 }
 if ($sel -contains 'codex')   { Copy-Tree 'dist\codex\.codex' '.codex' }
 if ($sel -contains 'cursor')  { Copy-Tree 'dist\cursor\.cursor' '.cursor' }

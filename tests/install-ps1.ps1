@@ -81,6 +81,16 @@ if ($linked) {
   Check 'symlinked CLAUDE.md not modified' ((Get-Content (Join-Path $w15 'AGENTS.md') -Raw) -eq 'mine open-factory')
 }
 
+# a symlink that leads outside the target is never written through
+$w16 = NewDir; $outside = NewDir
+$linked2 = $false
+try { New-Item -ItemType SymbolicLink -Path (Join-Path $w16 '.claude') -Target $outside -ErrorAction Stop | Out-Null; $linked2 = $true } catch { Write-Host 'skip outside-symlink test (no symlink permission)' }
+if ($linked2) {
+  & $inst $w16 -Tool claude *>&1 | Out-Null
+  Check 'nothing written through outside symlink' (@(Get-ChildItem $outside -Recurse -Force).Count -eq 0)
+  Check 'rest of the kit still installed' (Test-Path (Join-Path $w16 'AGENTS.md'))
+}
+
 # hook guards for non-claude tools
 $w14 = NewDir
 & $inst $w14 -Tool codex *>&1 | Out-Null

@@ -166,7 +166,7 @@ Check 'path with spaces' (Test-Path (Join-Path $w5 '.claude\settings.json'))
 
 
 # ---- manifest, update, uninstall, workflow
-function Count-Files($dir) { @(Get-ChildItem -LiteralPath $dir -Recurse -Force -File | Where-Object { $_.Name -ne '.gitignore' }).Count }
+function Get-FileTotal($dir) { @(Get-ChildItem -LiteralPath $dir -Recurse -Force -File | Where-Object { $_.Name -ne '.gitignore' }).Count }
 $m1 = NewDir
 & $inst $m1 -Tool claude,codex *>&1 | Out-Null
 $mf = Join-Path $m1 '.open-factory\manifest.json'
@@ -194,7 +194,7 @@ $ur = & $inst $m1 -Uninstall *>&1 | Out-String
 Check 'uninstall keeps edited file' ((Test-Path (Join-Path $m1 '.claude\agents\test-engineer.md')) -and $ur.Contains('kept .claude/agents/test-engineer.md'))
 Check 'uninstall removes unmodified files' (-not (Test-Path (Join-Path $m1 'AGENTS.md')) -and -not (Test-Path (Join-Path $m1 '.codex')))
 Check 'uninstall removes manifest dir' (-not (Test-Path (Join-Path $m1 '.open-factory')))
-Check 'uninstall leaves edit and its .factory-new only' ((Count-Files $m1) -eq 2)
+Check 'uninstall leaves edit and its .factory-new only' ((Get-FileTotal $m1) -eq 2)
 Check 'uninstall without a manifest fails' ((RunU $m1) -eq 1)
 
 # uninstall restores your own files

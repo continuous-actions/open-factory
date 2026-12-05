@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016  # the chk() expressions are intentionally single-quoted and eval-ed
 # Manifest, update, uninstall and --workflow for install.sh. Usage: bash tests/lifecycle.sh
 set -u
 kit="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

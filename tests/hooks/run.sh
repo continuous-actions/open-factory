@@ -10,7 +10,7 @@ ROOT="$(cd "$T/../.." && pwd)"
 H="$ROOT/.claude/hooks"
 FX="$T/fixtures"
 fail=0 pass=0
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/hooktest.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 # copy fixtures outside any tests/ dir (the hook exempts paths containing /tests/)
 cp -R "$FX" "$tmp/fx"; FX="$tmp/fx"
 
@@ -44,6 +44,8 @@ done
 for p in /p/.env.example /p/.env.sample /p/.env.template /p/.ENV.EXAMPLE /p/environment.ts /p/src/dotenv.rs /p/envelope.md /p/docs/env.md; do
   t "allow path $p" $S "$(fp "$p")" 0
 done
+known "backslash Windows path C:\\p\\.env.local is allowed (false negative)" $S '{"tool_input":{"file_path":"C:\\p\\.env.local"}}' 0
+t "secret inside .env.example still blocked" $S "{\"tool_input\":{\"file_path\":\"/p/.env.example\",\"content\":\"k=AKIAABCDEFGHIJKLMNOP\"}}" 2 "secret"
 t "notebook_path .env blocked" $S '{"tool_input":{"notebook_path":"/p/.env"}}' 2 "\.env"
 t "Read tool .env blocked"     $S '{"tool_name":"Read","tool_input":{"file_path":"/p/.env"}}' 2 "\.env"
 t "no tool_input allowed"      $S '{}' 0
@@ -80,8 +82,12 @@ err=$(printf '{"tool_input":{"file_path":"/p/.env"}}' | PATH="$nojq" "$BASH_BIN"
 if [ "$rc" = 2 ] && printf '%s' "$err" | grep -q jq; then ok "secret-guard fails closed without jq"; else bad "secret-guard fails closed without jq" "rc=$rc $err"; fi
 err=$(printf '{"tool_input":{"file_path":"/p/a.rs"}}' | PATH="$nojq" "$BASH_BIN" "$H/rust-panic-check.sh" 2>&1 >/dev/null); rc=$?
 if [ "$rc" = 1 ] && printf '%s' "$err" | grep -q jq; then ok "rust-panic-check reports missing jq (non-blocking rc=1)"; else bad "rust-panic-check without jq" "rc=$rc $err"; fi
-err=$(printf '{}' | PATH="$nojq" "$BASH_BIN" "$H/fmt-check.sh" 2>&1 >/dev/null); rc=$?
-if [ "$rc" = 0 ]; then ok "fmt-check skips silently without jq"; else bad "fmt-check without jq" "rc=$rc $err"; fi
+if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1; then
+  mkdir -p "$tmp/nj/src"; printf '[package]\nname="p"\nversion="0.1.0"\nedition="2021"\n' > "$tmp/nj/Cargo.toml"; printf 'fn   main( ){ }\n' > "$tmp/nj/src/main.rs"; git -C "$tmp/nj" init -q >/dev/null 2>&1
+  err=$(printf '{}' | CLAUDE_PROJECT_DIR="$tmp/nj" bash "$H/fmt-check.sh" 2>&1 >/dev/null); rcj=$?
+  err=$(printf '{}' | CLAUDE_PROJECT_DIR="$tmp/nj" PATH="$nojq:$(dirname "$(command -v cargo)")" "$BASH_BIN" "$H/fmt-check.sh" 2>&1 >/dev/null); rc=$?
+  if [ "$rcj" != 0 ] && [ "$rc" = 0 ]; then ok "fmt-check skips silently without jq (and does check with jq)"; else bad "fmt-check without jq" "with jq rc=$rcj, without rc=$rc"; fi
+fi
 
 # ------------------------------------------------------------ rust-panic-check
 P=rust-panic-check.sh
@@ -122,6 +128,7 @@ PROJ="$tmp" run $P "$(rj "$tmp/two.rs")"; [ "$(printf '%s\n' "$err" | grep -c 't
 # ---- known limitations (documented, non-failing)
 known "cfg(test) + other attribute + mod is not exempted (false positive)" $P "$(rj "$FX/cfg_test_attr_between.rs")" 2
 known "production code after a cfg(test) mod is never scanned (false negative)" $P "$(rj "$FX/prod_after_test_mod.rs")" 0
+known "trailing // comment after code is flagged (false positive)" $P "$(rj "$FX/trailing_comment.rs")" 2
 known "/* block comment */ is flagged (false positive)" $P "$(rj "$FX/block_comment.rs")" 2
 known "string literal containing .unwrap() is flagged (false positive)" $P "$(rj "$FX/string_literal.rs")" 2
 
@@ -132,7 +139,7 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   mk() { # mk <dir>: fresh cargo+git project with one commit
     mkdir -p "$1/src"; ( cd "$1" && git init -q . && git config user.email t@t && git config user.name t &&
       printf '[package]\nname="p"\nversion="0.1.0"\nedition="2021"\n' > Cargo.toml && printf 'fn main() {}\n' > src/main.rs &&
-      git add -A && git commit -qm init ) >/dev/null 2>&1; }
+      git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1; git -C "$1" rev-parse HEAD >/dev/null 2>&1 || { echo "FAIL  setup: could not commit in $1"; fail=$((fail+1)); }; }
   rf() { err=$(printf '%s' "${2:-$stopj}" | env CLAUDE_PROJECT_DIR="$1" ${3:+"$3"} bash "$H/$F" 2>&1 >/dev/null); rc=$?; }
   chkf() { # chkf <name> <dir> <want> [re] [json] [ENV=val]
     rf "$2" "${5:-}" "${6:-}"
@@ -147,7 +154,7 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   mkdir -p "$tmp/c1/src/bin"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/bin/new.rs"; printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
   chkf "fmt: untracked unformatted .rs blocks" "$tmp/c1" 2 "cargo fmt --check"
   rm -r "$tmp/c1/src/bin"
-  mk "$tmp/c2"; printf 'fn   main( ){ }\n' > "$tmp/c2/src/main.rs"; ( cd "$tmp/c2" && git commit -qam bad ) >/dev/null 2>&1
+  mk "$tmp/c2"; printf 'fn   main( ){ }\n' > "$tmp/c2/src/main.rs"; ( cd "$tmp/c2" && git -c commit.gpgsign=false commit -qam bad ) >/dev/null 2>&1
   chkf "fmt: committed-but-unformatted with no pending .rs change is skipped" "$tmp/c2" 0
   mk "$tmp/c3"; printf 'notes\n' > "$tmp/c3/NOTES.md"
   chkf "fmt: non-rust change skipped" "$tmp/c3" 0

@@ -9,4 +9,5 @@ Needs bash, jq, git. The fmt-check cases need cargo and rustfmt (clippy cases ne
 2. Everything after a `#[cfg(test)] mod` is skipped (awk `exit`), so production code placed after the test module is never checked (false negative).
 3. `/* block comments */` and string literals containing `.unwrap()` are flagged (false positives). Trailing `//` comments after code are also flagged.
 4. Test-path exemption uses a substring match on the path relative to `CLAUDE_PROJECT_DIR`; if that prefix does not match (symlinks, Windows `C:\` paths, different casing) the full path is used, and any parent directory named `tests` exempts the file.
-5. `secret-guard.sh` does not cover Bash commands (documented in the hook); `.env` detection is by name only.
+5. `secret-guard.sh` does not normalise backslash paths: `C:\p\.env.local` is allowed (only `*.env` names match). Suggested fix: `lc=${lc//\\//}`.
+6. `secret-guard.sh` does not cover Bash commands (documented in the hook); `.env` detection is by name only.

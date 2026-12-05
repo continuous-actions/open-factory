@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/factory-guard.sh\" codex secret || exit 2",
+            "command": "d=$(pwd); while [ ! -f \"$d/.agents/hooks/factory-guard.sh\" ] && [ \"$d\" != / ]; do d=$(dirname \"$d\"); done; bash \"$d/.agents/hooks/factory-guard.sh\" codex secret || exit 2",
             "statusMessage": "Open Factory secret guard",
             "timeout": 30
           }

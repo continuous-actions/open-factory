@@ -18,7 +18,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/rust-panic-check.sh"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/rust-panic-check.sh",
+            "onFailure": "block"
           }
         ]
       }

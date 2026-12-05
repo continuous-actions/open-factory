@@ -8,7 +8,7 @@ Label an issue `factory` and Claude Code works it and a separate job opens a **d
 3. Also copy `scripts/factory-publish.sh`. The checkout steps detect SHA-1 or SHA-256 repositories themselves. Edit the `--allowedTools` list for your stack (it is Rust and `cargo` here).
 4. Write an issue with a goal and acceptance criteria, then add the label.
 
-The pull request is created with the workflow token, so GitHub does not start your CI on it. Close and reopen the PR (or push to it) to start CI, or switch the publish job to a GitHub App token.
+The pull request is created with the workflow token, so GitHub does not start your CI on it. After reading the diff, close and reopen the PR (or push to it) to start CI (it runs agent-written code with repository secrets), or switch the publish job to a GitHub App token.
 
 ## How it is split
 - **`agent` job:** read-only token, so it cannot push, comment or merge. It sees the issue text as it was when the label was applied (later edits and comments are never read), and only runs the tools in `--allowedTools`. It commits locally and writes the PR description. Its result is uploaded as a bundle.

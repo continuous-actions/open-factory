@@ -23,7 +23,8 @@ if [ ! -f "$ART/result.bundle" ]; then
   exit 0
 fi
 # The bundle is untrusted: verify objects, require that it builds on the base the agent started from.
-git -c transfer.fsckObjects=true fetch "$ART/result.bundle" HEAD:refs/heads/factory-result
+git -c transfer.fsckObjects=true fetch "$ART/result.bundle" HEAD:refs/heads/factory-result \
+  || fail_comment "The factory result bundle could not be verified; not published."
 git merge-base --is-ancestor "$BASE_SHA" factory-result || fail_comment "Factory result does not build on the base commit; not published."
 [ "$(git rev-list --count "$BASE_SHA..factory-result")" -le 50 ] || fail_comment "Factory result has too many commits; not published."
 list=$(mktemp)
@@ -37,12 +38,14 @@ added=$(mktemp); grep -a '^+' "$diff_file" > "$added" || true
 if grep -aqE "$SECRET" "$added"; then fail_comment "The factory run's diff looks like it contains a secret, so it was not published."; fi
 url=${PUSH_URL:-https://github.com/${REPO}.git}
 auth=$(printf 'x-access-token:%s' "${GH_TOKEN:-}" | base64 | tr -d '\n')
-git -c "http.extraheader=AUTHORIZATION: basic ${auth}" push "$url" "refs/heads/factory-result:refs/heads/factory/issue-${N}" \
+# Publish ONE commit built from the scanned tree, so history and commit messages the agent wrote are never pushed.
+c=$(git -c user.name=open-factory -c user.email=open-factory@users.noreply.github.com commit-tree "factory-result^{tree}" -p "$BASE_SHA" -m "Factory: resolve #${N}")
+git -c "http.extraheader=AUTHORIZATION: basic ${auth}" push "$url" "${c}:refs/heads/factory/issue-${N}" \
   || fail_comment "Pushing factory/issue-${N} failed (does the branch already exist? delete it and re-label)."
 body=$(mktemp); printf 'Closes #%s\n\n' "$N" > "$body"
 # shellcheck disable=SC2016 # literal backticks for markdown
 if [ "${AGENT_RESULT:-success}" != success ]; then printf '**Partial run: the agent job ended as `%s`. Review carefully.**\n\n' "$AGENT_RESULT" >> "$body"; fi
-if [ -s "$ART/question.md" ]; then printf '**Question from the agent:**\n\n' >> "$body"; safe_text "$ART/question.md" >> "$body" || true; printf '\n\n' >> "$body"; fi
+if [ -s "$ART/question.md" ]; then printf '**Question from the agent:**\n\n' >> "$body"; { safe_text "$ART/question.md" || printf '(withheld: it looked like it contained a secret)'; } >> "$body"; printf '\n\n' >> "$body"; fi
 if [ -f "$ART/pr-body.md" ]; then safe_text "$ART/pr-body.md" >> "$body" || printf '(PR description withheld: it looked like it contained a secret.)\n' >> "$body"; fi
 "$GH" pr create --draft --repo "$REPO" --base "$BASE" --head "factory/issue-${N}" --title "Factory: resolve #${N}" --body-file "$body" \
   || fail_comment "Branch factory/issue-${N} was pushed but opening the PR failed (is 'Allow GitHub Actions to create and approve pull requests' enabled?)."

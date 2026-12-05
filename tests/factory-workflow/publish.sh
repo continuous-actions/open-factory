@@ -5,7 +5,7 @@ set -u
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd); fail=0
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-printf '#!/usr/bin/env bash\necho "$@" >> "$GH_LOG"\n' > "$d/gh"; chmod +x "$d/gh"
+printf '#!/usr/bin/env bash\necho "$@" >> "$GH_LOG"\nwhile [ $# -gt 0 ]; do [ "$1" = --body-file ] && cat "$2" >> "$GH_LOG"; shift; done\n' > "$d/gh"; chmod +x "$d/gh"
 mkrepo() { # builds $d/work (agent clone) and $d/remote.git, prints nothing
   rm -rf "$d/work" "$d/remote.git" "$d/pub" "$d/art"; mkdir -p "$d/art"
   git init -q -b main "$d/work"; (cd "$d/work" && mkdir -p src .claude/hooks && echo a > src/a && echo h > .claude/hooks/h.sh && git add -A && git commit -qm base)
@@ -14,7 +14,7 @@ mkrepo() { # builds $d/work (agent clone) and $d/remote.git, prints nothing
 }
 run() { # name want(0|1) expect-grep-in-gh-log
   : > "$d/log"
-  (cd "$d/pub" && GH="$d/gh" GH_LOG="$d/log" PUSH_URL="$d/remote.git" ART="$d/art" BASE_SHA="$base" N=7 BASE=main REPO=o/r AGENT_RESULT=success bash "$root/scripts/factory-publish.sh" >/dev/null 2>&1); rc=$?
+  (cd "$d/pub" && GH="$d/gh" GH_LOG="$d/log" PUSH_URL="$d/remote.git" ART="$d/art" BASE_SHA="$base" N=7 BASE=main REPO=o/r AGENT_RESULT="${AGENT_RESULT:-success}" bash "$root/scripts/factory-publish.sh" >/dev/null 2>&1); rc=$?
   if [ "$rc" = "$2" ] && grep -q -- "$3" "$d/log"; then echo "ok   $1"; else echo "FAIL $1 (rc=$rc, log: $(tr '\n' '|' < "$d/log"))"; fail=1; fi
 }
 bundle() { (cd "$d/work" && git bundle create "$d/art/result.bundle" "$base..HEAD" 2>/dev/null); }
@@ -40,5 +40,10 @@ run "secret hidden in a large diff is refused" 1 "secret"
 mkrepo; echo "key sk-ant-api03-aaaaaaaaaaaaaaaaaaaa" > "$d/art/question.md"
 run "secret in question is not posted" 1 "secret"
 mkrepo; (cd "$d/work" && echo b >> src/a && git commit -qam c); bundle; echo "Which crate?" > "$d/art/question.md"
-run "question goes into the PR body" 0 "pr create --draft"
+run "question goes into the PR body" 0 "Question from the agent"
+AGENT_RESULT=failure run "partial run is flagged" 0 "Partial run"
+rm "$d/art/question.md"; echo "k sk-ant-api03-aaaaaaaaaaaaaaaaaaaa" > "$d/art/pr-body.md"; run "secret PR body is withheld" 0 "withheld"
+mkrepo; (cd "$d/work" && echo 'k=sk-ant-api03-aaaaaaaaaaaaaaaaaaaa' > src/k && git add -A && git commit -qm add && git rm -q src/k && git commit -qm drop); bundle
+run "secret added then deleted is not published in history" 0 "pr create --draft"
+if [ "$(git -C "$d/remote.git" rev-list --count "$base..refs/heads/factory/issue-7")" = 1 ] && ! git -C "$d/remote.git" log -p refs/heads/factory/issue-7 | grep -q sk-ant; then echo "ok   published history is one clean commit"; else echo "FAIL history not squashed or leaks"; fail=1; fi
 exit $fail

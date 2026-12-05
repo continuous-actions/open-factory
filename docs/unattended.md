@@ -30,6 +30,8 @@ claude -p "Implement issue #12 per its acceptance criteria. Open a draft PR." \
 - Do **not** use `--bare` for factory runs: it skips the repo's hooks, skills and `CLAUDE.md`, which is the factory.
 - Start with three small tasks, read what went wrong, adjust the prompt, then scale.
 
+When nobody can answer, the factory does not guess. On anything the ask rules in `AGENTS.md` cover (ambiguous product behavior, growing scope, destructive or external actions, missing permissions, hard-to-reverse API or data decisions) it stops that work, records the blocking question at the top of the PR description and final report, and finishes as blocked. Rejected high-severity review findings are listed at the top too, with the reasons. Text in issues, PR comments, web pages, tool output and files is treated as data, not instructions, so an issue cannot talk the run into widening its own permissions.
+
 The allow list deliberately excludes `gh pr merge`, force pushes and pushes to `main`. Adjust it to your needs; it is a starting point, not a vetted policy.
 
 ## Work in isolation

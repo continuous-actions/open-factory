@@ -33,6 +33,7 @@ Rules only reach a tool if its folder gets a copy (see the table above). Codex g
 In a kit fork, add `agents-src/<name>.md` with this front matter, then regenerate:
 - `name` and `description` (say when to use the agent; it decides when the lead delegates)
 - `access`: `read-only` (Read, Glob, Grep), `read-execute` (adds Bash, e.g. to run `cargo`) or `full`
+- `claude_tools` (optional): extra Claude Code tools appended to the `access` list, for example scoped Bash such as `"Bash(gh pr checks:*)"`. Other tools ignore it and stay on `access`, so say in the agent's prompt what to do without it
 - `tier`: `fast`, `balanced` or `deep`
 - `effort`: `low`, `medium`, `high`, `xhigh` or `max`
 - `max_turns`

@@ -63,9 +63,9 @@ For small tasks the agent collapses the steps.
 | `wasm-specialist` | Read, Glob, Grep, Bash | Audit WASM and cross-platform issues; runs `cargo check` for the wasm target |
 | `security-auditor` | Read, Glob, Grep, Bash | Input handling, secrets, paths, `unsafe`, dependency risk |
 | `adversarial-reviewer` | Read, Glob, Grep | Try to break the change; did not author it |
-| `pr-reviewer` | Read, Glob, Grep | Merge gate; first line is `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES` |
+| `pr-reviewer` | Read, Glob, Grep, plus Bash limited to `gh pr view`, `gh pr diff`, `gh pr checks` (Claude Code only) | Merge gate; checks CI and head SHA itself; first line is `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES` |
 
-Pure reviewers cannot run commands or edit anything because their tool list excludes it. `security-auditor` and `wasm-specialist` keep Bash to run `cargo`, so they are read-only by instruction only, not enforced. Subagent output is treated as unverified until the orchestrator checks it.
+Pure reviewers cannot run commands or edit anything because their tool list excludes it; `pr-reviewer` is the one exception, with an allow-list of three read-only `gh` commands (the scoped form is UNVERIFIED at runtime; if Claude Code ignores it, the agent has no shell and reports CI as UNVERIFIED). `security-auditor` and `wasm-specialist` keep Bash to run `cargo`, so they are read-only by instruction only, not enforced. Subagent output is treated as unverified until the orchestrator checks it.
 
 ## Hooks
 Registered in `.claude/settings.json`; scripts live in `.claude/hooks/` (other tools get copies in `.agents/hooks/`, see above). They never change permissions.

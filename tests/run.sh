@@ -36,6 +36,8 @@ fi
 for s in land-pr address-review; do
   if grep -q '^disable-model-invocation: true' ".agents/skills/$s/SKILL.md"; then echo "ok   $s is manual-only"; else echo "FAIL $s lost disable-model-invocation"; fail=1; fi
 done
+# land-pr must not trust pasted CI, must cap review rounds, and must not weaken protection
+if grep -q '2 review rounds' .agents/skills/land-pr/SKILL.md && grep -qi 'never disable required review' .agents/skills/land-pr/SKILL.md && grep -q 'Do not paste the diff or CI results as evidence' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr review cap and protection"; else echo "FAIL land-pr lost review cap or protection guard"; fail=1; fi
 # executable bits (git mode must be 100755 so ./install.sh works after clone)
 for f in install.sh .claude/hooks/*.sh; do
   if [ "$(git ls-files -s "$f" | cut -c1-6)" = 100755 ] || [ ! -d .git ]; then echo "ok   exec $f"; else echo "FAIL exec bit $f"; fail=1; fi

@@ -109,6 +109,8 @@ def build(out):
         meta, body = split(src("agents-src", fn))
         n, d = meta["name"], meta["description"]
         tools = CLAUDE_TOOLS[meta["access"]]
+        if meta.get("claude_tools"):  # optional scoped extras (e.g. Bash(gh pr checks:*)); Claude Code only, other tools stay on `access`
+            tools = ", ".join([tools, meta["claude_tools"]]) if tools else None
         write(out, f".claude/agents/{fn}",
               f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n" + (f"tools: {tools}\n" if tools else "") +
               f"model: {CLAUDE_TIER[meta['tier']]}\neffort: {meta['effort']}\nmaxTurns: {meta['max_turns']}\n---\n{body}")

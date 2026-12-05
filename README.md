@@ -154,7 +154,7 @@ Choose one method, not both: with both, the hooks fire twice.
    git clone https://github.com/continuous-actions/open-factory
    ./open-factory/install.sh --tool auto /path/to/your/rust-project
    ```
-   `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects `claude`, `codex`, `cursor` and `gemini` on your PATH or as existing folders, and Copilot by an existing `.github/instructions/`, and falls back to `claude`. `AGENTS.md`, `.agents/skills/` and `rules-src/` always install. Existing files are never overwritten. Conflicts land beside them as `*.factory-new`, and, for the Claude Code adapter, `.gitignore` gets one line appended.
+   `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects `claude`, `codex`, `cursor` and `gemini` on your PATH or as existing folders, and Copilot by an existing `.github/instructions/`, and falls back to `claude`. `AGENTS.md` always installs. Each thing has one source: Claude Code gets `.claude/skills` and `.claude/rules`; the other tools get `.agents/skills`, and Codex and Gemini also get `rules-src/`. Existing files are never overwritten. Conflicts land beside them as `*.factory-new`, and, for the Claude Code adapter, `.gitignore` gets one line appended.
 2. Or, as a Claude Code plugin
    ```
    /plugin marketplace add continuous-actions/open-factory

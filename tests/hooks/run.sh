@@ -105,6 +105,7 @@ done
 for f in clean safe_alternatives allow_marker comments_only cfg_test_mod; do
   t "allows $f" $P "$(rj "$FX/$f.rs")" 0
 done
+t "allow-panic marker without a reason is flagged" $P "$(rj "$FX/allow_marker_no_reason.rs")" 2 "needs a reason"
 t "cfg(test) on non-mod item does not exempt following code" $P "$(rj "$FX/cfg_test_non_mod.rs")" 2 "cfg_test_non_mod.rs:3"
 touch "$FX/README.md"
 t "non-rust file ignored"          $P "$(rj "$FX/README.md")" 0
@@ -275,7 +276,8 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: first stop blocks on parse error" "$tmp/c1" 2
   chkf "fmt: retry does not block forever on parse error" "$tmp/c1" 0 "" '{"stop_hook_active":true}'
   printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
-  chkf "fmt: stop_hook_active=true skips slow checks" "$tmp/c1" 0 "" '{"stop_hook_active":true}' OPEN_FACTORY_STOP_CHECKS=test
+  chkf "fmt: stop_hook_active=true re-runs tests so a fix is verified" "$tmp/c1" 2 "cargo test" '{"stop_hook_active":true}' OPEN_FACTORY_STOP_CHECKS=test
+  rm -f "$tmp"/open-factory-stop-*
   rm "$tmp/c1/src/lib.rs"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/main.rs"
   mkdir -p "$tmp/c1/src/bin"; printf 'fn   main( ){ }\n' > "$tmp/c1/src/bin/new.rs"; printf 'fn main() {}\n' > "$tmp/c1/src/main.rs"
   chkf "fmt: untracked unformatted .rs blocks" "$tmp/c1" 2 "cargo fmt --check"
@@ -297,6 +299,23 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   printf 'fn main() {}\n\n#[test]\nfn fails() {\n    assert_eq!(1, 2);\n}\n' > "$tmp/c5/src/main.rs"
   chkf "fmt: STOP_CHECKS=test blocks on failing test" "$tmp/c5" 2 "cargo test" "" OPEN_FACTORY_STOP_CHECKS=test
   chkf "fmt: unknown STOP_CHECKS entry ignored" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=bogus
+  chkf "fmt: tests run by default and block on a failing test" "$tmp/c5" 2 "cargo test"
+  chkf "fmt: STOP_CHECKS=none opts out" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=none
+  chkf "fmt: empty STOP_CHECKS opts out" "$tmp/c5" 0 "" "" OPEN_FACTORY_STOP_CHECKS=
+  rm -f "${TMPDIR:-/tmp}"/open-factory-stop-*
+  for _ in 1 2 3; do rf "$tmp/c5" '{"stop_hook_active":true}'; done
+  chkf "fmt: after 3 blocks a retry is let through" "$tmp/c5" 0 "" '{"stop_hook_active":true}'
+  rm -f "${TMPDIR:-/tmp}"/open-factory-stop-*
+  # a two-crate workspace: a failing test in an untouched crate must not block a change in the other
+  mkdir -p "$tmp/ws/a/src" "$tmp/ws/b/src"; ( cd "$tmp/ws" && git init -q . && git config user.email t@t && git config user.name t &&
+    printf '[workspace]\nmembers=["a","b"]\nresolver="2"\n' > Cargo.toml &&
+    printf '[package]\nname="a"\nversion="0.1.0"\nedition="2021"\n' > a/Cargo.toml && printf 'pub fn f() {}\n' > a/src/lib.rs &&
+    printf '[package]\nname="b"\nversion="0.1.0"\nedition="2021"\n' > b/Cargo.toml && printf 'pub fn g() {}\n\n#[test]\nfn bad() {\n    panic!();\n}\n' > b/src/lib.rs &&
+    git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+  printf 'pub fn f() {}\n\npub fn h() {}\n' > "$tmp/ws/a/src/lib.rs"
+  chkf "fmt: test run is scoped to the changed crate" "$tmp/ws" 0
+  printf 'pub fn g() {}\n\n#[test]\nfn bad() {\n    panic!();\n}\n\npub fn k() {}\n' > "$tmp/ws/b/src/lib.rs"
+  chkf "fmt: a failing test in the changed crate blocks" "$tmp/ws" 2 "cargo test"
   mkdir -p "$tmp/sp ace dir"; mk "$tmp/sp ace dir/p"; printf 'fn   m( ){ }\n' > "$tmp/sp ace dir/p/src/main.rs"
   chkf "fmt: project path with spaces" "$tmp/sp ace dir/p" 2 "cargo fmt --check"
   # brownfield: unformatted code committed long ago must not block an unrelated edit
@@ -455,9 +474,40 @@ err=$(printf '{"tool_name":"Write","tool_input":{"file_path":"%s/.env","content"
 [ "$rc" = 2 ] && ok "installed wrapper blocks .env from the installed scripts" || bad "installed wrapper" "rc=$rc $err"
 # the in-repo wrapper falls back to .claude/hooks when scripts are not beside it
 [ ! -e "$ROOT/.agents/hooks/secret-guard.sh" ] && ok "repo keeps one copy of the guard scripts (.claude/hooks)" || bad "duplicate guard scripts in repo" ".agents/hooks/secret-guard.sh must not be committed"
+# ------------------------------------------------------- scripts/factory-check.sh
+FC="$ROOT/scripts/factory-check.sh"
+fcp="$tmp/fc"; mkdir -p "$fcp/src"; ( cd "$fcp" && git init -q . && git config user.email t@t && git config user.name t && git config core.hooksPath "$fcp/.git/hooks" ) >/dev/null 2>&1
+cp "$FX/clean.rs" "$fcp/src/clean.rs"; cp "$FX/unwrap.rs" "$fcp/src/bad.rs"
+( cd "$fcp" && git add -A ) >/dev/null 2>&1
+fc() { fcout=$(cd "$fcp" && bash "$FC" "$@" 2>&1); rc=$?; }
+fc --all;      [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'bad.rs:1' && ok "factory-check --all fails on a production unwrap" || bad "factory-check --all" "rc=$rc $fcout"
+( cd "$fcp" && git reset -q && git add src/clean.rs ) >/dev/null 2>&1
+fc --staged;   [ "$rc" = 0 ] && printf '%s' "$fcout" | grep -q 'scanned 1 Rust' && ok "factory-check --staged checks only staged files" || bad "factory-check --staged" "rc=$rc $fcout"
+printf 'fn a() { b.unwrap(); } // factory:allow-panic: set by new()\n' > "$fcp/src/marked.rs"; rm "$fcp/src/bad.rs"
+fc --all;      [ "$rc" = 0 ] && printf '%s' "$fcout" | grep -q 'markers: 1' && ok "factory-check counts justified allow-panic markers" || bad "factory-check markers" "rc=$rc $fcout"
+fc --all --max-allow 0; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'exceed' && ok "factory-check --max-allow enforces a budget" || bad "factory-check --max-allow" "rc=$rc $fcout"
+fc --bogus;    [ "$rc" = 1 ] && ok "factory-check rejects unknown options" || bad "factory-check bogus option" "rc=$rc"
+mkdir -p "$fcp/scripts"; cp "$FC" "$fcp/scripts/factory-check.sh"; mkdir -p "$fcp/.claude/hooks"; cp "$H"/*.sh "$fcp/.claude/hooks/"
+fc --install-hook; [ "$rc" = 0 ] && [ -x "$fcp/.git/hooks/pre-commit" ] && ok "factory-check --install-hook writes an executable pre-commit hook" || bad "install-hook" "rc=$rc $fcout"
+printf 'fn a() { b.unwrap(); }\n' > "$fcp/src/new.rs"; ( cd "$fcp" && git add src/new.rs )
+hout=$( cd "$fcp" && git -c commit.gpgsign=false commit -qm x 2>&1 ); hrc=$?
+if [ "$hrc" != 0 ] && printf '%s' "$hout" | grep -q 'new.rs:1'; then ok "pre-commit hook blocks a panic commit"; else bad "pre-commit hook blocks a panic commit" "rc=$hrc $hout"; fi
+( cd "$fcp" && git reset -q && rm -f src/new.rs && git add src/clean.rs && git -c commit.gpgsign=false commit -qm ok ) >/dev/null 2>&1 && ok "pre-commit hook lets a clean commit through" || bad "pre-commit hook clean commit" "blocked"
+# a renamed-and-edited file must still be scanned in --staged mode
+( cd "$fcp" && git mv src/clean.rs src/renamed.rs && printf 'fn z() { x.unwrap(); }\n' >> src/renamed.rs && git add -A ) >/dev/null 2>&1
+fc --staged; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'renamed.rs' && ok "factory-check --staged scans renamed files" || bad "staged rename" "rc=$rc $fcout"
+( cd "$fcp" && git reset -q --hard ) >/dev/null 2>&1
+# a project in a subdirectory of the repo is judged against its own root (the examples/ exemption must not hide it)
+mkdir -p "$fcp/sub/examples/x/src"; printf 'fn a() { b.unwrap(); }\n' > "$fcp/sub/examples/x/src/lib.rs"; ( cd "$fcp" && git add -A ) >/dev/null 2>&1
+fcout=$(cd "$fcp/sub/examples/x" && bash "$FC" --all 2>&1); rc=$?
+[ "$rc" = 1 ] && ok "factory-check runs from a project subdirectory" || bad "subdirectory project" "rc=$rc $fcout"
+fc --all --max-allow abc; [ "$rc" = 1 ] && ok "factory-check validates --max-allow" || bad "max-allow validation" "rc=$rc"
+fc --install-hook; [ "$rc" = 1 ] && ok "install-hook never overwrites an existing hook" || bad "install-hook clobber" "rc=$rc"
+inst2="$tmp/inst2"; mkdir -p "$inst2"; bash "$ROOT/install.sh" --tool codex "$inst2" >/dev/null 2>&1
+[ -x "$inst2/scripts/factory-check.sh" ] && ok "installer ships scripts/factory-check.sh (works from .agents/hooks)" || bad "installer factory-check" "missing"
 
 # ---------------------------------------------------------------------- hygiene
-for h in "$H"/*.sh "$W"; do
+for h in "$H"/*.sh "$W" "$FC"; do
   bash -n "$h" && ok "syntax $(basename "$h")" || bad "syntax $(basename "$h")" "bash -n failed"
   head -1 "$h" | grep -q '^#!/usr/bin/env bash' && ok "shebang $(basename "$h")" || bad "shebang $(basename "$h")" "expected #!/usr/bin/env bash"
   ! grep -q $'\r' "$h" && ok "LF endings $(basename "$h")" || bad "LF endings $(basename "$h")" "CRLF found (breaks bash on Windows checkouts)"

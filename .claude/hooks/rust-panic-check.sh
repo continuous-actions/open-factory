@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PostToolUse (Edit|Write): flag forbidden panics in non-test Rust code.
-# Allow a justified invariant with a trailing "// factory:allow-panic" comment.
+# Allow a justified invariant with a trailing "// factory:allow-panic <reason>" comment; a marker without a reason does not count.
 # Diff-aware: only lines changed since HEAD are flagged (OPEN_FACTORY_FULL_SCAN=1 scans the whole file).
 command -v jq >/dev/null || { echo "open-factory hook: jq is required" >&2; exit 2; }
 f=$(jq -r '.tool_input.file_path // empty') || exit 0
@@ -120,8 +120,14 @@ BEGIN {
     } else next
   }
   pend = 0
-  if (cmt ~ /factory:allow-panic/) next
-  if (r ~ /\.(unwrap|expect)[[:space:]]*\(|(panic|todo|unimplemented)[[:space:]]*![[:space:]]*[({[]/) print ((all || (NR in chg)) ? "C" : "O") "\t" NR "\t" $0
+  hit = (r ~ /\.(unwrap|expect)[[:space:]]*\(|(panic|todo|unimplemented)[[:space:]]*![[:space:]]*[({[]/)
+  if (cmt ~ /factory:allow-panic/) {
+    why = cmt; sub(/^.*factory:allow-panic[ \t]*[:-]*[ \t]*/, "", why)
+    if (length(why) >= 3) next            # justified: reason text follows the marker
+    if (hit) print ((all || (NR in chg)) ? "C" : "O") "\t" NR "\t" $0 "   <- factory:allow-panic needs a reason"
+    next
+  }
+  if (hit) print ((all || (NR in chg)) ? "C" : "O") "\t" NR "\t" $0
 }' "$1"; }
 cur=$(lex "$f")
 [ -z "$cur" ] && exit 0
@@ -150,7 +156,7 @@ $cur
 EOF2
 )
 if [ -n "$hits" ]; then
-  echo "Open Factory policy: avoid unwrap/expect/panic!/todo!/unimplemented! in production code (mark real invariants with // factory:allow-panic). Found:" >&2
+  echo "Open Factory policy: avoid unwrap/expect/panic!/todo!/unimplemented! in production code (mark real invariants with // factory:allow-panic <reason>). Found:" >&2
   echo "$hits" >&2
   exit 2
 fi

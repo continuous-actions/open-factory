@@ -74,8 +74,9 @@ if ($useClaude) {
 
 # Portable core, always installed
 Copy-Kit 'AGENTS.md' 'AGENTS.md'
-Copy-Tree '.agents' '.agents'
-Copy-Tree 'rules-src' 'rules-src'
+# One source per thing (mirrors install.sh): Claude Code reads .claude/skills and .claude/rules.
+if ($sel | Where-Object { $_ -ne 'claude' }) { Copy-Tree '.agents' '.agents' }
+if (($sel -contains 'codex') -or ($sel -contains 'gemini')) { Copy-Tree 'rules-src' 'rules-src' }
 if ($useClaude) {
   Copy-Kit 'CLAUDE.md' 'CLAUDE.md'
   Copy-Kit '.claude\settings.json' '.claude\settings.json'

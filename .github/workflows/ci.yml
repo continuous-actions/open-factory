@@ -23,7 +23,7 @@ jobs:
           git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "${REF}"
           test "$(git rev-parse FETCH_HEAD)" = "${GITHUB_SHA}" || { echo "ref moved since event; re-run"; exit 1; }
           git checkout --detach FETCH_HEAD
-      - run: shellcheck install.sh .claude/hooks/*.sh .agents/hooks/*.sh tests/run.sh tests/hooks/run.sh
+      - run: shellcheck install.sh .claude/hooks/*.sh .agents/hooks/*.sh scripts/factory-check.sh tests/run.sh tests/hooks/run.sh
       - run: python3 -I adapters/generate.py --check
       - run: python3 -I .github/scripts/validate-adapters.py
       - run: bash tests/run.sh
@@ -39,7 +39,7 @@ jobs:
           printf 'pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n' > "$w/crates/core/src/lib.rs"
           bash install.sh --tool claude "$w"
           (cd .claude && find agents skills hooks rules -type f 2>/dev/null | sort) > /tmp/kit.txt
-          test -f "$w/AGENTS.md" && test -f "$w/.agents/skills/land-pr/SKILL.md"
+          test -f "$w/AGENTS.md" && test ! -e "$w/.agents" && test ! -e "$w/rules-src"
           while read -r f; do
             test -f "$w/.claude/$f" || { echo "missing $f in target"; exit 1; }
           done < /tmp/kit.txt

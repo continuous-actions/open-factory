@@ -12,7 +12,7 @@ git clone https://github.com/continuous-actions/open-factory
 ```
 `--tool` takes a comma list of `claude,codex,cursor,gemini,copilot`, or `all`, or `auto` (detects `claude`, `codex`, `cursor` and `gemini` on your PATH or as existing folders, and Copilot by an existing `.github/instructions/`; falls back to `claude`).
 
-Always installed: `AGENTS.md`, `.agents/skills/` and `rules-src/`. Per tool:
+Always installed: `AGENTS.md`. Every other file has a single copy per tool: `.agents/skills/` for tools other than Claude Code, and `rules-src/` for Codex and Gemini. Per tool:
 
 | Tool | Extra files |
 |---|---|
@@ -46,7 +46,7 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 ## Uninstall
 Delete only what the installer printed as `installed`, never what it printed as `kept existing`: your tool folders (`.codex/`, `.cursor/`, `.gemini/`, `.claude/`) and `AGENTS.md` may hold your own files. The factory files are:
 
-- `AGENTS.md`, `rules-src/` and the six skills in `.agents/skills/` (`understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review`, `land-pr`)
+- `AGENTS.md`, plus for non-Claude tools `rules-src/` (Codex, Gemini) and the six skills in `.agents/skills/` (`understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review`, `land-pr`)
 - Claude Code: `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/` (three scripts), the eight agents, six skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
 - Codex: the eight files in `.codex/agents/`
 - Cursor: the two files in `.cursor/rules/`

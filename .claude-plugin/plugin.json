@@ -7,7 +7,7 @@
   "homepage": "https://github.com/continuous-actions/open-factory",
   "repository": "https://github.com/continuous-actions/open-factory",
   "keywords": ["rust", "wasm", "subagents", "autonomous", "workflow"],
-  "skills": ["./.claude/skills"],
+  "skills": ["./dist/plugin/skills"],
   "agents": [
   "./.claude/agents/adversarial-reviewer.md",
   "./.claude/agents/architecture-researcher.md",

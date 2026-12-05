@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# PreToolUse guard for the pr-reviewer subagent (wired in its frontmatter by the generator).
+# Claude Code's `tools:` field takes tool names, not Bash(...) patterns, so the agent gets all of Bash and
+# this hook is what limits it: allow only `gh pr view|diff|checks ...` as one plain command. Exit 2 blocks.
+set -u
+command -v jq >/dev/null 2>&1 || { echo "pr-reviewer guard: jq is required; blocking." >&2; exit 2; }
+cmd=$(jq -r '.tool_input.command // empty' 2>/dev/null) || cmd=""
+[ -n "$cmd" ] || { echo "pr-reviewer guard: could not read the command; blocking." >&2; exit 2; }
+case "$cmd" in
+  *[\;\&\|\`\$\(\)\<\>\{\}\\]* | *$'\n'* | *$'\r'*)
+    echo "Blocked: pr-reviewer may run only a single plain 'gh pr view|diff|checks' command (no shell operators)." >&2; exit 2;;
+esac
+if [[ "$cmd" =~ ^gh[[:space:]]+pr[[:space:]]+(view|diff|checks)([[:space:]]|$) ]]; then exit 0; fi
+echo "Blocked: pr-reviewer may run only 'gh pr view', 'gh pr diff' and 'gh pr checks'." >&2
+exit 2

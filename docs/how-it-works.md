@@ -24,8 +24,11 @@ In the kit repo (or your fork), edit the sources and run `python3 -I adapters/ge
 | `.agents/skills/<name>/SKILL.md` | `.claude/skills/` |
 | `agents-src/*.md` | per-tool agent files (`.claude/agents`, `.cursor/agents`, `.codex/agents`, `.gemini/agents`, `.github/agents`) |
 | `rules-src/*.md` | `.claude/rules`, `.cursor/rules`, `.github/instructions` |
+| `.agents/skills/` and `AGENTS.md` | `dist/plugin/skills/`: the Claude Code plugin's skills, with agent and skill names namespaced (`open-factory:pr-reviewer`), plus a `contract` skill that carries `AGENTS.md` |
 
-Hand-kept (not generated): `.claude/settings.json`, `.claude/hooks/`, `.claude-plugin/`, `adapters/hooks/<tool>/` (per-tool hook configs) and `.agents/hooks/factory-guard.sh` (the shared wrapper).
+The plugin route: a Claude Code plugin namespaces every skill and subagent under the plugin name, and a plugin cannot ship `CLAUDE.md` (Claude Code does not load it). So `.claude-plugin/plugin.json` points at the generated `dist/plugin/skills/`, whose skills name agents and other skills with the `open-factory:` prefix, and the `open-factory:contract` skill (model-invocable, described as the thing to load for any engineering task in a Rust repo) carries the `AGENTS.md` contract. The installer route keeps bare names. `bash tests/run.sh` fails when these copies are stale, and `validate-kit.py` fails on a bare name in a plugin skill. The plugin does not ship `scripts/factory-check.sh`, the path-scoped rules or the `.env` deny rules.
+
+Hand-kept (not generated): `.claude/settings.json`, `.claude/hooks/`, `.claude-plugin/`, `hooks/hooks.json`, `adapters/hooks/<tool>/` (per-tool hook configs) and `.agents/hooks/factory-guard.sh` (the shared wrapper).
 
 ## Tool support
 | Tool | Instructions | Skills | Agents | Path rules | Hook guards |
@@ -63,9 +66,9 @@ For small tasks the agent collapses the steps.
 | `wasm-specialist` | Read, Glob, Grep, Bash | Audit WASM and cross-platform issues; runs `cargo check` for the wasm target |
 | `security-auditor` | Read, Glob, Grep, Bash | Input handling, secrets, paths, `unsafe`, dependency risk |
 | `adversarial-reviewer` | Read, Glob, Grep | Try to break the change; did not author it |
-| `pr-reviewer` | Read, Glob, Grep | Merge gate; first line is `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES` |
+| `pr-reviewer` | Read, Glob, Grep, plus Bash limited to `gh pr view`, `gh pr diff`, `gh pr checks` (Claude Code only) | Merge gate; checks CI and head SHA itself; first line is `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES` |
 
-Pure reviewers cannot run commands or edit anything because their tool list excludes it. `security-auditor` and `wasm-specialist` keep Bash to run `cargo`, so they are read-only by instruction only, not enforced. Subagent output is treated as unverified until the orchestrator checks it.
+Pure reviewers cannot run commands or edit anything because their tool list excludes it; `pr-reviewer` is the one exception, with an allow-list of three read-only `gh` commands (the scoped form is UNVERIFIED at runtime; if Claude Code ignores it, the agent has no shell and reports CI as UNVERIFIED). `security-auditor` and `wasm-specialist` keep Bash to run `cargo`, so they are read-only by instruction only, not enforced. Subagent output is treated as unverified until the orchestrator checks it.
 
 ## Hooks
 Registered in `.claude/settings.json`; scripts live in `.claude/hooks/` (other tools get copies in `.agents/hooks/`, see above). They never change permissions.

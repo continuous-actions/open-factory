@@ -1,3 +1,28 @@
 # Open Factory
 
-A plug-and-play autonomous software factory kit for Claude Code.
+A drop-in Claude Code kit that turns Claude into a ~99%-autonomous engineering team for Rust/WASM workspaces. You give direction; it investigates, delegates, implements, verifies, reviews and reports.
+
+## Install (30 seconds)
+```
+git clone https://github.com/continuous-actions/open-factory
+./open-factory/install.sh /path/to/your/rust-project
+```
+Needs `jq` (the installer checks). Existing files are never overwritten; conflicts land beside them as `*.factory-new`.
+Then run `claude` in your project and ask for something.
+
+## What you get
+| Path | Purpose |
+|---|---|
+| `CLAUDE.md` | Lean contract: autonomy rules, Rust standards, verification, definition of done |
+| `.claude/agents/` | architecture-researcher, rust-specialist, wasm-specialist, security-auditor, test-engineer, adversarial-reviewer |
+| `.claude/skills/` | `understand-plan`, `implement-verify`, `audit-deliver` workflow phases |
+| `.claude/settings.json` + `hooks/` | Light guards: block `.env`/secret writes, flag production `unwrap`/`panic!` (opt out per line with `// factory:allow-panic`), `cargo fmt --check` on stop |
+
+## Design
+- Autonomy by default; the agent asks only on ambiguous product behavior, scope growth, destructive/external actions, or consequential architecture.
+- Review is independent: reviewers are read-only and never the author.
+- Hooks are mechanical and fast; they never change permissions. The `.env` guard covers file tools plus `permissions.deny`; Bash commands are not covered. "Read-only" agents are enforced by prompt and tool lists (they keep Bash for `cargo`), not by the sandbox.
+- Adapts to your repo layout; the `core`/`platform`/`ui` split is a guideline only.
+
+## Customize
+Edit `CLAUDE.md` for policy, add agents/skills under `.claude/`, and tweak hooks in `.claude/settings.json`. Personal overrides go in `.claude/settings.local.json` (gitignored).

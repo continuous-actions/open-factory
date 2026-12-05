@@ -61,7 +61,7 @@ CAST = {
         ("accent", "M48 8L38 18L48 28"), ("accent", "M80 8L90 18L80 28")]),
     "security-auditor": ("Warden", "#0f766e", SHIELD, [
         ("ring", 100, 100, 12), ("stroke", "M109 109L120 120")]),
-    "test-engineer": ("Beaker", "#84cc16", FLASK, [
+    "test-engineer": ("Beaker", "#a16207", FLASK, [
         ("stroke", "M46 20H82"), ("dot", 58, 10, 5), ("dot", 72, 5, 3.5), ("dot", 80, 13, 2.5)]),
     "adversarial-reviewer": ("Nitpick", "#ec4899", blob(), [
         ("fill", "M28 36L36 10L54 30Z"), ("fill", "M100 36L92 10L74 30Z"), ("stroke", "M80 52L98 44")]),

@@ -1,7 +1,7 @@
 {
   "hooks": {
     "BeforeTool": [
-      { "matcher": "write_file|replace|read_file",
+      { "matcher": "write_file|replace|read_file|read_many_files",
         "hooks": [{ "name": "open-factory-secret-guard", "type": "command", "command": "bash \"$GEMINI_PROJECT_DIR/.agents/hooks/factory-guard.sh\" gemini secret", "timeout": 30000 }] }
     ],
     "AfterTool": [

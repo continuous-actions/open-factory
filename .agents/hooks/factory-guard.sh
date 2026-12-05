@@ -23,11 +23,9 @@ deny() { # <message>
   exit 2
 }
 json_str() { if command -v jq >/dev/null; then jq -Rn --arg s "$1" '$s'; else printf '"blocked by Open Factory guard"'; fi; }
-allow() { # pre-tool allow response
+allow() { # pre-tool allow response; only Cursor needs one (failClosed treats empty output as a block)
   case "$tool" in
     cursor)  echo '{"permission":"allow"}';;
-    copilot) echo '{"permissionDecision":"allow"}';;
-    gemini)  echo '{"decision":"allow"}';;
   esac
   exit 0
 }
@@ -37,32 +35,37 @@ if ! command -v jq >/dev/null; then
   exit 0
 fi
 
-# Project root: tool-provided env, then payload, then git, then cwd.
+# Project root: tool-provided env, then payload workspace/cwd, then cwd. Relative paths resolve against the payload cwd.
+cwd=$(printf '%s' "$in" | jq -r '.cwd // empty' 2>/dev/null)
+[ -n "$cwd" ] && [ -d "$cwd" ] || cwd=$(pwd)
 root=${GEMINI_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-}}
-[ -n "$root" ] || root=$(printf '%s' "$in" | jq -r '.workspace_roots[0]? // .cwd // empty' 2>/dev/null)
-[ -n "$root" ] && [ -d "$root" ] || root=.
-root=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || (cd "$root" && pwd))
+[ -n "$root" ] || root=$(printf '%s' "$in" | jq -r '.workspace_roots[0]? // empty' 2>/dev/null)
+[ -n "$root" ] && [ -d "$root" ] || root=$cwd
 export CLAUDE_PROJECT_DIR="$root"
-cd "$root" 2>/dev/null || true   # relative paths from apply_patch resolve against the project root
+cd "$cwd" 2>/dev/null || true
 
 # One normalized {"tool_input":{"file_path":..,"content":..}} per touched file.
-# Handles direct edit/read tools (file_path/path/target_file, content/new_string/edits) and Codex apply_patch.
+# Handles direct edit/read tools (file_path/absolute_path/path/target_file/paths[], content/file_text/new_string/edits)
+# and Codex apply_patch. Fails (non-zero) on a payload it cannot parse so callers can fail closed.
 records() { # <with_content: 1|0>
-  printf '%s' "$in" | jq -c --argjson wc "$1" '
+  printf '%s' "$in" | jq -c --argjson wc "$1" --arg cwd "$cwd" '
+    def abs: if (startswith("/") or test("^[A-Za-z]:") or startswith("\\")) then . else $cwd + "/" + . end;
     (.tool_input // .toolArgs // .tool_args // (if .file_path then {file_path: .file_path} else {} end)) as $a0
-    | ($a0 | if type == "string" then (try fromjson catch {command: .}) else . end) as $a
-    | ($a.command // "") as $cmd
-    | if ($cmd | type) == "string" and ($cmd | test("\\*\\*\\* (Add|Update|Delete) File: ")) then
-        ([$cmd | split("\n")[] | capture("^\\*\\*\\* (Add|Update|Delete) File: (?<p>.+)$").p, (capture("^\\*\\*\\* Move to: (?<p>.+)$").p)] | map(select(. != null))) as $ps
-        | ([$cmd | split("\n")[] | select(startswith("+") and (startswith("+++") | not)) | .[1:]] | join("\n")) as $added
-        | $ps[] | {tool_input: ({file_path: .} + (if $wc == 1 then {content: $added} else {} end))}
+    | ($a0 | if type == "string" then (. as $s | try fromjson catch {command: $s}) else . end) as $a1
+    | (if ($a1 | type) == "object" then $a1 else {command: ($a1 | tostring)} end) as $a
+    | ($a.command // "" | if type == "array" then join("\n") else tostring end) as $cmd
+    | if ($cmd | test("\\*\\*\\* *(Add|Update|Delete) File:")) then
+        ([$cmd | split("\n")[] | rtrimstr("\r") | capture("^\\s*\\*\\*\\* *(Add|Update|Delete) File: *(?<p>.+?)\\s*$").p?,
+                                  (rtrimstr("\r") | capture("^\\s*\\*\\*\\* *Move to: *(?<p>.+?)\\s*$").p?)] | map(select(. != null))) as $ps
+        | if ($ps | length) == 0 then error("apply_patch without parsable paths") else . end
+        | ([$cmd | split("\n")[] | select(startswith("+")) | .[1:]] | join("\n")) as $added
+        | $ps[] | {tool_input: ({file_path: abs} + (if $wc == 1 then {content: $added} else {} end))}
       else
-        ($a.file_path // $a.filePath // $a.path // $a.target_file // $a.notebook_path // empty) as $p
-        | select(($p | type) == "string" and $p != "")
-        | {tool_input: ({file_path: $p} + (if $wc == 1 then
-            {content: ([$a.content, $a.contents, $a.new_string, $a.new_str, $a.new_source, $a.code_edit, ($a.edits[]?.new_string), ($a.edits[]?.newText)]
-                       | map(select(type == "string")) | join("\n"))} else {} end))}
-      end' 2>/dev/null
+        ([$a.file_path, $a.filePath, $a.absolute_path, $a.path, $a.target_file, $a.notebook_path, ($a.paths[]?)] | map(select(type == "string" and . != ""))) as $ps
+        | ([$a.content, $a.contents, $a.file_text, $a.insert_text, $a.text, $a.new_string, $a.new_str, $a.new_source, $a.code_edit, ($a.edits[]? | objects | (.new_string, .newText))]
+           | map(select(type == "string")) | join("\n")) as $body
+        | $ps[] | {tool_input: ({file_path: abs} + (if $wc == 1 then {content: $body} else {} end))}
+      end'
 }
 
 event=$(printf '%s' "$in" | jq -r '.hook_event_name // empty' 2>/dev/null)
@@ -70,20 +73,22 @@ event=$(printf '%s' "$in" | jq -r '.hook_event_name // empty' 2>/dev/null)
 case "$check" in
   secret)
     wc=1; [ "$event" = beforeReadFile ] && wc=0   # Cursor sends the file body on reads: judge reads by path only, never by their content
+    [ -f "$hd/secret-guard.sh" ] || deny "Blocked: Open Factory secret-guard.sh not found (looked in $hd)."
+    recs=$(records "$wc") || deny "Blocked: Open Factory guard could not parse this hook payload."
     while IFS= read -r rec; do
       [ -n "$rec" ] || continue
-      msg=$(printf '%s' "$rec" | bash "$hd/secret-guard.sh" 2>&1 >/dev/null); rc=$?
-      [ "$rc" = 2 ] && deny "${msg:-Blocked by Open Factory secret guard.}"
-    done < <(records "$wc")
+      msg=$(printf '%s' "$rec" | bash "$hd/secret-guard.sh" 2>&1 >/dev/null) || deny "${msg:-Blocked by Open Factory secret guard.}"
+    done <<< "$recs"
     allow;;
   panic)
     out=""
+    recs=$(records 0) || exit 0
     while IFS= read -r rec; do
       [ -n "$rec" ] || continue
       msg=$(printf '%s' "$rec" | bash "$hd/rust-panic-check.sh" 2>&1 >/dev/null) && continue
       [ -n "$msg" ] && out="${out:+$out
 }$msg"
-    done < <(records 0)
+    done <<< "$recs"
     [ -n "$out" ] || exit 0
     if [ "$tool" = cursor ]; then   # postToolUse cannot block in Cursor: feed the finding back as context
       printf '{"additional_context":%s}\n' "$(json_str "$out")"; exit 0

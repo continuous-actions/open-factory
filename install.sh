@@ -80,4 +80,10 @@ if [ -n "$hook_tools" ]; then
   chmod +x "$dst"/.agents/hooks/*.sh 2>/dev/null || true
   command -v jq >/dev/null || echo "warning: jq is required by the hook guards; install it (without it the secret guard blocks every file access)."
 fi
-echo "Done ($tools). Hook guards: Claude Code, Codex, Cursor, Gemini CLI and Copilot (secret guard only); see adapters/README.md."
+if [ -n "$hook_tools" ]; then
+  for t in $hook_tools; do
+    case "$t" in codex) c=.codex/hooks.json;; cursor) c=.cursor/hooks.json;; gemini) c=.gemini/settings.json;; copilot) c=.github/hooks/open-factory.json;; esac
+    [ -e "$dst/$c.factory-new" ] && echo "warning: $t hook guards are NOT active: $c already existed; merge $c.factory-new into it."
+  done
+fi
+echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."

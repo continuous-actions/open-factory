@@ -267,7 +267,9 @@ gt() { gw "$2" "$3"; if [ "$rc" = "$4" ] && [[ "$out$err" =~ ${5:-.*} ]]; then o
 gt "gemini: write_file .env blocked"   secret '{"hook_event_name":"BeforeTool","tool_name":"write_file","tool_input":{"file_path":"/p/.env","content":"x"}}' 2 '\.env'
 gt "gemini: read_file .env blocked"    secret '{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"file_path":"/p/.env"}}' 2 '\.env'
 gt "gemini: replace with secret blocked" secret "{\"hook_event_name\":\"BeforeTool\",\"tool_name\":\"replace\",\"tool_input\":{\"file_path\":\"/p/a.rs\",\"old_string\":\"a\",\"new_string\":\"$AWS\"}}" 2 'secret'
-gt "gemini: read_file normal allowed with JSON allow" secret '{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"file_path":"/p/a.rs"}}' 0 '"decision":"allow"'
+gt "gemini: read_file normal allowed" secret '{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"file_path":"/p/a.rs"}}' 0
+gt "gemini: read_file absolute_path .env blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"absolute_path":"/p/.env"}}' 2 '\.env'
+gt "gemini: read_many_files paths[] with .env blocked" secret '{"hook_event_name":"BeforeTool","tool_name":"read_many_files","tool_input":{"paths":["a.rs",".env"]}}' 2 '\.env'
 gt "gemini: AfterTool flags unwrap" panic "{\"hook_event_name\":\"AfterTool\",\"tool_name\":\"write_file\",\"tool_input\":{\"file_path\":\"$wp/src/lib.rs\"}}" 2 'lib.rs'
 gt "gemini: AfterAgent no Rust changes passes" fmt '{"hook_event_name":"AfterAgent","stop_hook_active":false}' 0
 # Cursor: preToolUse / beforeReadFile need an explicit allow object (failClosed); postToolUse/stop feed back as JSON
@@ -284,7 +286,20 @@ w "cursor: stop with no Rust changes passes" cursor fmt "$(cu stop '"status":"co
 # Copilot: camelCase payload, toolArgs may be a JSON string
 w "copilot: edit of .env denied (toolArgs object)" copilot secret '{"toolName":"edit","toolArgs":{"path":"/p/.env"}}' 2 '"permissionDecision":"deny"' "\.env"
 w "copilot: create of .env denied (toolArgs JSON string)" copilot secret '{"toolName":"create","toolArgs":"{\"path\":\"/p/.env\",\"file_text\":\"x\"}"}' 2 '"permissionDecision":"deny"'
-w "copilot: bash tool gets explicit allow" copilot secret '{"toolName":"bash","toolArgs":{"command":"ls"}}' 0 '"permissionDecision":"allow"'
+w "copilot: bash tool allowed with no output (no auto-approve)" copilot secret '{"toolName":"bash","toolArgs":{"command":"ls"}}' 0 '^$'
+w "copilot: create with secret in file_text denied" copilot secret "{\"toolName\":\"create\",\"toolArgs\":{\"path\":\"/p/cfg.rs\",\"file_text\":\"$AWS\"}}" 2 '"permissionDecision":"deny"' "secret"
+w "codex: indented apply_patch header still parsed" codex secret "$(cj apply_patch "$(jq -Rn --arg s $'*** Begin Patch\n  *** Add File: .env\n+X=1\n*** End Patch' '{command:$s}')")" 2 "" "\.env"
+w "codex: CRLF apply_patch .env blocked" codex secret "$(cj apply_patch "$(jq -Rn --arg s $'*** Begin Patch\r\n*** Add File: .env\r\n+X=1\r\n*** End Patch' '{command:$s}')")" 2 "" "\.env"
+w "codex: array command form parsed" codex secret "$(cj apply_patch "$(jq -n '{command:["apply_patch","*** Begin Patch\n*** Add File: .env\n+X=1\n*** End Patch"]}')")" 2 "" "\.env"
+w "codex: secret starting with ++ in added line blocked" codex secret "$(cj apply_patch "$(jq -Rn --arg s "*** Begin Patch
+*** Add File: src/k.rs
+++$AWS
+*** End Patch" '{command:$s}')")" 2 "" "secret"
+w "codex: unparsable patch headers fail closed" codex secret "$(cj apply_patch "$(jq -Rn --arg s $'*** Begin Patch\n*** Update File:\n*** End Patch' '{command:$s}')")" 2 "" "parse"
+w "wrapper fails closed on invalid JSON payload (secret)" gemini secret 'not json' 2
+w "relative tests/ path from apply_patch keeps the tests exemption" codex panic "$(mkdir -p "$wp/tests"; cp "$FX/unwrap.rs" "$wp/tests/it.rs"; printf '{"cwd":"%s","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\\n*** Update File: tests/it.rs\\n*** End Patch"}}' "$wp")" 0
+mkdir -p "$wp/crates/core/src"; cp "$FX/unwrap.rs" "$wp/crates/core/src/lib.rs"
+w "codex session in a subdirectory resolves relative paths against cwd" codex panic "$(printf '{"cwd":"%s/crates/core","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\\n*** Update File: src/lib.rs\\n*** End Patch"}}' "$wp")" 2 "" "lib.rs"
 # fmt wrapper maps Cursor loop_count / Codex stop_hook_active to the retry flag, against a real unformatted project
 if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1; then
   fp="$tmp/wfmt"; mkdir -p "$fp/src"; printf '[package]\nname="p"\nversion="0.1.0"\nedition="2021"\n' > "$fp/Cargo.toml"; printf 'fn   main( ){ }\n' > "$fp/src/main.rs"

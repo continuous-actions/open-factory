@@ -42,12 +42,41 @@ Check 'installed hooks have LF endings' (@(Get-ChildItem (Join-Path $w '.claude\
 Check 'reinstall creates no .factory-new' (@(Get-ChildItem $w -Recurse -Force -Filter '*.factory-new').Count -eq 0)
 Check 'gitignore entry not duplicated' (@((Get-Content (Join-Path $w '.gitignore')) | Where-Object { $_ -eq '.claude/settings.local.json' }).Count -eq 1)
 
-# never overwrites
+# never overwrites; instruction files get a pointer instead of a .factory-new
 $w2 = NewDir
 Set-Content (Join-Path $w2 'CLAUDE.md') 'mine' -NoNewline
+New-Item -ItemType Directory (Join-Path $w2 '.claude\agents') -Force | Out-Null
+Set-Content (Join-Path $w2 '.claude\agents\rust-specialist.md') 'custom' -NoNewline
 & $inst $w2 -Tool claude *>&1 | Out-Null
-Check 'existing file kept' ((Get-Content (Join-Path $w2 'CLAUDE.md') -Raw) -eq 'mine')
-Check 'kit version beside it' (Test-Path (Join-Path $w2 'CLAUDE.md.factory-new'))
+Check 'existing CLAUDE.md kept' ((Get-Content (Join-Path $w2 'CLAUDE.md') -Raw).StartsWith('mine'))
+Check 'CLAUDE.md imports contract' ((Get-Content (Join-Path $w2 'CLAUDE.md') -Raw).Contains('@.agents/open-factory.md'))
+Check 'no CLAUDE.md.factory-new' (-not (Test-Path (Join-Path $w2 'CLAUDE.md.factory-new')))
+Check 'existing agent kept' ((Get-Content (Join-Path $w2 '.claude\agents\rust-specialist.md') -Raw) -eq 'custom')
+Check 'kit agent beside it' (Test-Path (Join-Path $w2 '.claude\agents\rust-specialist.md.factory-new'))
+& $inst $w2 -Tool claude *>&1 | Out-Null
+Check 'contract import not duplicated' (([regex]::Matches((Get-Content (Join-Path $w2 'CLAUDE.md') -Raw), '@\.agents/open-factory\.md')).Count -eq 1)
+
+# existing settings.json: kit hooks merged in, backup kept, invalid JSON warns
+$w12 = NewDir
+New-Item -ItemType Directory (Join-Path $w12 '.claude') | Out-Null
+Set-Content (Join-Path $w12 '.claude\settings.json') '{"permissions":{"deny":["Bash(rm -rf /)"]}}' -NoNewline
+& $inst $w12 -Tool claude *>&1 | Out-Null
+$merged = Get-Content (Join-Path $w12 '.claude\settings.json') -Raw | ConvertFrom-Json
+Check 'settings merged keeps user deny rule' ($merged.permissions.deny -contains 'Bash(rm -rf /)')
+Check 'settings merged adds kit hooks' ($null -ne $merged.hooks.PreToolUse)
+Check 'settings backup written' (Test-Path (Join-Path $w12 '.claude\settings.json.factory-backup'))
+$w13 = NewDir
+New-Item -ItemType Directory (Join-Path $w13 '.claude') | Out-Null
+Set-Content (Join-Path $w13 '.claude\settings.json') '{ not json' -NoNewline
+& $inst $w13 -Tool claude *>&1 | Out-Null
+Check 'invalid settings.json: kit copy beside it' (Test-Path (Join-Path $w13 '.claude\settings.json.factory-new'))
+
+# hook guards for non-claude tools
+$w14 = NewDir
+& $inst $w14 -Tool codex *>&1 | Out-Null
+Check 'codex hook wrapper installed' (Test-Path (Join-Path $w14 '.agents\hooks\factory-guard.sh'))
+Check 'codex guard scripts installed' (Test-Path (Join-Path $w14 '.agents\hooks\secret-guard.sh'))
+Check 'codex hooks.json installed' (Test-Path (Join-Path $w14 '.codex\hooks.json'))
 
 # .gitignore without trailing newline
 $w3 = NewDir

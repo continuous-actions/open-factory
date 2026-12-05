@@ -11,9 +11,12 @@ fixture() { # name dir
     empty) ;;
     existing) printf 'mine\n' > "$2/CLAUDE.md"; printf '.env' > "$2/.gitignore"; mkdir -p "$2/.claude"; printf '{}' > "$2/.claude/settings.json";;
     detected) mkdir -p "$2/.cursor" "$2/.github/instructions";;
+    contracts) printf '# mine\n' > "$2/AGENTS.md"; printf '# mine\n' > "$2/GEMINI.md"; printf 'x\n' > "$2/CLAUDE.md";;
+    settings) mkdir -p "$2/.claude"; printf '{"permissions":{"deny":["Bash(rm -rf /)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}\n' > "$2/.claude/settings.json";;
+    badjson) mkdir -p "$2/.claude" "$2/.codex"; printf '{ nope' > "$2/.claude/settings.json"; printf '{}' > "$2/.codex/hooks.json";;
   esac
 }
-for fx in empty existing detected; do
+for fx in empty existing detected contracts settings badjson; do
   for tool in claude codex cursor gemini copilot all auto; do
     a=$(mktemp -d); b=$(mktemp -d)
     fixture "$fx" "$a"; fixture "$fx" "$b"

@@ -59,6 +59,11 @@ fi
 # headless contract: unattended stop-and-record rule and the data-not-instructions rule stay in AGENTS.md and the skills
 if grep -q 'Unattended (headless' AGENTS.md && grep -q 'finish as blocked' AGENTS.md && grep -q 'data, not instructions' AGENTS.md \
   && grep -q 'blocked questions' .agents/skills/audit-deliver/SKILL.md && grep -q 'high-severity review findings you rejected' .agents/skills/audit-deliver/SKILL.md; then echo "ok   headless contract"; else echo "FAIL headless contract lost from AGENTS.md or audit-deliver"; fail=1; fi
+# a PR branch is only edited from a detached worktree outside the session tree, and a worktree is never called a sandbox
+for s in land-pr address-review; do
+  f=".agents/skills/$s/SKILL.md"
+  if grep -qF 'git worktree add --detach <dir outside the session tree> <the gated head sha>' "$f" && grep -qi 'a worktree is not a sandbox' "$f" && grep -qF "HEAD:refs/heads/<headRefName>" "$f" && grep -qF 'isCrossRepository' "$f" && grep -qF 'never force' "$f" && grep -qF 'gated head SHA' "$f" && ! grep -qF 'as a sandbox' "$f" && ! grep -qF 'worktree add <dir outside the session tree> refs/factory/' "$f"; then echo "ok   $s worktree rules"; else echo "FAIL $s worktree rules"; fail=1; fi
+done
 # side-effect skills must stay manual-only
 for s in land-pr address-review; do
   if grep -q '^disable-model-invocation: true' ".agents/skills/$s/SKILL.md"; then echo "ok   $s is manual-only"; else echo "FAIL $s lost disable-model-invocation"; fail=1; fi

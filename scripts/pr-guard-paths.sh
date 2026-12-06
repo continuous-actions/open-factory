@@ -29,13 +29,13 @@ trap 'rm -f "$tmp" "$tree"' EXIT
 git -c core.quotePath=false -c diff.relative=false -c diff.ignoreSubmodules=none diff --no-renames --no-ext-diff --no-relative --ignore-submodules=none --raw -z "$mb" "$h" >"$tmp" 2>/dev/null || { echo "git diff failed" >&2; exit 2; }
 echo "base $b"; echo "merge-base $mb"; echo "head $h"
 
-lower() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 protected_why() { # protected_why <lowercased path> -> reason on stdout, empty if none
   case "/$1" in
     */.claude/*|*/.claude-plugin/*|*/.agents/*|*/.codex/*|*/.cursor/*|*/.gemini/*|*/.github/*|*/.vscode/*|*/.devcontainer/*|*/.cargo/*|*/.githooks/*|*/.husky/*|\
     /rules-src/*|/agents-src/*|/adapters/*|*/hooks/*) echo "hook, agent, CI or tool config directory"; return;;
     */agents*.md|*/claude*.md|*/gemini*.md|*/.cursorrules|*/.mcp.json|*/.gitignore|*/.gitattributes|*/.gitmodules|*/codeowners|*/install.sh|*/install.ps1|*/.pre-commit-config.yaml|*/renovate.json*) echo "agent instructions, review control or installer"; return;;
-    */scripts/factory-check.sh|*/scripts/pr-guard-paths.sh|/scripts/*|/tests/*.sh|/tests/*/*.sh|/tests/*.ps1) echo "factory gate, helper or test-runner script"; return;;
+    */scripts/factory-check.sh|*/scripts/pr-guard-paths.sh|/scripts/*|/tests/*.sh|/tests/*.ps1) echo "factory gate, helper or test-runner script"; return;;
     */skill.md|/dist/*|/docs/examples/*) echo "skill, generated adapter or sandbox settings example"; return;;
     */clippy.toml|*/.clippy.toml|*/rustfmt.toml|*/.rustfmt.toml|*/rust-toolchain|*/rust-toolchain.toml|*/deny.toml|*/.deny.toml) echo "lint, format or toolchain gate config"; return;;
   esac
@@ -79,6 +79,7 @@ while IFS= read -r -d '' meta; do
   IFS= read -r -d '' path || { echo "malformed git output" >&2; exit 2; }
   n=$((n + 1))
   [ "${meta#:}" != "$meta" ] || { echo "malformed git output" >&2; exit 2; }
+  # shellcheck disable=SC2086
   set -- ${meta#:}   # oldmode newmode oldsha newsha status
   oldmode=${1:-} newmode=${2:-}
   lc=$(lower "$path")

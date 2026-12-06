@@ -11,7 +11,7 @@ echo "$*" >> "$FAKE_LOG"
 args="$*"
 case "$args" in
   *"/rules/branches/"*) [ -n "${FAKE_RULES_FAIL:-}" ] && exit 1; printf '%s' "${FAKE_RULES:-[]}";;
-  *"/protection"*) [ -n "${FAKE_PROT:-}" ] && printf '%s' "$FAKE_PROT" || exit 1;;
+  *"/protection"*) if [ -n "${FAKE_PROT:-}" ]; then printf '%s' "$FAKE_PROT"; elif [ -n "${FAKE_PROT_DENIED:-}" ]; then echo "HTTP 403: Resource not accessible" >&2; exit 1; else echo "HTTP 404: Branch not protected" >&2; exit 1; fi;;
   *"/collaborators/"*) u=${args#*collaborators/}; u=${u%%/*}; case " ${FAKE_WRITERS:-rev} " in *" $u "*) echo '{"permission":"write"}';; *) echo '{"permission":"read"}';; esac;;
   *"/reviews"*) printf '%s' "${FAKE_REVIEWS:-[]}";;
   *"/compare/"*) echo "${FAKE_BEHIND:-0}";;
@@ -30,9 +30,10 @@ RED=$(checks '[{"name":"test","status":"completed","conclusion":"failure"}]')
 RUN=$(checks '[{"name":"test","status":"in_progress","conclusion":null}]')
 NONE=$(checks '[]')
 fail=0
+# shellcheck disable=SC2086
 run() { # name expected-exit [env...] -- args
   name=$1; want=$2; shift 2; : > "$FAKE_LOG"
-  env "$@" bash "$ROOT/scripts/safe-merge.sh" --repo o/r 7 --wait 0 >/dev/null 2>&1; got=$?
+  env "$@" bash "$ROOT/scripts/safe-merge.sh" --repo o/r 7 --wait 0 ${EXTRA:-} >/dev/null 2>&1; got=$?
   if [ "$got" = "$want" ]; then echo "ok    safe-merge: $name"; else echo "FAIL  safe-merge: $name (exit $got, want $want)"; fail=1; fi
 }
 has() { if grep -q "$1" "$FAKE_LOG"; then echo "ok    safe-merge: $2"; else echo "FAIL  safe-merge: $2"; fail=1; fi; }
@@ -64,6 +65,9 @@ run "later changes-requested cancels an approval" 9 FAKE_PR="$(pr)" FAKE_CHECKS=
 run "classic protection is read too" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_PROT='{"required_pull_request_reviews":{"required_approving_review_count":2}}'
 : > "$FAKE_LOG"; env FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" bash "$ROOT/scripts/safe-merge.sh" --repo o/r 7 --wait 0 --allow-review-bypass >/dev/null 2>&1; got=$?
 if [ "$got" = 0 ]; then echo "ok    safe-merge: --allow-review-bypass merges"; else echo "FAIL  safe-merge: --allow-review-bypass (exit $got)"; fail=1; fi
+run "classic protection unreadable (403) is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_PROT_DENIED=1
+EXTRA="--sha deadbeef" run "expected sha mismatch is refused" 4 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN"
+EXTRA="--sha abc123" run "expected sha match merges" 0 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN"
 run "unreadable rules are refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES_FAIL=1
 run "malformed rules are an error" 1 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES='{"x":1}'
 run "approval from a non-writer is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" FAKE_REVIEWS="$OK_REV" FAKE_WRITERS="someone"

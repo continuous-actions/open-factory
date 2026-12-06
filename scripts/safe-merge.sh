@@ -2,7 +2,7 @@
 # Merge a PR only when it is safe: the head contains current base, CI ran on that exact head and is green,
 # and the merge is pinned to that head SHA. Squash merge, no attribution footer in the commit message.
 #
-# usage: scripts/safe-merge.sh PR [--repo OWNER/REPO] [--title TITLE] [--wait SECONDS] [--ignore REGEX] [--allow-review-bypass] [--dry-run]
+# usage: scripts/safe-merge.sh PR [--repo OWNER/REPO] [--title TITLE] [--wait SECONDS] [--ignore REGEX] [--allow-review-bypass] [--sha HEAD_SHA] [--dry-run]
 # exit:  0 merged (or dry-run ok) | 3 CI red | 4 head behind base | 5 CI still running at timeout
 #        6 PR not open | 7 no checks ran on the head | 9 required approvals missing | 1 usage or API error
 # Required review: an admin or bypass-actor token is allowed to merge a PR that lacks the approvals the base branch
@@ -10,11 +10,12 @@
 # pass --allow-review-bypass, which says "I know review is being skipped".
 # Needs `gh` (REST only) and `jq`. It never edits the PR body and never merges a stale head.
 set -u
-PR=""; REPO=""; TITLE=""; WAIT=600; IGNORE='Socket Security'; DRY=0; BYPASS=0
+PR=""; REPO=""; TITLE=""; WAIT=600; IGNORE='Socket Security'; DRY=0; BYPASS=0; WANT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo|--title|--wait|--ignore) [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 1; }
       case "$1" in --repo) REPO=$2;; --title) TITLE=$2;; --wait) WAIT=$2;; --ignore) IGNORE=$2;; esac; shift 2;; --dry-run) DRY=1; shift;; --allow-review-bypass) BYPASS=1; shift;;
+    --sha) [ $# -ge 2 ] || { echo "--sha needs a value" >&2; exit 1; }; WANT=$2; shift 2;;
     -h|--help) sed -n 2,12p "$0"; exit 0;;
     -*) echo "unknown option $1" >&2; exit 1;; *) PR=$1; shift;;
   esac
@@ -39,6 +40,7 @@ checks() { # prints "total pending bad" for the head, ignoring checks whose name
 }
 
 SHA=$(printf '%s' "$info" | jq -r .head.sha)
+if [ -n "$WANT" ] && [ "$WANT" != "$SHA" ]; then echo "PR head is $SHA, not the expected $WANT: it moved; re-review before merging" >&2; exit 4; fi
 b=$(behind "$SHA") || exit 1
 if [ "$b" != 0 ]; then echo "head $SHA is $b commit(s) behind $BASE: merge $BASE into the branch, push, and let CI run on it" >&2; exit 4; fi
 waited=0
@@ -64,16 +66,19 @@ b=$(behind "$SHA") || exit 1
 # Required review: count what the base branch demands and what this head has, so an admin token cannot skip it silently.
 # GitHub counts only approvals from people with write access, on the current head. We do the same.
 need=0; known=0; codeowner=0
-if r=$(api "repos/$REPO/rules/branches/$BASE" 2>/dev/null); then
+if r=$(api "repos/$REPO/rules/branches/$BASE?per_page=100" 2>/dev/null); then
   known=1
   need=$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.required_approving_review_count // 0] | max // 0') || { echo "cannot read the review rules (bad response)" >&2; exit 1; }
   [ "$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.require_code_owner_review // false] | any')" = true ] && codeowner=1
 fi
-if p=$(api "repos/$REPO/branches/$BASE/protection" 2>/dev/null); then
+if p=$(api "repos/$REPO/branches/$BASE/protection" 2>&1); then
   known=1
   pn=$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.required_approving_review_count // 0') || { echo "cannot read branch protection (bad response)" >&2; exit 1; }
   [ "$pn" -gt "$need" ] && need=$pn
   [ "$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.require_code_owner_reviews // false')" = true ] && codeowner=1
+elif ! printf '%s' "$p" | grep -q 'Branch not protected'; then
+  # not "no classic protection" but an error (needs admin read, rate limit): the classic rules are unknown, so do not guess
+  known=0
 fi
 skip_msg=""
 if [ "$known" = 0 ]; then
@@ -94,11 +99,12 @@ elif [ "$need" -gt 0 ]; then
   cand=$(printf '%s' "$rv" | jq -rs --arg sha "$SHA" --arg a "$author" '
     [.[] | select(.user.login != $a and .commit_id == $sha and (.state|IN("APPROVED","CHANGES_REQUESTED","DISMISSED")))]
     | group_by(.user.login) | map(last | select(.state=="APPROVED") | .user.login) | .[]') || exit 1
-  have=0
+  have=0; set -f
   for u in $cand; do
     perm=$(api "repos/$REPO/collaborators/$u/permission" 2>/dev/null | jq -r '.permission // empty')
     case "$perm" in admin|maintain|write) have=$((have + 1));; esac
   done
+  set +f
   if [ "$have" -lt "$need" ]; then skip_msg="$BASE requires $need approval(s) from people with write access and this head has $have"; fi
 fi
 if [ -n "$skip_msg" ]; then

@@ -5,6 +5,7 @@
 # head SHA from the API (no checkout, pinned to one SHA) and fails closed if any path is protected, if a
 # rename touches one, if a name looks like a case or short-name trick, or if the list may be incomplete.
 #
+# A PR must target the default branch (a fork can aim at any old branch with weaker gates).
 # usage: pr-guard-check.sh PR [--repo OWNER/REPO] [--sha HEAD_SHA]
 #   --sha: the head you intend to check out or merge; the check fails (exit 4) if the PR head is anything else.
 #   Run a copy made before the first checkout (cp it to a temp dir), never the one in a checked-out PR tree.
@@ -33,27 +34,24 @@ command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
 info=$(gh api "repos/$REPO/pulls/$PR") || { echo "cannot read PR $PR" >&2; exit 1; }
 SHA=$(printf '%s' "$info" | jq -r .head.sha) || exit 1; BASE=$(printf '%s' "$info" | jq -r .base.ref) || exit 1
 [ -n "$SHA" ] && [ "$SHA" != null ] || { echo "no head sha" >&2; exit 1; }
+DEF=$(gh api "repos/$REPO" | jq -r .default_branch) || exit 1
+[ -n "$DEF" ] && [ "$DEF" != null ] || { echo "cannot read the default branch" >&2; exit 1; }
+if [ "$BASE" != "$DEF" ]; then echo "PR targets $BASE, not the default branch $DEF; hand it to a human" >&2; exit 8; fi
 if [ -n "$WANT" ] && [ "$WANT" != "$SHA" ]; then echo "PR head is $SHA, not the expected $WANT: it moved; start over" >&2; exit 4; fi
 
 # Protected, compared case-insensitively. Directory names match with or without a trailing slash (a symlink named
 # `.claude` is a file entry). Instruction files match at any depth.
-PROTECTED='^(\.claude|\.agents|\.codex|\.cursor|\.gemini|\.github|\.claude-plugin|\.vscode|\.cargo|\.githooks|\.husky|hooks|agents-src|rules-src|adapters|dist)(/|$)|^(\.mcp\.json|\.cursorrules|\.pre-commit-config\.yaml|rust-toolchain(\.toml)?|\.gitmodules|\.gitattributes|\.lfsconfig|codeowners|scripts/(factory-check|factory-publish|safe-merge)\.sh)$|(^|/)(claude|agents|gemini)(\.local|\.override)?\.md$|(^|/)codeowners$'
+PROTECTED='(^|/)(\.claude|\.agents|\.codex|\.cursor|\.gemini|\.cargo|\.githooks|\.husky|\.vscode)(/|$)|^(\.github|\.claude-plugin|hooks|agents-src|rules-src|adapters|dist)(/|$)|(^|/)(\.mcp\.json|\.cursorrules|\.pre-commit-config\.yaml|rust-toolchain(\.toml)?|\.gitmodules|\.gitattributes|\.lfsconfig)$|^scripts/(factory-check|factory-publish|safe-merge)\.sh$|(^|/)(claude|agents|gemini)(\.local|\.override)?\.md$|(^|/)codeowners$'
 # Names that file systems may fold onto a protected name (non-ASCII, short names, trailing dot or space) are refused outright.
 ODD='[^ -~]|~|[. ](/|$)'
 
-names=""; page=1; behind=""
-while :; do
-  chunk=$(gh api "repos/$REPO/compare/$BASE...$SHA?per_page=100&page=$page") || { echo "cannot compare $BASE...$SHA" >&2; exit 1; }
-  [ -n "$behind" ] || { behind=$(printf '%s' "$chunk" | jq -r '.behind_by | numbers') || exit 1; }
-  [ -n "$behind" ] || { echo "unexpected compare response" >&2; exit 1; }
-  n=$(printf '%s' "$chunk" | jq '.files | length') || { echo "unexpected compare response" >&2; exit 1; }
-  list=$(printf '%s' "$chunk" | jq -r '.files[] | .filename, (.previous_filename // empty)') || exit 1
-  names+="$list"$'\n'
-  [ "$n" -lt 100 ] && break
-  page=$((page + 1))
-  # the compare API returns at most 300 files: a full last page may be cut off, so it cannot be trusted
-  [ "$page" -gt 3 ] && { echo "PR changes 300 or more files; the list may be incomplete. Hand it to a human." >&2; exit 8; }
-done
+# The compare API lists changed files only on its first page, and at most 300 of them.
+chunk=$(gh api "repos/$REPO/compare/$BASE...$SHA?per_page=100&page=1") || { echo "cannot compare $BASE...$SHA" >&2; exit 1; }
+behind=$(printf '%s' "$chunk" | jq -r '.behind_by | numbers') || exit 1
+n=$(printf '%s' "$chunk" | jq '.files | length') || { echo "unexpected compare response" >&2; exit 1; }
+[ -n "$behind" ] || { echo "unexpected compare response" >&2; exit 1; }
+if [ "$n" -ge 300 ]; then echo "PR changes 300 or more files; the list may be incomplete. Hand it to a human." >&2; exit 8; fi
+names=$(printf '%s' "$chunk" | jq -r '.files[] | .filename, (.previous_filename // empty)') || exit 1
 
 lower=$(printf '%s' "$names" | LC_ALL=C tr 'A-Z' 'a-z')
 hit=$(printf '%s\n' "$lower" | LC_ALL=C grep -E -e "$PROTECTED" -e '(^|/)\.\.(/|$)' -e '^/' -e "$ODD"); rc=$?

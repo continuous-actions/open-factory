@@ -9,10 +9,9 @@ cat > "$T/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 args="$*"
 case "$args" in
-  *"/compare/"*"&page=1") jq -nc --argjson f "$FAKE_FILES" --argjson b "${FAKE_BEHIND:-0}" '{behind_by:$b,files:$f}';;
-  *"/compare/"*"&page=2") jq -nc --argjson f "${FAKE_FILES2:-[]}" '{behind_by:0,files:$f}';;
-  *"/compare/"*"&page=3") jq -nc --argjson f "${FAKE_FILES3:-[]}" '{behind_by:0,files:$f}';;
-  *"/pulls/"*) printf '{"head":{"sha":"abc123"},"base":{"ref":"main"}}';;
+  *"/compare/"*"...abc123"*) jq -nc --argjson f "$FAKE_FILES" --argjson b "${FAKE_BEHIND:-0}" '{behind_by:$b,files:$f}';;
+  *"/pulls/"*) printf '{"head":{"sha":"abc123"},"base":{"ref":"%s"}}' "${FAKE_BASE:-main}";;
+  *"repos/o/r") printf '{"default_branch":"main"}';;
 esac
 STUB
 chmod +x "$T/bin/gh"; export PATH="$T/bin:$PATH"
@@ -41,10 +40,12 @@ run "non-ASCII lookalike is refused" 8 FAKE_FILES="$(files 'AGENTſ.md')"
 run "short-name path is refused" 8 FAKE_FILES="$(files 'CLAUDE~1/hooks/x.sh')"
 run "trailing dot is refused" 8 FAKE_FILES="$(files '.claude./hooks/x.sh')"
 run "rename away from a protected path is caught" 8 FAKE_FILES='[{"filename":"notes/old.sh","previous_filename":".claude/hooks/secret-guard.sh"}]'
-P1=$(jq -nc '[range(0;100)|{filename:("src/f\(.).rs")}]')
-run "protected file on page 2 is caught" 8 FAKE_FILES="$P1" FAKE_FILES2="$(files .claude/settings.json)"
-run "multi-page clean list passes" 0 FAKE_FILES="$P1" FAKE_FILES2="$(files src/z.rs)"
-run "300 files may be cut off: refused" 8 FAKE_FILES="$P1" FAKE_FILES2="$P1" FAKE_FILES3="$P1"
+P300=$(jq -nc '[range(0;300)|{filename:("src/f\(.).rs")}]')
+P299=$(jq -nc '[range(0;299)|{filename:("src/f\(.).rs")}]')
+run "300 files may be cut off: refused" 8 FAKE_FILES="$P300"
+run "299 clean files pass" 0 FAKE_FILES="$P299"
+run "PR to a non-default base is refused" 8 FAKE_FILES="$(files src/a.rs)" FAKE_BASE=old-branch
+for p in sub/.claude/skills/x/SKILL.md crates/a/.agents/skills/x.md crates/a/rust-toolchain.toml crates/a/.cargo/config.toml tools/.githooks/x; do run "nested protected: $p" 8 FAKE_FILES="$(files "$p")"; done
 run "head behind base is refused" 4 FAKE_FILES="$(files src/a.rs)" FAKE_BEHIND=3
 XARGS="--sha abc123" run "expected sha matches" 0 FAKE_FILES="$(files src/a.rs)"
 XARGS="--sha deadbeef" run "moved head is refused" 4 FAKE_FILES="$(files src/a.rs)"

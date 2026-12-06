@@ -61,12 +61,14 @@ $oldFiles = [System.Collections.Hashtable]::new($ordinal)
 $oldLinks = New-Object System.Collections.Generic.List[string]
 $oldTools = ''
 $oldGitignore = $false
+$oldSettingsMode = ''
 if (Test-Path -LiteralPath $oldManifest -PathType Leaf) {
   foreach ($ml in [System.IO.File]::ReadAllText($oldManifest).Split("`n")) {
     $ml = $ml.TrimEnd("`r")
     if ($ml -cmatch '^    "([^"]+)": "([0-9a-f]+)",?$') { $oldFiles[$Matches[1]] = $Matches[2] }
     elseif ($ml -cmatch '^    "([^"]+:[a-z]+)",?$') { $oldLinks.Add($Matches[1]) }
     elseif ($ml -cmatch '^  "tools": "(.*)",$') { $oldTools = $Matches[1] }
+    elseif ($ml -cmatch '^  "settings": "([a-z]*)",$') { $oldSettingsMode = $Matches[1] }
     elseif ($ml -ceq '  "gitignore": true') { $oldGitignore = $true }
   }
 }
@@ -77,12 +79,19 @@ function Get-Sha256([string]$path) { # hash with CR bytes removed, so a checkout
   $h = [System.Security.Cryptography.SHA256]::Create()
   try { return (($h.ComputeHash($l.ToArray()) | ForEach-Object { $_.ToString('x2') }) -join '') } finally { $h.Dispose() }
 }
+# Latin-1 maps every byte to one char and back, so BOMs and non-UTF-8 text survive a read-modify-write untouched.
+$latin1 = [System.Text.Encoding]::GetEncoding(28591)
 function Write-LinesLf([string]$path, [string[]]$lines) {
   $text = if ($lines.Count -gt 0) { ($lines -join "`n") + "`n" } else { '' }
-  [System.IO.File]::WriteAllBytes($path, (New-Object System.Text.UTF8Encoding($false)).GetBytes($text))
+  $nb = $latin1.GetBytes($text)
+  if (Test-Path -LiteralPath $path -PathType Leaf) {
+    $ob = [System.IO.File]::ReadAllBytes($path)
+    if ([System.Linq.Enumerable]::SequenceEqual([byte[]]$ob, [byte[]]$nb)) { return }
+  }
+  [System.IO.File]::WriteAllBytes($path, $nb)
 }
 function Get-LinesLf([string]$path) {
-  $t = [System.IO.File]::ReadAllText($path)
+  $t = $latin1.GetString([System.IO.File]::ReadAllBytes($path))
   $ls = @($t.Split("`n"))
   if ($ls[$ls.Count - 1] -ceq '') { $ls = if ($ls.Count -gt 1) { @($ls[0..($ls.Count - 2)]) } else { @() } }
   return , $ls
@@ -116,7 +125,14 @@ function Test-SafeWrite([string]$rel) {
   return $r.StartsWith($real + [System.IO.Path]::DirectorySeparatorChar, $cmp)
 }
 # Manifest entries are untrusted (a cloned repo can ship its own manifest): only plain relative paths inside the target.
-function Test-ValidRel([string]$p) { return ($p -and -not $p.StartsWith('/') -and -not $p.Contains('..') -and -not $p.Contains('\') -and -not $p.Contains('//')) }
+# Only paths the kit itself installs are ever removed, and never anything inside a .git folder (any case).
+function Test-ValidRel([string]$p) {
+  if (-not ($p -and -not $p.StartsWith('/') -and -not $p.Contains('..') -and -not $p.Contains('\') -and -not $p.Contains('//'))) { return $false }
+  foreach ($seg in $p.Split('/')) { if ($seg -ieq '.git') { return $false } }
+  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/factory-publish.sh') -ccontains $p) { return $true }
+  foreach ($pre in '.agents/', '.claude/', '.codex/', '.cursor/', '.gemini/', 'rules-src/', '.github/instructions/', '.github/agents/', '.github/hooks/') { if ($p.StartsWith($pre, [StringComparison]::Ordinal)) { return $true } }
+  return $false
+}
 function Test-OwnPath([string]$p) { return ((Test-ValidRel $p) -and (Test-SafeWrite ($p -replace '/', '\'))) }
 
 if ($Uninstall) {
@@ -176,6 +192,7 @@ if ($Uninstall) {
   $gif = Join-Path $dst '.gitignore'
   if ($oldGitignore -and (Test-Path -LiteralPath $gif -PathType Leaf) -and -not ((Get-Item -LiteralPath $gif -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Test-SafeWrite '.gitignore')) {
     Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $_.TrimEnd("`r") -cne '.claude/settings.local.json' })
+    if ((Get-Item -LiteralPath $gif -Force).Length -eq 0) { Remove-Item -LiteralPath $gif -Force; Write-Host 'removed empty .gitignore' }
   }
   Remove-Item -LiteralPath $oldManifest -Force
   $md = Split-Path -Parent $oldManifest
@@ -187,6 +204,7 @@ if ($Uninstall) {
 $newEntries = [System.Collections.Hashtable]::new($ordinal)
 $newLinks = New-Object System.Collections.Generic.List[string]
 $script:giAdded = $false
+$script:settingsMode = ''
 
 function Test-SameContent([string]$a, [string]$b) {
   $ba = [System.IO.File]::ReadAllBytes($a); $bb = [System.IO.File]::ReadAllBytes($b)
@@ -282,7 +300,7 @@ function Install-Contract([string]$rel, [string]$style) {
   if ($text.TrimEnd("`r", "`n") -ceq '@AGENTS.md') { return }
   Copy-Kit 'AGENTS.md' '.agents\open-factory.md'   # the kit contract, only written when an existing file needs a link to it
   if ($style -eq 'import') {
-    foreach ($l in ($text -split "`n")) { if ($l -ceq '@.agents/open-factory.md') { return } }
+    foreach ($l in ($text -split "`n")) { if ($l.TrimEnd("`r") -ceq '@.agents/open-factory.md') { return } }
     $null = Add-Line $f '@.agents/open-factory.md'
     $newLinks.Add("$($rel -replace '\\', '/'):import")
   } else {
@@ -334,7 +352,7 @@ $e * {
 function Merge-ClaudeConfig {
   $ex = Join-Path $dst '.claude\settings.json'
   $kit = Join-Path $src '.claude\settings.json'
-  if (-not (Test-PathAny $ex)) { Copy-Kit '.claude\settings.json' '.claude\settings.json'; return }
+  if (-not (Test-PathAny $ex)) { Copy-Kit '.claude\settings.json' '.claude\settings.json'; if ($newEntries.ContainsKey('.claude/settings.json')) { $script:settingsMode = 'copied' }; return }
   if (-not (Test-SafeWrite '.claude\settings.json') -or -not (Test-SafeWrite '.claude\settings.json.factory-backup') -or -not (Test-SafeWrite '.claude\settings.json.factory-new')) { Block-Write '.claude\settings.json'; return }
   foreach ($cf in @($ex, (Join-Path $dst '.claude\settings.local.json'))) {
     if (Test-Path -LiteralPath $cf -PathType Leaf) {
@@ -346,11 +364,30 @@ function Merge-ClaudeConfig {
     }
   }
   $oldSettings = $oldFiles['.claude/settings.json']
+  $bk = "$ex.factory-backup"
   $haveSettings = if (Test-Path -LiteralPath $ex -PathType Leaf) { Get-Sha256 $ex } else { $null }
   $ours = [bool]($oldSettings -and $haveSettings -and $haveSettings -ceq $oldSettings)
-  if ($ours -and -not ((Get-Item -LiteralPath $ex -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { # the kit's own file, untouched since install: take the new kit version
+  if ($ours -and -not ((Get-Item -LiteralPath $ex -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { # the kit's own file, untouched since install
+    $mode = $oldSettingsMode
+    if (-not $mode) { $mode = if (Test-Path -LiteralPath $bk -PathType Leaf) { 'merged' } else { 'copied' } }
+    $bkOk = (Test-Path -LiteralPath $bk -PathType Leaf) -and -not ((Get-Item -LiteralPath $bk -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+    if ($mode -ceq 'merged' -and $bkOk) {
+      # we merged it into your original: rebuild from that original so a changed kit takes effect and your rules stay
+      $prog = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N') + '.jq')
+      [System.IO.File]::WriteAllText($prog, $MergeFilter.Replace("`r", ''), $utf8)
+      try { $rebuilt = Invoke-JqRaw @('-s', '-f', $prog, $bk, $kit) } finally { Remove-Item -LiteralPath $prog -Force -ErrorAction SilentlyContinue }
+      if ($null -ne $rebuilt) {
+        if ([System.Linq.Enumerable]::SequenceEqual([byte[]][System.IO.File]::ReadAllBytes($ex), [byte[]]$rebuilt)) { Write-Host 'unchanged .claude/settings.json' }
+        else { [System.IO.File]::WriteAllBytes($ex, [byte[]]$rebuilt); Write-Host 'updated .claude/settings.json (kit hooks and deny rules re-merged into your original)' }
+        $newEntries['.claude/settings.json'] = Get-Sha256 $ex
+      } else {
+        $newEntries['.claude/settings.json'] = $haveSettings
+        $warnings.Add('.claude/settings.json.factory-backup is not valid JSON, so .claude/settings.json was not refreshed from the kit.')
+      }
+      $script:settingsMode = 'merged'; return
+    }
     if (Test-SameContent $kit $ex) { Write-Host 'unchanged .claude/settings.json' } else { Copy-Item -LiteralPath $kit -Destination $ex -Force; Write-Host 'updated .claude/settings.json' }
-    $newEntries['.claude/settings.json'] = Get-Sha256 $ex; return
+    $newEntries['.claude/settings.json'] = Get-Sha256 $ex; $script:settingsMode = 'copied'; return
   }
   if (Test-SameContent $kit $ex) { Write-Host 'unchanged .claude/settings.json'; return }
   $prog = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N') + '.jq')
@@ -360,10 +397,13 @@ function Merge-ClaudeConfig {
     $old = [System.IO.File]::ReadAllBytes($ex)
     if ([System.Linq.Enumerable]::SequenceEqual([byte[]]$old, [byte[]]$merged)) { Write-Host 'unchanged .claude/settings.json (kit guards already present)' }
     else {
+      # Record the hash only when this run produced the file from an untouched source: the original we just backed up.
+      # A file you edited since install is merged but keeps its old hash, so uninstall keeps both it and the backup.
+      $fresh = $false
       # keep the backup of your original: never replace it with a file that already carries kit hooks
-      if (-not (Test-Path -LiteralPath "$ex.factory-backup")) { Copy-Item -LiteralPath $ex -Destination "$ex.factory-backup" -Force }
+      if (-not (Test-Path -LiteralPath $bk)) { Copy-Item -LiteralPath $ex -Destination $bk -Force; $fresh = $true }
       [System.IO.File]::WriteAllBytes($ex, [byte[]]$merged)
-      $newEntries['.claude/settings.json'] = Get-Sha256 $ex
+      if ($fresh) { $newEntries['.claude/settings.json'] = Get-Sha256 $ex; $script:settingsMode = 'merged' }
       Write-Host 'merged kit hooks and deny rules into .claude/settings.json (backup: .claude/settings.json.factory-backup)'
     }
   } else {
@@ -443,7 +483,9 @@ if (Test-SafeWrite $manifestRel) {
   $mdir = Join-Path $dst '.open-factory'
   if (-not (Test-Path -LiteralPath $mdir)) { New-Item -ItemType Directory -Path $mdir -Force | Out-Null }
   $m = New-Object System.Collections.Generic.List[string]
-  $m.Add('{'); $m.Add('  "kit": "open-factory",'); $m.Add("  `"version`": `"$kitVersion`","); $m.Add("  `"tools`": `"$allTools`","); $m.Add('  "files": {')
+  $m.Add('{'); $m.Add('  "kit": "open-factory",'); $m.Add("  `"version`": `"$kitVersion`","); $m.Add("  `"tools`": `"$allTools`",")
+  $sm = if ($script:settingsMode) { $script:settingsMode } elseif ($oldSettingsMode) { $oldSettingsMode } else { 'none' }
+  $m.Add("  `"settings`": `"$sm`","); $m.Add('  "files": {')
   for ($i = 0; $i -lt $mkeys.Count; $i++) { $m.Add("    `"$($mkeys[$i])`": `"$($merged[$mkeys[$i]])`"" + $(if ($i -lt $mkeys.Count - 1) { ',' } else { '' })) }
   $m.Add('  },')
   if ($lkeys.Count -eq 0) { $m.Add('  "links": [],') }

@@ -27,6 +27,7 @@ sha256() { # hash with CR bytes removed, so a checkout with other line endings s
   if command -v sha256sum >/dev/null 2>&1; then tr -d '\r' < "$1" | sha256sum | cut -d' ' -f1; else tr -d '\r' < "$1" | shasum -a 256 | cut -d' ' -f1; fi; }
 old_hash() { [ -f "$old_manifest" ] || return 0; { grep -F "    \"$1\": \"" "$old_manifest" || true; } | head -1 | sed 's/.*": "\([0-9a-f]*\)".*/\1/'; }
 manifest_files() { [ -f "$old_manifest" ] && sed -n 's/^    "\([^"]*\)": "\([0-9a-f]*\)",\{0,1\}$/\1 \2/p' "$old_manifest"; return 0; }
+old_settings_mode="$(sed -n 's/^  "settings": "\([a-z]*\)",$/\1/p' "$old_manifest" 2>/dev/null | head -1 || true)"
 manifest_links() { [ -f "$old_manifest" ] && sed -n 's/^    "\([^"]*:[a-z]*\)",\{0,1\}$/\1/p' "$old_manifest"; return 0; }
 
 # Never write through a symlink that leads outside the target: a cloned repo could plant one (for example
@@ -46,23 +47,32 @@ safe_write() { # target-relative path; true when its nearest existing ancestor (
   case "$r/" in "$real"/*) return 0;; *) return 1;; esac
 }
 # Manifest entries are untrusted (a cloned repo can ship its own .open-factory/manifest.json): only plain relative paths inside the target.
-valid_rel() { case "$1" in ""|/*|*..*|*\\*|*//*) return 1;; esac; return 0; }
+# Only paths the kit itself installs are ever removed, and never anything inside a .git folder (any case).
+valid_rel() {
+  case "$1" in ""|/*|*..*|*\\*|*//*) return 1;; esac
+  case "/$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')/" in */.git/*) return 1;; esac
+  case "$1" in
+    AGENTS.md|CLAUDE.md|GEMINI.md|.agents/*|.claude/*|.codex/*|.cursor/*|.gemini/*|rules-src/*) ;;
+    .github/instructions/*|.github/agents/*|.github/hooks/*|.github/workflows/factory.yml) ;;
+    scripts/factory-check.sh|scripts/factory-publish.sh) ;;
+    *) return 1;;
+  esac
+  return 0
+}
 if [ "$uninstall" = 1 ]; then
   [ -f "$old_manifest" ] || { echo "nothing to uninstall: $manifest not found in $dst (installed by an older installer? remove the kit files by hand)" >&2; exit 1; }
   safe_write "$manifest" && [ ! -L "$old_manifest" ] || { echo "refusing to uninstall: $manifest is, or sits inside, a symlink that leaves the target" >&2; exit 1; }
   removed=0; kept_any=0; keep_claude_hooks=0; keep_agent_hooks=0
   # a modified hook config that we keep still runs the guard scripts, so those stay too
-  manifest_files > "$old_manifest.paths.$$" 2>/dev/null || true
   while read -r p h; do
     valid_rel "$p" && safe_write "$p" && [ -f "$dst/$p" ] && [ ! -L "$dst/$p" ] && [ "$(sha256 "$dst/$p")" != "$h" ] || continue
     case "$p" in .claude/settings.json) keep_claude_hooks=1;; .codex/hooks.json|.cursor/hooks.json|.gemini/settings.json|.github/hooks/open-factory.json) keep_agent_hooks=1;; esac
-  done < "$old_manifest.paths.$$"
-  rm -f "$old_manifest.paths.$$"
+  done < <(manifest_files)
   while read -r p h; do
     if ! valid_rel "$p" || ! safe_write "$p"; then echo "ignored manifest entry '$p' (not a safe path inside the target)" >&2; continue; fi
     f="$dst/$p"
     [ -e "$f" ] || [ -L "$f" ] || continue
-    if [ -L "$f" ] || [ "$(sha256 "$f")" != "$h" ]; then echo "kept $p (modified since install)"; kept_any=1; continue; fi
+    if [ -L "$f" ] || [ ! -f "$f" ] || [ "$(sha256 "$f")" != "$h" ]; then echo "kept $p (modified since install)"; kept_any=1; continue; fi
     if { [ "$keep_claude_hooks" = 1 ] && case "$p" in .claude/hooks/*) true;; *) false;; esac; } || { [ "$keep_agent_hooks" = 1 ] && case "$p" in .agents/hooks/*) true;; *) false;; esac; }; then
       echo "kept $p (still run by a hook config you modified)"; kept_any=1; continue
     fi
@@ -85,6 +95,7 @@ if [ "$uninstall" = 1 ]; then
   done < <(manifest_links)
   if grep -qF '"gitignore": true' "$old_manifest" && [ -f "$dst/.gitignore" ] && [ ! -L "$dst/.gitignore" ] && safe_write .gitignore; then
     tmp="$(mktemp)"; awk '{l=$0; sub(/\r$/,"",l)} l!=".claude/settings.local.json"' "$dst/.gitignore" > "$tmp"; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp"
+    [ -s "$dst/.gitignore" ] || { rm -f "$dst/.gitignore"; echo "removed empty .gitignore"; }
   fi
   rm -f "$old_manifest"; rmdir "$dst/.open-factory" 2>/dev/null || true
   echo "Uninstalled: removed $removed unmodified kit file(s)."
@@ -169,21 +180,9 @@ link_contract() { # target-relative file, style: import|pointer
   fi
   echo "linked $1 to .agents/open-factory.md"
 }
-merge_settings() { # merge the kit's .claude/settings.json into an existing one (union of deny rules, append missing hooks)
-  local ex="$dst/.claude/settings.json" kit="$src/.claude/settings.json" tmp
-  if [ ! -e "$ex" ]; then copy .claude/settings.json .claude/settings.json; return; fi
-  if ! safe_write .claude/settings.json || ! safe_write .claude/settings.json.factory-backup || ! safe_write .claude/settings.json.factory-new; then refuse .claude/settings.json; return; fi
-  for f in "$ex" "$dst/.claude/settings.local.json"; do
-    [ -f "$f" ] && [ "$(jq -r '.disableAllHooks // false' "$f" 2>/dev/null)" = true ] && warn "${f#"$dst"/} sets disableAllHooks: all hooks, including the kit's guards, are OFF until you remove it"
-  done
-  local old have; old="$(old_hash .claude/settings.json)"; have="$(sha256 "$ex")"
-  if [ -n "$old" ] && [ "$have" = "$old" ] && [ ! -L "$ex" ]; then # the kit's own file, untouched since install (merged or copied): take the new kit version
-    if cmp -s "$kit" "$ex"; then echo "unchanged .claude/settings.json"; else cp "$kit" "$ex"; echo "updated .claude/settings.json"; fi
-    record .claude/settings.json "$(sha256 "$ex")"; return
-  fi
-  if cmp -s "$kit" "$ex"; then echo "unchanged .claude/settings.json"; if [ "$have" = "$old" ]; then record .claude/settings.json "$have"; fi; return; fi
-  tmp="$(mktemp)"
-  if jq -s '
+settings_mode=""   # how this run produced the recorded .claude/settings.json: copied (the kit file) or merged (a jq merge of your original)
+merge_json() { # base-file kit-file: the kit's .claude/settings.json merged into a base (union of deny rules, append missing hooks)
+  jq -s '
       .[0] as $e | .[1] as $k |
       # old kit rules that also denied .env.example; the kit now names the real secret files instead
       ["Read(./.env.*)","Read(**/.env.*)","Edit(./.env.*)","Edit(**/.env.*)","Write(./.env.*)","Write(**/.env.*)"] as $stale |
@@ -202,12 +201,45 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one 
           # another matcher that merely lists the command does not count)
           | .[$ev] = ($w + [ $k.hooks[$ev][]
             | select(. as $kx | ($w | map(select(.matcher == $kx.matcher) | .hooks[]?.command) | index($kx.hooks[0].command)) == null) ])))
-      }' "$ex" "$kit" > "$tmp" 2>/dev/null; then
-    if cmp -s "$tmp" "$ex"; then echo "unchanged .claude/settings.json (kit guards already present)"; if [ "$have" = "$old" ]; then record .claude/settings.json "$have"; fi
+      }' "$1" "$2"
+}
+merge_settings() { # merge the kit's .claude/settings.json into an existing one
+  local ex="$dst/.claude/settings.json" kit="$src/.claude/settings.json" bk="$dst/.claude/settings.json.factory-backup" tmp
+  if [ ! -e "$ex" ]; then copy .claude/settings.json .claude/settings.json; [ -n "$(grep -F '.claude/settings.json ' "$new_entries" || true)" ] && settings_mode=copied; return; fi
+  if ! safe_write .claude/settings.json || ! safe_write .claude/settings.json.factory-backup || ! safe_write .claude/settings.json.factory-new; then refuse .claude/settings.json; return; fi
+  for f in "$ex" "$dst/.claude/settings.local.json"; do
+    [ -f "$f" ] && [ "$(jq -r '.disableAllHooks // false' "$f" 2>/dev/null)" = true ] && warn "${f#"$dst"/} sets disableAllHooks: all hooks, including the kit's guards, are OFF until you remove it"
+  done
+  local old have mode; old="$(old_hash .claude/settings.json)"; have="$(sha256 "$ex")"
+  if [ -n "$old" ] && [ "$have" = "$old" ] && [ ! -L "$ex" ]; then # the kit's own file, untouched since install
+    mode="$old_settings_mode"; if [ -z "$mode" ]; then if [ -f "$bk" ]; then mode=merged; else mode=copied; fi; fi
+    if [ "$mode" = merged ] && [ -f "$bk" ] && [ ! -L "$bk" ]; then
+      # we merged it into your original: rebuild from that original so a changed kit takes effect and your rules stay
+      tmp="$(mktemp)"
+      if merge_json "$bk" "$kit" > "$tmp" 2>/dev/null; then
+        if cmp -s "$tmp" "$ex"; then echo "unchanged .claude/settings.json"; else cp "$tmp" "$ex"; echo "updated .claude/settings.json (kit hooks and deny rules re-merged into your original)"; fi
+        record .claude/settings.json "$(sha256 "$ex")"; settings_mode=merged
+      else
+        record .claude/settings.json "$have"; settings_mode=merged; warn ".claude/settings.json.factory-backup is not valid JSON, so .claude/settings.json was not refreshed from the kit."
+      fi
+      rm -f "$tmp"; return
+    fi
+    if cmp -s "$kit" "$ex"; then echo "unchanged .claude/settings.json"; else cp "$kit" "$ex"; echo "updated .claude/settings.json"; fi
+    record .claude/settings.json "$(sha256 "$ex")"; settings_mode=copied; return
+  fi
+  if cmp -s "$kit" "$ex"; then echo "unchanged .claude/settings.json"; return; fi
+  tmp="$(mktemp)"
+  if merge_json "$ex" "$kit" > "$tmp" 2>/dev/null; then
+    if cmp -s "$tmp" "$ex"; then echo "unchanged .claude/settings.json (kit guards already present)"
     else
+      # Record the hash only when this run produced the file from an untouched source: the original we just backed up.
+      # A file you edited since install is merged but keeps its old hash, so uninstall keeps both it and the backup.
+      local fresh=0
       # keep the backup of your original: never replace it with a file that already carries kit hooks
-      if [ ! -e "$ex.factory-backup" ]; then cp "$ex" "$ex.factory-backup"; fi
-      cp "$tmp" "$ex"; record .claude/settings.json "$(sha256 "$ex")"; echo "merged kit hooks and deny rules into .claude/settings.json (backup: .claude/settings.json.factory-backup)"; fi
+      if [ ! -e "$bk" ]; then cp "$ex" "$bk"; fresh=1; fi
+      cp "$tmp" "$ex"
+      if [ "$fresh" = 1 ]; then record .claude/settings.json "$(sha256 "$ex")"; settings_mode=merged; fi
+      echo "merged kit hooks and deny rules into .claude/settings.json (backup: .claude/settings.json.factory-backup)"; fi
   else
     cp "$kit" "$ex.factory-new"
     warn ".claude/settings.json is not valid JSON, so the kit's hooks and .env deny rules are NOT active. Merge .claude/settings.json.factory-new by hand."
@@ -283,7 +315,7 @@ if safe_write "$manifest"; then
   mkdir -p "$dst/.open-factory"
   mtmp="$(mktemp "$dst/.open-factory/manifest.XXXXXX")"
   {
-    printf '{\n  "kit": "open-factory",\n  "version": "%s",\n  "tools": "%s",\n  "files": {\n' "$kit_version" "$all_tools"
+    printf '{\n  "kit": "open-factory",\n  "version": "%s",\n  "tools": "%s",\n  "settings": "%s",\n  "files": {\n' "$kit_version" "$all_tools" "${settings_mode:-${old_settings_mode:-none}}"
     awk 'NR>1{printf ",\n"} {printf "    \"%s\": \"%s\"", $1, $2} END{if(NR)printf "\n"}' "$new_entries.sorted"
     printf '  },\n  "links": ['
     if [ -s "$new_links.sorted" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$new_links.sorted"; fi

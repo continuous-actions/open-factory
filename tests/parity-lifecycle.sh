@@ -51,4 +51,31 @@ for fx in plain mine crlf; do
   done
 done
 done
+
+# brownfield settings.json: same-kit re-run, changed-kit update, and edit then update then uninstall
+for ps in "${shells[@]}"; do
+  for scen in rerun update edit; do
+    name="$ps/brownfield/$scen"
+    a=$(mktemp -d); b=$(mktemp -d); setup mine "$a"; setup mine "$b"
+    step() {
+      local label="$1"; shift
+      sh_run "$KA" "$@" "$a"; ra=$?
+      ps_run "$ps" "$KB" "$b" "${@}"; rb=$?
+      if [ "$ra" != "$rb" ]; then echo "FAIL $name $label exit codes differ (sh=$ra ps1=$rb)"; fail=1; return 1; fi
+      if d=$(diff -r "$a" "$b" 2>&1); then echo "ok   $name $label"; else echo "FAIL $name $label trees differ:"; echo "$d" | head -20; fail=1; return 1; fi
+    }
+    KA="$kit"; KB="$kit"
+    step "install" --tool claude || { rm -rf "$a" "$b"; continue; }
+    case "$scen" in
+      rerun) step "re-run with the same kit" --tool claude;;
+      update) KA="$k2"; KB="$k2"; step "update from a changed kit" --tool claude;;
+      edit)
+        for t in "$a" "$b"; do jq '.permissions.allow = ["Bash(ls)"]' "$t/.claude/settings.json" > "$tmp/e.json" && cp "$tmp/e.json" "$t/.claude/settings.json"; done
+        KA="$k2"; KB="$k2"; step "update after a settings edit" --tool claude;;
+    esac
+    KA="$kit"; KB="$kit"
+    step "uninstall" --uninstall
+    rm -rf "$a" "$b"
+  done
+done
 exit $fail

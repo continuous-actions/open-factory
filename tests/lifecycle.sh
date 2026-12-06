@@ -77,10 +77,24 @@ d="$tmp/s/proj"; mkdir -p "$d" "$tmp/s/out"; inst --tool claude "$d" >/dev/null 
 mv "$d/.claude/hooks" "$tmp/s/out/hooks"; ln -s "$tmp/s/out/hooks" "$d/.claude/hooks"
 inst --uninstall "$d" >/dev/null 2>&1
 chk "uninstall does not delete through a symlinked folder" '[ -f "$tmp/s/out/hooks/secret-guard.sh" ]'
-# a planted manifest.json.tmp symlink is not written through
-d="$tmp/t/proj"; mkdir -p "$d/.open-factory"; echo keep > "$tmp/t/target"; ln -s "$tmp/t/target" "$d/.open-factory/manifest.json.tmp"
+# planted symlinks at the manifest path (and a stray .tmp) are not written through; the installer's temp file has a random name
+d="$tmp/t/proj"; mkdir -p "$d/.open-factory"; echo keep > "$tmp/t/target"; echo keep > "$tmp/t/target2"
+ln -s "$tmp/t/target" "$d/.open-factory/manifest.json.tmp"; ln -s "$tmp/t/target2" "$d/.open-factory/manifest.json"
 inst --tool codex "$d" >/dev/null 2>&1
-chk "install does not write through a manifest.json.tmp symlink" '[ "$(cat "$tmp/t/target")" = keep ]'
+chk "install does not write through a manifest.json symlink" '[ "$(cat "$tmp/t/target2")" = keep ] && [ "$(cat "$tmp/t/target")" = keep ]'
+chk "the manifest symlink was not replaced by the installer" '[ -L "$d/.open-factory/manifest.json" ]'
+# a committed manifest cannot make uninstall delete files outside the kit's own paths, or anything inside .git
+d="$tmp/g/proj"; mkdir -p "$d/.open-factory" "$d/.git" "$d/src" "$d/.GIT"; echo x > "$d/.git/config"; echo y > "$d/src/main.rs"; echo z > "$d/.claude-note"; echo w > "$d/.GIT/hooks"
+{ printf '{\n  "kit": "open-factory",\n  "files": {\n'
+  printf '    ".git/config": "%s",\n' "$(sha256sum "$d/.git/config" | cut -d' ' -f1)"
+  printf '    ".GIT/hooks": "%s",\n' "$(sha256sum "$d/.GIT/hooks" | cut -d' ' -f1)"
+  printf '    ".claude/.git/x": "%s",\n' "$(printf x | sha256sum | cut -d' ' -f1)"
+  printf '    ".claude-note": "%s",\n' "$(sha256sum "$d/.claude-note" | cut -d' ' -f1)"
+  printf '    "src/main.rs": "%s"\n' "$(sha256sum "$d/src/main.rs" | cut -d' ' -f1)"
+  printf '  },\n  "links": [],\n  "gitignore": false\n}\n'; } > "$d/.open-factory/manifest.json"
+mkdir -p "$d/.claude/.git"; echo x > "$d/.claude/.git/x"
+out=$(inst --uninstall "$d" 2>&1)
+chk "uninstall deletes only known kit paths, never .git" '[ -f "$d/.git/config" ] && [ -f "$d/.GIT/hooks" ] && [ -f "$d/.claude/.git/x" ] && [ -f "$d/src/main.rs" ] && [ -f "$d/.claude-note" ] && echo "$out" | grep -q "ignored manifest entry"'
 
 # 7. a kit settings.json that changes between versions does not leave kit hooks behind after uninstall
 d="$tmp/u"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1
@@ -110,4 +124,38 @@ chk "uninstall removes the .gitignore entry from a CRLF file" '! grep -q setting
 d="$tmp/x"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1
 echo "my rule" >> "$d/AGENTS.md"; inst --tool claude "$d" >/dev/null 2>&1
 chk "edited kit AGENTS.md is not linked to a second contract" '[ ! -e "$d/.agents/open-factory.md" ]'
+
+# 11. brownfield settings.json: re-run with the same kit, update with a changed kit, edit then update then uninstall
+mk() { # name: a project with its own settings.json, installed once
+  d="$tmp/$1"; mkdir -p "$d/.claude"
+  printf '{"permissions":{"deny":["Read(./secrets/**)"]},"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo hi"}]}]}}\n' > "$d/.claude/settings.json"
+  cp "$d/.claude/settings.json" "$tmp/$1.orig"; inst --tool claude "$d" >/dev/null 2>&1
+}
+# shellcheck disable=SC2329  # called from chk() through eval
+keeps() { jq -e '(.permissions.deny | index("Read(./secrets/**)")) and ([.hooks.PreToolUse[].hooks[].command] | any(. == "echo hi")) and ([.hooks.PreToolUse[].hooks[].command] | any(test("secret-guard")))' "$1" >/dev/null; }
+mk y1
+cp "$d/.claude/settings.json" "$tmp/y1.m1"
+inst --tool claude "$d" >/dev/null 2>&1
+chk "brownfield re-run with the same kit keeps your rules and hook" 'keeps "$d/.claude/settings.json" && cmp -s "$tmp/y1.m1" "$d/.claude/settings.json"'
+chk "brownfield re-run keeps the backup of your original" 'cmp -s "$tmp/y1.orig" "$d/.claude/settings.json.factory-backup"'
+mk y2
+out=$(K="$k2" inst --tool claude "$d" 2>&1)
+chk "brownfield update with a changed kit adds the new rule and keeps yours" 'keeps "$d/.claude/settings.json" && grep -q zzz-secret "$d/.claude/settings.json"'
+inst --uninstall "$d" >/dev/null 2>&1
+chk "uninstall after a brownfield update restores your original" 'cmp -s "$tmp/y2.orig" "$d/.claude/settings.json" && [ ! -e "$d/.claude/settings.json.factory-backup" ]'
+mk y3
+jq '.permissions.allow += ["Bash(ls)"]' "$d/.claude/settings.json" > "$tmp/y3.s1" && cp "$tmp/y3.s1" "$d/.claude/settings.json"
+K="$k2" inst --tool claude "$d" >/dev/null 2>&1
+chk "update after your edit keeps the edit and merges the kit" 'keeps "$d/.claude/settings.json" && jq -e ".permissions.allow | index(\"Bash(ls)\")" "$d/.claude/settings.json" >/dev/null && grep -q zzz-secret "$d/.claude/settings.json"'
+cp "$d/.claude/settings.json" "$tmp/y3.m2"
+out=$(inst --uninstall "$d" 2>&1)
+chk "uninstall after edit then update keeps your edited settings.json and the backup" 'cmp -s "$tmp/y3.m2" "$d/.claude/settings.json" && cmp -s "$tmp/y3.orig" "$d/.claude/settings.json.factory-backup" && echo "$out" | grep -q "kept .claude/settings.json"'
+
+# 12. uninstall removes an empty .gitignore the installer created
+d="$tmp/z"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1; inst --uninstall "$d" >/dev/null 2>&1
+chk "uninstall removes the .gitignore the installer created" '[ ! -e "$d/.gitignore" ]'
+# a directory where a manifest file entry sits does not abort uninstall
+d="$tmp/zz"; mkdir -p "$d"; inst --tool codex "$d" >/dev/null 2>&1; rm -f "$d/AGENTS.md"; mkdir "$d/AGENTS.md"
+inst --uninstall "$d" >/dev/null 2>&1; rc=$?
+chk "a directory in place of a kit file does not abort uninstall" '[ "$rc" = 0 ] && [ ! -e "$d/.open-factory" ]'
 exit $fail

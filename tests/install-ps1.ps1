@@ -265,5 +265,59 @@ $x = NewDir; & $inst $x --tool claude *>&1 | Out-Null
 & $inst $x --tool claude *>&1 | Out-Null
 Check 'edited kit AGENTS.md gets no second contract' (-not (Test-Path (Join-Path $x '.agents\open-factory.md')))
 
+# ---- brownfield settings.json: same-kit re-run, changed-kit update, edit then update then uninstall
+function New-Brown([string]$name) {
+  $d = NewDir; New-Item -ItemType Directory (Join-Path $d '.claude') | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $d '.claude\settings.json'), '{"permissions":{"deny":["Read(./secrets/**)"]},"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo hi"}]}]}}' + "`n")
+  & $inst $d --tool claude *>&1 | Out-Null
+  $d
+}
+function Test-Keeps([string]$path) {
+  $j = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+  $cmds = @($j.hooks.PreToolUse | ForEach-Object { $_.hooks } | ForEach-Object { $_.command })
+  (@($j.permissions.deny) -contains 'Read(./secrets/**)') -and ($cmds -contains 'echo hi') -and (@($cmds | Where-Object { $_ -like '*secret-guard*' }).Count -gt 0)
+}
+$y1 = New-Brown 'y1'; $y1s = Join-Path $y1 '.claude\settings.json'
+$y1m1 = [System.IO.File]::ReadAllBytes($y1s)
+& $inst $y1 --tool claude *>&1 | Out-Null
+Check 'brownfield re-run with the same kit keeps rules and hook' ((Test-Keeps $y1s) -and [System.Linq.Enumerable]::SequenceEqual($y1m1, [System.IO.File]::ReadAllBytes($y1s)))
+
+$y2 = New-Brown 'y2'; $y2s = Join-Path $y2 '.claude\settings.json'
+& (Join-Path $k2 'install.ps1') $y2 --tool claude *>&1 | Out-Null
+Check 'brownfield update with a changed kit adds the new rule and keeps yours' ((Test-Keeps $y2s) -and (Get-Content -LiteralPath $y2s -Raw).Contains('zzz-secret'))
+& $inst $y2 -Uninstall *>&1 | Out-Null
+Check 'uninstall after a brownfield update restores your original' ((Get-Content -LiteralPath $y2s -Raw).Contains('echo hi') -and -not (Get-Content -LiteralPath $y2s -Raw).Contains('secret-guard') -and -not (Test-Path -LiteralPath "$y2s.factory-backup"))
+
+$y3 = New-Brown 'y3'; $y3s = Join-Path $y3 '.claude\settings.json'
+$j3 = Get-Content -LiteralPath $y3s -Raw | ConvertFrom-Json
+$j3 | Add-Member -NotePropertyName extraSetting -NotePropertyValue 'mine'
+[System.IO.File]::WriteAllText($y3s, ($j3 | ConvertTo-Json -Depth 20))
+& (Join-Path $k2 'install.ps1') $y3 --tool claude *>&1 | Out-Null
+Check 'update after your edit keeps the edit and merges the kit' ((Test-Keeps $y3s) -and (Get-Content -LiteralPath $y3s -Raw).Contains('extraSetting') -and (Get-Content -LiteralPath $y3s -Raw).Contains('zzz-secret'))
+$y3m2 = [System.IO.File]::ReadAllBytes($y3s)
+$y3out = & $inst $y3 -Uninstall *>&1 | Out-String
+Check 'uninstall after edit then update keeps your settings.json and the backup' ([System.Linq.Enumerable]::SequenceEqual($y3m2, [System.IO.File]::ReadAllBytes($y3s)) -and (Test-Path -LiteralPath "$y3s.factory-backup") -and $y3out.Contains('kept .claude/settings.json'))
+
+# a committed manifest cannot make uninstall delete anything outside the kit's own paths, or inside .git
+$g = NewDir; New-Item -ItemType Directory (Join-Path $g '.open-factory'), (Join-Path $g '.git'), (Join-Path $g 'src'), (Join-Path $g '.claude\.git') | Out-Null
+$gf = @{ '.git/config' = 'x'; 'src/main.rs' = 'y'; '.claude/.git/x' = 'z' }
+$gl = New-Object System.Collections.Generic.List[string]
+foreach ($k in $gf.Keys) { [System.IO.File]::WriteAllText((Join-Path $g ($k -replace '/', '\')), $gf[$k]); $gl.Add("    `"$k`": `"" + (Get-FileHash -LiteralPath (Join-Path $g ($k -replace '/', '\')) -Algorithm SHA256).Hash.ToLowerInvariant() + '"') }
+[System.IO.File]::WriteAllText((Join-Path $g '.open-factory\manifest.json'), "{`n  `"kit`": `"open-factory`",`n  `"files`": {`n" + ($gl -join ",`n") + "`n  },`n  `"links`": [],`n  `"gitignore`": false`n}`n")
+$null = RunU $g
+Check 'uninstall deletes only known kit paths, never .git' ((Test-Path -LiteralPath (Join-Path $g '.git\config')) -and (Test-Path -LiteralPath (Join-Path $g 'src\main.rs')) -and (Test-Path -LiteralPath (Join-Path $g '.claude\.git\x')))
+
+# BOM and non-UTF-8 bytes in your instruction files survive an uninstall
+$bm = NewDir
+[System.IO.File]::WriteAllBytes((Join-Path $bm 'CLAUDE.md'), [byte[]](0xEF, 0xBB, 0xBF, 0x23, 0x20, 0xE9, 0x0A))
+$bmOrig = [System.IO.File]::ReadAllBytes((Join-Path $bm 'CLAUDE.md'))
+& $inst $bm --tool claude *>&1 | Out-Null
+& $inst $bm -Uninstall *>&1 | Out-Null
+Check 'uninstall keeps a BOM and non-UTF-8 bytes' ([System.Linq.Enumerable]::SequenceEqual($bmOrig, [System.IO.File]::ReadAllBytes((Join-Path $bm 'CLAUDE.md'))))
+
+# uninstall removes an empty .gitignore the installer created
+$ge = NewDir; & $inst $ge --tool claude *>&1 | Out-Null; & $inst $ge -Uninstall *>&1 | Out-Null
+Check 'uninstall removes the .gitignore the installer created' (-not (Test-Path -LiteralPath (Join-Path $ge '.gitignore')))
+
 if ($script:fail) { exit 1 }
 exit 0

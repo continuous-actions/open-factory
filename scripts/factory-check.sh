@@ -80,5 +80,9 @@ if [ -f Cargo.toml ] && command -v cargo >/dev/null && [ -n "$rs" ]; then
   if [ "$quick" = 0 ]; then echo "== cargo clippy"; cargo clippy --workspace --all-targets -- -D warnings >&2 || fail=1; fi
 elif [ -f Cargo.toml ] && [ -n "$rs" ]; then echo "FAIL: Cargo.toml present but cargo is not installed, so fmt and clippy did not run" >&2; fail=1
 else echo "== cargo checks skipped (no Cargo.toml or no Rust files)"; fi
+if [ -f scripts/factory-memory.py ] && [ -d .factory/memory ]; then
+  echo "== project memory"
+  if command -v python3 >/dev/null; then python3 -I scripts/factory-memory.py check >&2 || fail=1; else echo "FAIL: python3 missing, lessons were not checked" >&2; fail=1; fi
+fi
 [ "$fail" = 0 ] && echo "factory-check: ok" || echo "factory-check: FAILED" >&2
 exit "$fail"

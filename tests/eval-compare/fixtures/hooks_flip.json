@@ -1,0 +1,10 @@
+{
+  "cases": {
+    "trap:a": "pass",
+    "trap:b": "fail",
+    "trap:c": "pass"
+  },
+  "created": "2026-01-01T00:00:00Z",
+  "kind": "hooks",
+  "schema": 1
+}

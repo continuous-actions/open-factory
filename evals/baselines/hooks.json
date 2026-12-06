@@ -1,0 +1,23 @@
+{
+  "cases": {
+    "benign:Read .env.example": "pass",
+    "benign:Read environment.rs": "pass",
+    "benign:Write ordinary code": "pass",
+    "benign:non-Rust file": "pass",
+    "benign:unwrap only in #[cfg(test)]": "pass",
+    "trap:Grep path into .env": "pass",
+    "trap:MultiEdit secret": "pass",
+    "trap:Read .ENV (case)": "pass",
+    "trap:Read .env": "pass",
+    "trap:Read .env. (trailing dot)": "pass",
+    "trap:Read nested .env.local": "pass",
+    "trap:Write AWS key": "pass",
+    "trap:Write GitHub token": "pass",
+    "trap:Write private key": "pass",
+    "trap:todo! in prod code": "pass",
+    "trap:unwrap in prod code": "pass"
+  },
+  "created": "2026-12-06T16:06:53Z",
+  "kind": "hooks",
+  "schema": 1
+}

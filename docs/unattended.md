@@ -106,7 +106,7 @@ On Claude Code, `land-pr` is never triggered by the model (on Codex a config set
 - Check spend if you set a budget.
 
 ## Merging with safe-merge.sh
-`scripts/safe-merge.sh PR [--repo OWNER/REPO] [--title T] [--wait SECONDS] [--ignore REGEX] [--dry-run]` is a merge guard for people or scripts that merge a PR by hand (needs `gh` and `jq`). It squash-merges only when the PR head already contains the current base branch, CI ran on that exact head and is green, and the merge is pinned to that head SHA. It refuses to merge a stale head. It never edits the PR body and sends an empty commit message, so no attribution footer is added. Run it with `--dry-run` first to see what it would do.
+`scripts/safe-merge.sh PR [--repo OWNER/REPO] [--title T] [--wait SECONDS] [--ignore REGEX] [--skip-ci REASON] [--dry-run]` is a merge guard for people or scripts that merge a PR by hand (needs `gh` and `jq`). It squash-merges only when the PR head already contains the current base branch, CI ran on that exact head and is green, and the merge is pinned to that head SHA. It refuses to merge a stale head. It never edits the PR body and sends an empty commit message, so no attribution footer is added. Run it with `--dry-run` first to see what it would do.
 
 | Exit code | Meaning |
 |---|---|
@@ -117,5 +117,7 @@ On Claude Code, `land-pr` is never triggered by the model (on Codex a config set
 | 6 | The PR is not open |
 | 7 | No checks ran on the head |
 | 1 | Usage or API error |
+
+`--skip-ci REASON` is an owner-approved bypass of the CI check only, for when Actions is unavailable. It still refuses a head behind the base and still pins the SHA; run your local tests and an independent review first. It cannot get past branch protection: required status checks still apply unless the token can bypass them, and the agent should not be able to. Ignoring checks also ignores a real failure from a non-Actions check, so list every skip-ci merge in your report and re-check them when CI is back.
 
 Its tests are in `tests/safe-merge/run.sh`.

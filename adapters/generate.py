@@ -344,6 +344,9 @@ def plugin_skill_text(rel, text, names):
     text = namespace_refs(text, names)
     text = text.replace("the AGENTS.md ask rules", f"the ask rules in {CONTRACT_REF}")
     text = text.replace("the AGENTS.md verification commands", f"the verification commands in {CONTRACT_REF}")
+    text = text.replace("root instruction file (`AGENTS.md`)", "root instruction file (`CLAUDE.md`)")
+    text = text.replace('contents/AGENTS.md?', 'contents/CLAUDE.md?')
+    text = text.replace("root `AGENTS.md` or `CLAUDE.md`", "root `CLAUDE.md`")
     text = text.replace("AGENTS.md", CONTRACT_REF)
     if rel == "understand-plan/SKILL.md":
         head, sep, body = text.partition("\n---\n")

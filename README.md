@@ -5,10 +5,15 @@
 <div align="center">
   <img src="assets/banner.png" alt="Open Factory: a drop-in kit that turns your AI into a task-autonomous engineering team lead." width="100%">
 
+[![CI][ci-shield]][ci-url]
 [![Status][status-shield]][repo-url]
 [![Rust and WASM][rust-shield]][repo-url]
 [![Agents][agents-shield]][repo-url]
 [![License][license-shield]][repo-url]
+<!-- Enable once true (repo public, v0.1 tagged, scorecard workflow added):
+[![Release](https://img.shields.io/github/v/release/continuous-actions/open-factory)](https://github.com/continuous-actions/open-factory/releases)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/continuous-actions/open-factory/badge)](https://scorecard.dev/viewer/?uri=github.com/continuous-actions/open-factory)
+-->
 
   <p align="center">
     A drop-in kit that turns your AI into a task-autonomous engineering team lead.
@@ -127,9 +132,9 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    CAP["⏱️ Whole run is capped on time and spend<br/>(you set this per run)"]:::you
+    CAP["⏱️ Run is capped by turns and spend<br/>(you set this per run)"]:::you
     CAP --- W["🤖 Agent works"]:::lead
-    W --> G1["🚧 Guards block secrets and<br/>crash-prone code<br/>(enforced on Claude Code;<br/>other tools unverified live)"]:::check
+    W --> G1["🚧 Guards block secrets and<br/>flag crash-prone code<br/>(enforced on Claude Code;<br/>other tools unverified live)"]:::check
     G1 --> G2["🧪 CI must pass<br/>(your repo setting)"]:::check
     G2 --> G3["🕵️ Independent review"]:::review
     G3 --> G4["🔐 Protected main branch<br/>(your repo setting)"]:::done
@@ -142,7 +147,9 @@ flowchart TB
     classDef tool fill:#E5E7EB,stroke:#4B5563,color:#111827,stroke-width:2px;
 ```
 
-The crew: Archie maps the code, Scout looks things up, Rusty writes Rust, Beaker writes tests, Wassa checks WASM, Warden checks security, Nitpick tries to break the change and Stamp gives the final yes or no. Their artwork is in [`assets/agents/`](assets/agents/).
+#### The crew
+
+Archie maps the code, Scout looks things up, Rusty writes Rust, Beaker writes tests, Wassa checks WASM, Warden checks security, Nitpick tries to break the change and Stamp gives the final yes or no. Their artwork is in [`assets/agents/`](assets/agents/).
 
 Open Factory packages these parts as files in your repo. CI, branch protection and run caps are settings you add yourself:
 
@@ -174,7 +181,7 @@ Hooks on the other tools run the same guard scripts through a small wrapper, but
 
 </details>
 
-<sub>All diagrams are generated from the text files in [`assets/diagrams/`](assets/diagrams/); re-render with `assets/diagrams/render.sh`.</sub>
+<sub>The diagrams above are inline Mermaid; edit them in this file. The PNG diagrams in `docs/` are generated from [`assets/diagrams/`](assets/diagrams/) with `assets/diagrams/render.sh`.</sub>
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -309,6 +316,8 @@ Project link: [github.com/continuous-actions/open-factory](https://github.com/co
 
 <!-- MARKDOWN LINKS & IMAGES -->
 [repo-url]: https://github.com/continuous-actions/open-factory
+[ci-shield]: https://github.com/continuous-actions/open-factory/actions/workflows/ci.yml/badge.svg
+[ci-url]: https://github.com/continuous-actions/open-factory/actions/workflows/ci.yml
 [status-shield]: https://img.shields.io/badge/status-alpha-F59E0B?style=flat
 [rust-shield]: https://img.shields.io/badge/Rust%20%2B%20WASM-ready-DEA584?style=flat&logo=rust&logoColor=black
 [agents-shield]: https://img.shields.io/badge/agents-8-8B5CF6?style=flat

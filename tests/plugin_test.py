@@ -46,4 +46,14 @@ for dp, _, fs in os.walk(os.path.join(plug, "skills")):
 for a in ("pr-reviewer", "rust-specialist"):
     check(f"agent {a} does not cite AGENTS.md", "AGENTS.md" not in open(os.path.join(root, ".claude", "agents", a + ".md"), encoding="utf-8").read())
 check("contract note says plugin note wins", "this note wins" in body.split("\n\n", 1)[0])
+# Claude Code ignores `hooks:` in a plugin agent, so a plugin agent must never rely on one: no hooks key, and no Bash unless unguarded Bash is intended (none are)
+for a in pj["agents"]:
+    path = os.path.join(root, a)
+    check(f"plugin agent file exists: {a}", os.path.isfile(path))
+    fm = open(path, encoding="utf-8").read().split("---", 2)[1] if os.path.isfile(path) else ""
+    check(f"plugin agent has no hooks frontmatter: {a}", "\nhooks:" not in fm)
+    if a.endswith("/pr-reviewer.md"):
+        check("plugin pr-reviewer is the generated no-shell copy", a == "./dist/plugin/agents/pr-reviewer.md" and "Bash" not in fm and "gh-guard" not in fm)
+        check("plugin pr-reviewer says it has no shell", "has no shell" in open(path, encoding="utf-8").read())
+check("plugin hooks.json does not pretend to guard the reviewer", "pr-reviewer" not in open(os.path.join(root, "hooks", "hooks.json"), encoding="utf-8").read())
 sys.exit(1 if failures else 0)

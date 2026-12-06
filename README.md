@@ -216,7 +216,7 @@ You do not need to write code. You need someone to install the kit once (a devel
 
 **If the first result is weak, retry instead of arguing.** Note what was wrong in one sentence and start again with a sharper prompt. A short fresh retry usually beats a long back-and-forth. See [Write a prompt that works](docs/runbooks/prompting.md).
 
-See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), [unattended runs](docs/unattended.md), [customizing](docs/customizing.md) and the [runbooks](docs/runbooks/README.md).
+See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), [unattended runs](docs/unattended.md), [issue to pull request](docs/issue-to-pr.md) (label an issue and get a draft PR; needs an Anthropic API key, the Claude GitHub App and the Actions "create pull requests" setting, and the PR does not start CI on its own), [customizing](docs/customizing.md) and the [runbooks](docs/runbooks/README.md).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

@@ -6,6 +6,7 @@
   "author": { "name": "Continuous Actions", "url": "https://github.com/continuous-actions" },
   "homepage": "https://github.com/continuous-actions/open-factory",
   "repository": "https://github.com/continuous-actions/open-factory",
+  "license": "MIT",
   "keywords": ["rust", "wasm", "subagents", "autonomous", "workflow"],
   "skills": ["./dist/plugin/skills"],
   "agents": [

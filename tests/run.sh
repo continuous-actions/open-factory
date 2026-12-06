@@ -58,12 +58,13 @@ done
 # land-pr must be opt-in
 if grep -q 'Self-merge is off by default' .agents/skills/land-pr/SKILL.md && grep -q 'Self-merge: on' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr opt-in"; else echo "FAIL land-pr lost opt-in default"; fail=1; fi
 for f in .agents/skills/land-pr/SKILL.md dist/plugin/skills/land-pr/SKILL.md; do
-  if grep -q 'not your working tree' $f && grep -q 'adds, removes or edits a `Self-merge:` line' $f && grep -q 'no required-review rule' $f; then echo "ok   land-pr opt-in guards ($f)"; else echo "FAIL land-pr opt-in guards missing in $f"; fail=1; fi
+# shellcheck disable=SC2016
+  if grep -q 'not your working tree' "$f" && grep -q 'adds, removes or edits a `Self-merge:` line' "$f" && grep -q 'no required-review rule' "$f"; then echo "ok   land-pr opt-in guards ($f)"; else echo "FAIL land-pr opt-in guards missing in $f"; fail=1; fi
 done
 if grep -q "any edit to the land-pr skill" agents-src/pr-reviewer.md && grep -q 'Self-merge:' AGENTS.md; then echo "ok   reviewer and contract self-merge rules"; else echo "FAIL reviewer or contract lost self-merge rule"; fail=1; fi
 # the kit must ship with self-merge off
 if grep -qiE '^[[:space:]]*Self-merge:[[:space:]]*on' AGENTS.md examples/task-board/AGENTS.md dist/plugin/skills/contract/SKILL.md; then echo "FAIL kit ships with Self-merge: on"; fail=1; else echo "ok   self-merge off in shipped contract"; fi
-if grep -q 'the open-factory:contract skill. as it exists' dist/plugin/skills/land-pr/SKILL.md || ! grep -q 'contents/CLAUDE.md' dist/plugin/skills/land-pr/SKILL.md; then echo "FAIL plugin land-pr opt-in points at the wrong file"; fail=1; else echo "ok   plugin land-pr opt-in file"; fi
+if grep -qF 'open-factory:contract skill`) as it exists' dist/plugin/skills/land-pr/SKILL.md || ! grep -q 'contents/CLAUDE.md' dist/plugin/skills/land-pr/SKILL.md; then echo "FAIL plugin land-pr opt-in points at the wrong file"; fail=1; else echo "ok   plugin land-pr opt-in file"; fi
 # land-pr must run the gate-file check before checking out a PR, and count approvals before merging
 for f in .agents/skills/land-pr/SKILL.md dist/plugin/skills/land-pr/SKILL.md; do
   if grep -q 'pr-guard-check.sh' "$f" && grep -q 'allow-review-bypass' "$f" && grep -q 'checkout --detach' "$f"; then echo "ok   land-pr guard check and bypass rule ($f)"; else echo "FAIL land-pr lost pr-guard-check or bypass rule in $f"; fail=1; fi

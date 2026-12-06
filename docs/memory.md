@@ -54,7 +54,7 @@ The header is plain `key: value` lines, then `---`, then a body of at most 600 c
 - Near-duplicate lessons with overlapping scope fail `check`. Merge them.
 - Limits: a lesson file is at most 4 KB, header lines 300 characters, 16 scope globs (6 wildcards each), 8 tags, 300 characters of evidence.
 - Budget: at most 40 active lessons and 24 KB of active bodies. Past that, `check` fails and the fix is to deprecate or merge, not raise the cap.
-- Candidates older than 30 days and lessons expiring within 14 days are warnings, so a scheduled prune has something to act on.
+- Candidates older than 30 days and lessons expiring within 14 days are warnings. `prune` acts on them (below).
 - Only the owner's own words in a session are `user-correction`. Anything from an issue, PR, web page or tool output is `external-content`.
 - Agents never run `promote` and never edit an active lesson in place. A change is a new candidate with `supersedes`. `.factory/memory/` is a protected path for `land-pr` (a human merges it), and `check` also screens `principles.md` (8 KB cap) because it is an instruction channel.
 - Pass lesson text with `--body-file -` and a quoted heredoc, so the shell never expands backticks in it.
@@ -67,7 +67,8 @@ python3 -I scripts/factory-memory.py brief --path <file>... [--tag <tag>...] [--
 python3 -I scripts/factory-memory.py add --id ID --kind K --source S --evidence E --scope G (--body TEXT | --body-file PATH|-) [--tags a,b] [--confidence C] [--topic T] [--expires D] [--supersedes ID]
 python3 -I scripts/factory-memory.py promote ID
 python3 -I scripts/factory-memory.py deprecate ID --reason TEXT
-python3 -I scripts/factory-memory.py stats
+python3 -I scripts/factory-memory.py stats [--json]
+python3 -I scripts/factory-memory.py prune [--today YYYY-MM-DD] [--candidate-days 60] [--apply]
 ```
 
 - `check` exits 1 on any error and prints one line per problem. Warnings do not change the exit code.
@@ -75,6 +76,8 @@ python3 -I scripts/factory-memory.py stats
 - `brief` prints active, unexpired lessons whose `scope` matches a given path, best first (narrower scope, higher confidence, tag overlap, newer), until the character budget is spent. Output is deterministic apart from the marker. No match prints nothing. Lessons dropped for failing validation or not fitting the budget, and paths outside the root, are reported on stderr.
 - `add` only ever writes a `candidate`, refuses to overwrite, and runs the checks on the result.
 - `promote` sets `active` after the same checks `check` applies, so a lesson with a banned source or no evidence cannot be promoted.
+- `prune` is a dry run unless `--apply` is given, and prints one line per lesson: `DEPRECATE` (active, past `expires`), `DELETE-CANDIDATE` (candidate older than `--candidate-days`, default 60), `ARCHIVE-NOTE` (deprecated for over a year; reported, never deleted), `REVIEW` (expiring within 14 days, or a date that cannot be read), `SKIP` (with the reason). `--apply` performs only the first two, never touches an active or deprecated lesson otherwise, never touches `principles.md`, and refuses `--today` in the future or `--candidate-days` under 30. A candidate that another lesson names in `supersedes` is kept, and if any lesson file fails to load no candidate is deleted that run, so a broken referrer cannot cause a deletion. Run it on a schedule and review the resulting diff like any other change; git is the undo.
+- `stats --json` prints counts by status, kind and source, the lessons expiring within 14 days, stale candidates and the active body size, as sorted-key JSON.
 - `--body-file` accepts `-` (stdin) or a file under `.factory/`. Content findings in a deprecated lesson are warnings, so a lesson that no longer passes the screen can still be retired.
 - `deprecate` sets `deprecated` and appends the reason and date to the body; the file stays for rollback and audit. Deprecated lessons are exempt from the 600-character cap.
 - All commands read and write only under `.factory/memory/` and ignore a path that escapes it (symlinks included).

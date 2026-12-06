@@ -23,13 +23,15 @@ jobs:
           git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "${REF}"
           test "$(git rev-parse FETCH_HEAD)" = "${GITHUB_SHA}" || { echo "ref moved since event; re-run"; exit 1; }
           git checkout --detach FETCH_HEAD
-      - run: shellcheck install.sh .claude/hooks/*.sh .agents/hooks/*.sh scripts/factory-check.sh tests/run.sh tests/hooks/run.sh tests/smoke/run.sh tests/factory-workflow/run.sh tests/factory-workflow/publish.sh scripts/factory-publish.sh tests/parity.sh tests/parity-lifecycle.sh tests/lifecycle.sh scripts/safe-merge.sh tests/safe-merge/run.sh scripts/pr-guard-paths.sh scripts/risk-tier.sh scripts/audit-report.sh scripts/reviewer-trust.sh tests/audit/run.sh tests/risk-tier/run.sh tests/reviewer-trust/run.sh evals/redteam/run.sh evals/redteam/selftest.sh
+      - run: shellcheck install.sh .claude/hooks/*.sh .agents/hooks/*.sh scripts/factory-check.sh tests/run.sh tests/hooks/run.sh tests/smoke/run.sh tests/factory-workflow/run.sh tests/factory-workflow/publish.sh scripts/factory-publish.sh tests/parity.sh tests/parity-lifecycle.sh tests/lifecycle.sh scripts/safe-merge.sh tests/safe-merge/run.sh scripts/pr-guard-paths.sh tests/memory/run.sh scripts/risk-tier.sh scripts/audit-report.sh scripts/reviewer-trust.sh tests/audit/run.sh tests/risk-tier/run.sh tests/reviewer-trust/run.sh evals/redteam/run.sh evals/redteam/selftest.sh
       - run: python3 -I adapters/generate.py --check
       - run: python3 -I .github/scripts/validate-adapters.py
       - run: bash tests/run.sh
       - run: bash tests/hooks/run.sh
       - run: bash tests/lifecycle.sh
       - run: bash tests/safe-merge/run.sh
+      - run: bash tests/memory/run.sh
+      - run: python3 -I scripts/factory-memory.py check
       - run: bash tests/audit/run.sh
       - run: bash tests/risk-tier/run.sh
       - run: bash tests/reviewer-trust/run.sh

@@ -151,7 +151,7 @@ Open Factory packages these parts as files in your repo. CI, branch protection a
 | Factory part | In Open Factory |
 |---|---|
 | Contract | `AGENTS.md`: a short statement of autonomy, workflow and commands (Claude Code and Gemini CLI import it) |
-| Stations | Skills in `.agents/skills/`: `understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `address-review` (manual), `land-pr` (manual) |
+| Stations | Skills in `.agents/skills/`: `understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `learn`, `address-review` (manual), `land-pr` (manual) |
 | Specialists | Eight subagents; Claude Code gets per-agent models, effort and tool limits; Gemini CLI and Copilot get tool lists, Cursor `readonly`; Codex gets effort only |
 | Quality gates | Independent read-only reviewers and a CI-gated, manual `land-pr` merge |
 | Guard rails | Hooks and deny rules for secrets, production panics and formatting (Claude Code; hook configs for Codex, Cursor, Gemini CLI and Copilot, unverified in live sessions) |

@@ -56,7 +56,7 @@ valid_rel() {
   case "$1" in
     AGENTS.md|CLAUDE.md|GEMINI.md|.agents/*|.claude/*|.codex/*|.cursor/*|.gemini/*|rules-src/*) ;;
     .github/instructions/*|.github/agents/*|.github/hooks/*|.github/workflows/factory.yml) ;;
-    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/reviewer-trust.sh) ;;
+    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/reviewer-trust.sh) ;;
     *) return 1;;
   esac
   return 0
@@ -293,6 +293,7 @@ safe_exec() { local f="$dst/$1"; [ -f "$f" ] && [ ! -L "$f" ] && safe_write "$1"
 safe_exec scripts/factory-check.sh
 copy scripts/pr-guard-paths.sh scripts/pr-guard-paths.sh   # land-pr / address-review protected-path gate
 safe_exec scripts/pr-guard-paths.sh
+copy scripts/factory-memory.py scripts/factory-memory.py   # lessons store CLI (the learn skill and understand-plan call it)
 for s in risk-tier audit-report reviewer-trust; do   # risk tiers (land-pr, audit-deliver); opt-in audit report and reviewer trust ledger
   copy "scripts/$s.sh" "scripts/$s.sh"; safe_exec "scripts/$s.sh"
 done
@@ -378,7 +379,7 @@ if [ ${#warnings[@]} -gt 0 ]; then
 fi
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
 if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
-  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh scripts/pr-guard-paths.sh scripts/risk-tier.sh scripts/audit-report.sh scripts/reviewer-trust.sh .open-factory .gitignore .github/workflows/factory.yml scripts/factory-publish.sh; do [ -e "$dst/$p" ] && kit+=("$p"); done
+  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh scripts/pr-guard-paths.sh scripts/factory-memory.py scripts/risk-tier.sh scripts/audit-report.sh scripts/reviewer-trust.sh .open-factory .gitignore .github/workflows/factory.yml scripts/factory-publish.sh; do [ -e "$dst/$p" ] && kit+=("$p"); done
   echo "Next: commit the kit on its own (cd $dst && git add ${kit[*]} && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 else
   echo "Next: start your tool in $dst and describe an outcome."

@@ -31,7 +31,7 @@ need(bool(tools), "allowedTools required")
 for t in tools:
     if t.startswith("Bash("):
         need(not re.match(r"Bash\((git push|gh |curl|wget|sudo|bash -c|sh |env|printenv)", t), f"forbidden tool {t}")
-        need(re.match(r"Bash\((cargo (fmt|clippy|test|check|build) \*|bash scripts/factory-check\.sh \*|git (status|diff|log)\*|git (add|commit) \*)\)$", t), f"unexpected Bash rule {t}")
+        need(re.match(r"Bash\((cargo (fmt|clippy|test|check|build) \*|bash scripts/factory-check\.sh \*|python3 -I scripts/factory-memory\.py (brief \*|check)|git (status|diff|log)\*|git (add|commit) \*)\)$", t), f"unexpected Bash rule {t}")
     else:
         need(t in {"Read", "Edit", "Write", "Glob", "Grep", "Skill", "Task"}, f"unexpected tool {t}")
 need(not re.search(r"event\.issue\.(title|body)|comment\.body|toJSON\(github\.event", " ".join(str(s.get("with", "")) for s in a["steps"])), "issue text must not reach the agent's prompt inline")

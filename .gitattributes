@@ -1,3 +1,4 @@
 *.sh text eol=lf
 .claude/hooks/* text eol=lf
 install.sh text eol=lf
+.factory/memory/** text eol=lf

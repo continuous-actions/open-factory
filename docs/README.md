@@ -8,6 +8,7 @@
 | [Customizing](customizing.md) | You want to change policy, add agents or skills, or relax a hook |
 | [Runbooks](runbooks/README.md) | You want a short step-by-step for prompting, troubleshooting, reviewing a PR or running overnight |
 | [Run evidence](run-evidence.md) | You want to audit a run, or know what the agent records and what review costs |
+| [Project memory](memory.md) | You want the agent to keep lessons across sessions, or to review, expire or roll one back |
 | [Issue to pull request](issue-to-pr.md) | You want a labelled GitHub issue to become a draft PR. Needs an Anthropic API key, the Claude GitHub App and the Actions pull-request setting; the PR does not start CI by itself |
 | [Roadmap](roadmap.md) | You want to know where the kit is going, including non-code uses |
 | [Comparison](comparison.md) | You are choosing between Open Factory and other tools |

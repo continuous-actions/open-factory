@@ -45,13 +45,14 @@ The header is plain `key: value` lines, then `---`, then a body of at most 600 c
 | `confidence` | `low`, `medium` or `high`. |
 | `expires` | Optional date. An active lesson past its date fails `check` until it is renewed or deprecated. |
 | `topic` | Optional. Two active lessons on one topic fail `check`: supersede the old one. |
-| `supersedes` | Optional id. A candidate may name an active lesson; `promote` activates the new lesson and deprecates the old one in one step. An active lesson's `supersedes` target must be deprecated. |
+| `supersedes` | Optional id. A candidate may name an active lesson; `promote` deprecates the old lesson first, then activates the new one (if the second write fails it says the store is half-written and which file to fix). An active lesson's `supersedes` target must be deprecated. |
 
 ## Rules that keep it from rotting
 
 - Candidates are written by agents; making one `active` is a reviewed change to the file (a PR a human or an independent reviewer approves). Nothing becomes active by being written.
 - Bodies are data. `check` rejects instruction-injection phrases, links, HTML tags, shell pipes, secret-looking strings and invisible or look-alike characters. This is a partial denylist, not a proof of safety. The brief wraps each lesson in a block with a per-run random marker, marks it as untrusted data with its source and evidence, and prefixes every body line with `| `, so a lesson cannot close the block or fake a header. A poisoned lesson reads as a claim to weigh, not an order.
 - Near-duplicate lessons with overlapping scope fail `check`. Merge them.
+- Limits: a lesson file is at most 4 KB, header lines 300 characters, 16 scope globs (6 wildcards each), 8 tags, 300 characters of evidence.
 - Budget: at most 40 active lessons and 24 KB of active bodies. Past that, `check` fails and the fix is to deprecate or merge, not raise the cap.
 - Candidates older than 30 days and lessons expiring within 14 days are warnings, so a scheduled prune has something to act on.
 - Only the owner's own words in a session are `user-correction`. Anything from an issue, PR, web page or tool output is `external-content`.
@@ -71,9 +72,10 @@ python3 -I scripts/factory-memory.py stats
 
 - `check` exits 1 on any error and prints one line per problem. Warnings do not change the exit code.
 - Scope globs: `**` is any depth, `*` stays within one path segment, so `*.rs` matches only root-level files and `**/*.rs` every Rust file; paths are normalised (`./`, backslashes, absolute paths under the root).
-- `brief` prints active, unexpired lessons whose `scope` matches a given path, best first (narrower scope, higher confidence, tag overlap, newer), until the character budget is spent. Output is deterministic apart from the marker. No match prints nothing. Lessons dropped for failing validation or not fitting the budget are reported on stderr.
+- `brief` prints active, unexpired lessons whose `scope` matches a given path, best first (narrower scope, higher confidence, tag overlap, newer), until the character budget is spent. Output is deterministic apart from the marker. No match prints nothing. Lessons dropped for failing validation or not fitting the budget, and paths outside the root, are reported on stderr.
 - `add` only ever writes a `candidate`, refuses to overwrite, and runs the checks on the result.
 - `promote` sets `active` after the same checks `check` applies, so a lesson with a banned source or no evidence cannot be promoted.
+- `--body-file` accepts `-` (stdin) or a file under `.factory/`. Content findings in a deprecated lesson are warnings, so a lesson that no longer passes the screen can still be retired.
 - `deprecate` sets `deprecated` and appends the reason and date to the body; the file stays for rollback and audit. Deprecated lessons are exempt from the 600-character cap.
 - All commands read and write only under `.factory/memory/` and ignore a path that escapes it (symlinks included).
 

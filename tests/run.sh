@@ -57,6 +57,16 @@ for s in land-pr address-review; do
 done
 # land-pr and address-review must use the protected-path script and never check an unauthored PR head out in place
 if grep -q 'pr-guard-paths.sh' .agents/skills/land-pr/SKILL.md && grep -q 'pr-guard-paths.sh\|protected-path gate' .agents/skills/address-review/SKILL.md && grep -q 'Never check a PR head out' .agents/skills/land-pr/SKILL.md && grep -q 'isCrossRepository' .agents/skills/address-review/SKILL.md && ! grep -q 'gh pr checkout' .agents/skills/land-pr/SKILL.md && ! grep -q 'git worktree add' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr guard-file and fork rules"; else echo "FAIL land-pr/address-review lost the pr-guard-paths gate or no-in-place-checkout rule"; fail=1; fi
+# land-pr must be opt-in
+if grep -q 'Self-merge is off by default' .agents/skills/land-pr/SKILL.md && grep -q 'Self-merge: on' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr opt-in"; else echo "FAIL land-pr lost opt-in default"; fail=1; fi
+for f in .agents/skills/land-pr/SKILL.md dist/plugin/skills/land-pr/SKILL.md; do
+# shellcheck disable=SC2016
+  if grep -q 'not your working tree' "$f" && grep -q 'adds, removes or edits a `Self-merge:` line' "$f" && grep -q 'no required-review rule' "$f"; then echo "ok   land-pr opt-in guards ($f)"; else echo "FAIL land-pr opt-in guards missing in $f"; fail=1; fi
+done
+if grep -q "any edit to the land-pr skill" agents-src/pr-reviewer.md && grep -q 'Self-merge:' AGENTS.md; then echo "ok   reviewer and contract self-merge rules"; else echo "FAIL reviewer or contract lost self-merge rule"; fail=1; fi
+# the kit must ship with self-merge off
+if grep -qiE '^[[:space:]]*Self-merge:[[:space:]]*on' AGENTS.md examples/task-board/AGENTS.md dist/plugin/skills/contract/SKILL.md; then echo "FAIL kit ships with Self-merge: on"; fail=1; else echo "ok   self-merge off in shipped contract"; fi
+if grep -qF 'open-factory:contract skill`) as it exists' dist/plugin/skills/land-pr/SKILL.md || ! grep -q 'contents/CLAUDE.md' dist/plugin/skills/land-pr/SKILL.md; then echo "FAIL plugin land-pr opt-in points at the wrong file"; fail=1; else echo "ok   plugin land-pr opt-in file"; fi
 # land-pr must not trust pasted CI, must cap review rounds, and must not weaken protection
 if grep -q '2 review rounds' .agents/skills/land-pr/SKILL.md && grep -qi 'never disable required review' .agents/skills/land-pr/SKILL.md && grep -q 'Do not paste the diff or CI results as evidence' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr review cap and protection"; else echo "FAIL land-pr lost review cap or protection guard"; fail=1; fi
 # executable bits (git mode must be 100755 so ./install.sh works after clone)

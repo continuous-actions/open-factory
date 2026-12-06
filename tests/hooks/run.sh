@@ -744,6 +744,19 @@ pgit checkout -q --detach basetst; echo "pass" > "$pgr/tests/unit.py"; pgit comm
 pgit checkout -q --detach basetst; echo n > "$pgr/tests/new_case.py"; pgit add -A; pgit commit -qm newtest; PGBASE=basetst pgcase "adding a new test file passes" 0 'files 1'
 pgit checkout -q --detach base; mkdir -p "$pgr/skills/x"; echo n > "$pgr/skills/x/helper.sh"; pgit add -A; pgit commit -qm helper; pgcase "skills/ helper script is protected" 1 'PROTECTED'
 pgit checkout -q --detach base
+# a link that is protected only through a chain must also resolve exactly (absolute target, NUL byte)
+pgit checkout -q --detach base; rm -rf "$pgr/.claude"; mkdir -p "$pgr/tools/claude" "$pgr/shared"; echo s > "$pgr/shared/settings.json"
+ln -s tools/claude "$pgr/.claude"; blob=$(printf '/abs/repo/shared/settings.json' | git -C "$pgr" hash-object -w --stdin)
+pgit add -A; git -C "$pgr" update-index --add --cacheinfo "120000,$blob,tools/claude/settings.json"; pgit commit -qm chainabs; pgit tag -f basechain >/dev/null
+echo x >> "$pgr/shared/settings.json"; pgit commit -qam editshared
+out=$(cd "$pgr" && bash "$PG" basechain HEAD 2>&1); rc=$?
+[ "$rc" = 2 ] && ok "pr-guard-paths: chained link with an absolute target fails closed" || bad "pr-guard-paths chained abs" "rc=$rc out=$out"
+pgit checkout -q --detach base
+# existing tests in other layouts are flagged on edit
+for tp in src/tests.rs src/parser/tests.rs web/app.test.ts test_x.py; do
+  pgit checkout -q --detach base; mkdir -p "$pgr/$(dirname "$tp")"; echo a > "$pgr/$tp"; pgit add -A; pgit commit -qm "t0 $tp"; pgit tag -f basetp >/dev/null
+  echo b >> "$pgr/$tp"; pgit commit -qam "t1 $tp"; PGBASE=basetp pgcase "editing existing $tp is flagged" 1 'existing test modified'
+done
 # criss-cross history: a PR that merges both sides and reverts a guard must not pass
 pgit checkout -q --detach base; echo A > "$pgr/.claude/hooks/secret-guard.sh"; pgit commit -qam a1; pgit tag a1
 pgit checkout -q --detach base; echo B > "$pgr/src/b.rs"; pgit add -A; pgit commit -qm b1; pgit tag b1

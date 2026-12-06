@@ -57,6 +57,9 @@ for s in land-pr address-review; do
 done
 # land-pr must be opt-in
 if grep -q 'Self-merge is off by default' .agents/skills/land-pr/SKILL.md && grep -q 'Self-merge: on' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr opt-in"; else echo "FAIL land-pr lost opt-in default"; fail=1; fi
+# the kit must ship with self-merge off
+if grep -qiE '^[[:space:]]*Self-merge:[[:space:]]*on' AGENTS.md examples/task-board/AGENTS.md dist/plugin/skills/contract/SKILL.md; then echo "FAIL kit ships with Self-merge: on"; fail=1; else echo "ok   self-merge off in shipped contract"; fi
+if grep -q 'the open-factory:contract skill. as it exists' dist/plugin/skills/land-pr/SKILL.md || ! grep -q 'contents/CLAUDE.md' dist/plugin/skills/land-pr/SKILL.md; then echo "FAIL plugin land-pr opt-in points at the wrong file"; fail=1; else echo "ok   plugin land-pr opt-in file"; fi
 # land-pr must not trust pasted CI, must cap review rounds, and must not weaken protection
 if grep -q '2 review rounds' .agents/skills/land-pr/SKILL.md && grep -qi 'never disable required review' .agents/skills/land-pr/SKILL.md && grep -q 'Do not paste the diff or CI results as evidence' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr review cap and protection"; else echo "FAIL land-pr lost review cap or protection guard"; fail=1; fi
 # executable bits (git mode must be 100755 so ./install.sh works after clone)

@@ -64,3 +64,9 @@ Delete only what the installer printed as `installed`, never what it printed as 
 - Any `*.factory-new` and `*.factory-backup` files
 
 Next: [How it works](how-it-works.md), then [Running unattended](unattended.md) before leaving it alone.
+
+## Update and uninstall
+The installer records what it wrote in `.open-factory/manifest.json` (kit version, tools, SHA-256 of each file). Commit it.
+- **Update:** pull a newer kit and re-run the same command. Files you have not touched are updated; files you edited are kept and the kit's version is written beside them as `*.factory-new`.
+- **Uninstall:** `install.sh --uninstall [dir]` (or `install.ps1 -Uninstall`). It removes only files that still match the manifest, restores your original `.claude/settings.json` from its backup, and removes the contract pointer and `.gitignore` line it added. Files you changed stay, and so do the hook guards a modified hook config still runs.
+- **Issue-to-PR workflow:** `--workflow` / `-Workflow` installs it; see `docs/issue-to-pr.md`.

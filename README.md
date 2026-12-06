@@ -85,25 +85,64 @@ A software factory is a development setup that turns a request into verified, re
 
 Think of it as a small bakery. You order a cake, the baker plans it, helpers bake the layers, a taster who did not bake it tries a slice, and only then does it go in the box for you.
 
-![The factory in one picture: idea, plan, build in parallel, checks, independent review, pull request, you merge.](assets/diagrams/flow.png)
-
-#### Who does what
-
-![Who does what: you, the lead agent, scouts, builders and reviewers.](assets/diagrams/roles.png)
-
-#### Meet the crew
-
-![Eight agent characters: Archie maps the code, Scout looks things up, Rusty writes Rust, Beaker writes tests, Wassa checks WASM, Warden checks security, Nitpick tries to break the change and Stamp gives the final yes or no.](assets/cast.png)
-
-<sub>The characters are in [`assets/agents/`](assets/agents/), each with working, done and blocked poses; `assets/cast.png` is a sheet of them for phone screens.</sub>
+```mermaid
+flowchart TB
+    A["💡 You have an idea"]:::you --> B["📝 Lead agent writes a plan<br/>and what 'done' means"]:::lead
+    B --> C["🛠️ Builders write the code<br/>(in parallel when it helps)"]:::build
+    C --> D["✅ Automatic checks<br/>format, lint, tests"]:::check
+    D -->|fail| C
+    D --> E["🕵️ A different agent<br/>tries to break it"]:::review
+    E -->|problems found| C
+    E -->|all clear| F["📬 Pull request<br/>with a plain report"]:::done
+    F --> G["🧑 You review and merge"]:::you
+    classDef you fill:#FFE08A,stroke:#B7791F,color:#3B2A00,stroke-width:2px;
+    classDef lead fill:#C4B5FD,stroke:#6D28D9,color:#1E1048,stroke-width:2px;
+    classDef build fill:#86EFAC,stroke:#15803D,color:#052E16,stroke-width:2px;
+    classDef check fill:#7DD3FC,stroke:#0369A1,color:#082F49,stroke-width:2px;
+    classDef review fill:#FDA4AF,stroke:#BE123C,color:#4C0519,stroke-width:2px;
+    classDef done fill:#5EEAD4,stroke:#0F766E,color:#042F2E,stroke-width:2px;
+    classDef tool fill:#E5E7EB,stroke:#4B5563,color:#111827,stroke-width:2px;
+```
 
 #### One source, many tools
 
-![One source of truth (AGENTS.md, skills, agents, rules) feeds a generator that produces setup for Claude Code, Codex, Cursor, Gemini CLI and Copilot.](assets/diagrams/fit.png)
+```mermaid
+flowchart LR
+    SRC["📄 AGENTS.md, skills,<br/>agents, rules<br/>(you edit these)"]:::you --> GEN["⚙️ Generator<br/>script"]:::tool
+    GEN --> CC["Claude Code<br/>guards enforced"]:::tool
+    GEN --> CX["Codex<br/>guard hooks, unverified live"]:::tool
+    GEN --> CU["Cursor<br/>guard hooks, unverified live"]:::tool
+    GEN --> GE["Gemini CLI<br/>guard hooks, unverified live"]:::tool
+    GEN --> CP["Copilot<br/>secret guard only, unverified"]:::tool
+    classDef you fill:#FFE08A,stroke:#B7791F,color:#3B2A00,stroke-width:2px;
+    classDef lead fill:#C4B5FD,stroke:#6D28D9,color:#1E1048,stroke-width:2px;
+    classDef build fill:#86EFAC,stroke:#15803D,color:#052E16,stroke-width:2px;
+    classDef check fill:#7DD3FC,stroke:#0369A1,color:#082F49,stroke-width:2px;
+    classDef review fill:#FDA4AF,stroke:#BE123C,color:#4C0519,stroke-width:2px;
+    classDef done fill:#5EEAD4,stroke:#0F766E,color:#042F2E,stroke-width:2px;
+    classDef tool fill:#E5E7EB,stroke:#4B5563,color:#111827,stroke-width:2px;
+```
 
 #### Safety nets
 
-![Safety nets: guards, CI, independent review and a protected main branch, plus time and spend caps.](assets/diagrams/safety.png)
+```mermaid
+flowchart TB
+    CAP["⏱️ Whole run is capped on time and spend<br/>(you set this per run)"]:::you
+    CAP --- W["🤖 Agent works"]:::lead
+    W --> G1["🚧 Guards block secrets and<br/>crash-prone code<br/>(enforced on Claude Code;<br/>other tools unverified live)"]:::check
+    G1 --> G2["🧪 CI must pass<br/>(your repo setting)"]:::check
+    G2 --> G3["🕵️ Independent review"]:::review
+    G3 --> G4["🔐 Protected main branch<br/>(your repo setting)"]:::done
+    classDef you fill:#FFE08A,stroke:#B7791F,color:#3B2A00,stroke-width:2px;
+    classDef lead fill:#C4B5FD,stroke:#6D28D9,color:#1E1048,stroke-width:2px;
+    classDef build fill:#86EFAC,stroke:#15803D,color:#052E16,stroke-width:2px;
+    classDef check fill:#7DD3FC,stroke:#0369A1,color:#082F49,stroke-width:2px;
+    classDef review fill:#FDA4AF,stroke:#BE123C,color:#4C0519,stroke-width:2px;
+    classDef done fill:#5EEAD4,stroke:#0F766E,color:#042F2E,stroke-width:2px;
+    classDef tool fill:#E5E7EB,stroke:#4B5563,color:#111827,stroke-width:2px;
+```
+
+The crew: Archie maps the code, Scout looks things up, Rusty writes Rust, Beaker writes tests, Wassa checks WASM, Warden checks security, Nitpick tries to break the change and Stamp gives the final yes or no. Their artwork is in [`assets/agents/`](assets/agents/).
 
 Open Factory packages these parts as files in your repo. CI, branch protection and run caps are settings you add yourself:
 

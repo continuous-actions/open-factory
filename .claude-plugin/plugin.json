@@ -13,7 +13,7 @@
   "./.claude/agents/adversarial-reviewer.md",
   "./.claude/agents/architecture-researcher.md",
   "./.claude/agents/dependency-scout.md",
-  "./.claude/agents/pr-reviewer.md",
+  "./dist/plugin/agents/pr-reviewer.md",
   "./.claude/agents/rust-specialist.md",
   "./.claude/agents/security-auditor.md",
   "./.claude/agents/test-engineer.md",

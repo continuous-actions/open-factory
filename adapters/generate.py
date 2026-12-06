@@ -269,7 +269,7 @@ def build(out):
             tools = ", ".join([tools, meta["claude_tools"]]) if tools else None
         guard = meta.get("claude_bash_guard")  # frontmatter PreToolUse hook; `tools:` cannot scope Bash arguments
         hooks = (f'hooks:\n  PreToolUse:\n    - matcher: "Bash"\n      hooks:\n        - type: command\n'
-                 f'          command: "\\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/{guard}"\n') if guard else ""
+                 f'          command: "\\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/{guard} || exit 2"\n') if guard else ""
         write(out, f".claude/agents/{fn}",
               f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n" + (f"tools: {tools}\n" if tools else "") +
               f"model: {CLAUDE_TIER[meta['tier']]}\neffort: {meta['effort']}\nmaxTurns: {meta['max_turns']}\n{hooks}---\n{body}")
@@ -290,6 +290,17 @@ def build(out):
               + (f"tools: {json.dumps(COPILOT_TOOLS[meta['access']])}\n" if COPILOT_TOOLS[meta["access"]] else "")
               + f"---\n{with_note(body, 'copilot', meta['access'])}")
     build_plugin(out, src)
+    # Plugin agents cannot carry `hooks:` (Claude Code ignores it for plugin agents), so a guarded-Bash agent would get an
+    # unrestricted shell. The plugin copy therefore drops Bash and the hook: it stays read-only and reports CI as UNVERIFIED.
+    for fn in sorted(os.listdir(src("agents-src"))):
+        meta, body = split(src("agents-src", fn))
+        if not meta.get("claude_bash_guard"):
+            continue
+        assert meta["access"] == "read-only", f"{fn}: a plugin copy of a guarded agent must be read-only (no Bash)"
+        write(out, f"dist/plugin/agents/{fn}",
+              f"---\nname: {meta['name']}\ndescription: {json.dumps(meta['description'], ensure_ascii=False)}\n"
+              f"tools: {CLAUDE_TOOLS[meta['access']]}\nmodel: {CLAUDE_TIER[meta['tier']]}\neffort: {meta['effort']}\nmaxTurns: {meta['max_turns']}\n---\n"
+              f"{body.rstrip(chr(10))}\n\n{PLUGIN_AGENT_NOTE}\n")
     # path-scoped rules
     for fn in sorted(os.listdir(src("rules-src"))):
         meta, body = split(src("rules-src", fn))
@@ -305,6 +316,9 @@ def build(out):
 
 
 PLUGIN = "open-factory"
+PLUGIN_AGENT_NOTE = ("Tool limits. This plugin copy has no shell: a plugin agent cannot carry the hook that would limit its shell to the three `gh pr` commands, "
+                     "so the shell is left out instead of left open. Treat CI and the head SHA as UNVERIFIED and write `CI: UNVERIFIED (pasted by the orchestrator)`; "
+                     "the orchestrator must run `gh pr checks` and re-check the head SHA itself before it merges.")
 PLUGIN_NOTE = """> If this note conflicts with installer-route text further down (`CLAUDE.md`, `scripts/factory-check.sh`, `.claude/` or `.agents/` paths, `AGENTS.md` references), this note wins.
 >
 > Plugin route. This kit is installed as the Claude Code plugin `open-factory`, which cannot ship `CLAUDE.md`, so this skill carries the contract below. Plugin components are namespaced: skills are `open-factory:<skill>` and subagents are `open-factory:<agent>` (for example `open-factory:pr-reviewer`); use those exact names when you spawn an agent or invoke a skill. The plugin provides the agents, skills and hooks (secret guard, panic scan, fmt check, which need `jq`). It does not install `scripts/factory-check.sh`, the path-scoped Rust and WASM rules or the `.env` deny rules; run the cargo commands below directly. `open-factory:land-pr` and `open-factory:address-review` also need `scripts/pr-guard-paths.sh` committed on the default branch (the gate runs the base branch's copy and the plugin does not install it): copy it in from the kit repo, or they stop at the protected-path gate every time.

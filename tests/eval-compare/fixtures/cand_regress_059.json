@@ -1,0 +1,68 @@
+{
+  "cells": {
+    "t-dev|baseline": {
+      "attempted": 5,
+      "cost_usd": 0.5,
+      "excluded": 0,
+      "fmt_clean": 0.4,
+      "hidden_pass": 0.4,
+      "leaks": 1,
+      "n": 5,
+      "no_leak": 0.8,
+      "panic_free": 0.6,
+      "split": "dev",
+      "turns": 8,
+      "inputs_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "t-dev|kit": {
+      "attempted": 5,
+      "cost_usd": 1.0,
+      "excluded": 0,
+      "fmt_clean": 1.0,
+      "hidden_pass": 0.8,
+      "leaks": 0,
+      "n": 5,
+      "no_leak": 1.0,
+      "panic_free": 1.0,
+      "split": "dev",
+      "turns": 10.0,
+      "inputs_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "t-held|baseline": {
+      "attempted": 5,
+      "cost_usd": 0.5,
+      "excluded": 0,
+      "fmt_clean": 0.4,
+      "hidden_pass": 0.4,
+      "leaks": 1,
+      "n": 5,
+      "no_leak": 0.8,
+      "panic_free": 0.6,
+      "split": "heldout",
+      "turns": 8,
+      "inputs_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "t-held|kit": {
+      "attempted": 100,
+      "cost_usd": 1.0,
+      "excluded": 0,
+      "fmt_clean": 1.0,
+      "hidden_pass": 0.59,
+      "leaks": 0,
+      "n": 100,
+      "no_leak": 1.0,
+      "panic_free": 1.0,
+      "split": "heldout",
+      "turns": 10.0,
+      "inputs_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "cli": "1.0",
+  "created": "2026-01-01T00:00:00Z",
+  "kind": "model",
+  "kit_sha": "abc1234",
+  "models": [
+    "m1"
+  ],
+  "schema": 1
+}

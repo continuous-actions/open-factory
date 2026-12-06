@@ -1,0 +1,3 @@
+{"goal":"f","status":"built","checks":[{"name":"cargo fmt --all -- --check","result":"PASS"}],
+"reviews":[{"agent":"adversarial-reviewer","verdict":"APPROVE","accepted":[],"rejected":[]}],
+"usage":{"reviewers_started":1,"tokens":null,"cost_usd":null}}

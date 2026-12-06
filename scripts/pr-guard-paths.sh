@@ -6,7 +6,7 @@
 # It only reads git objects; it never checks anything out and runs nothing from the PR. Run the BASE branch's copy
 # of this script (git show <base>:scripts/pr-guard-paths.sh), not the PR's.
 # Exit 0 = nothing protected touched; 1 = protected or suspicious paths (listed on stdout); 2 = could not check.
-# Known limits: chains of symlinks and symlinked parents of protected paths are not resolved (follow-up #92).
+# Known limits: symlinked parents of protected paths and links seen through another symlink are not fully resolved, and runtime grows with the number of symlinks (follow-up #92).
 # A denylist always lags: treat exit 0 as "no known-sensitive path", and review the diff for the rest.
 set -u
 export LC_ALL=C
@@ -59,19 +59,16 @@ normalize() { # normalize <dir> <target>: resolve ./ and ../ lexically, print th
 # such as .claude -> tools/claude): editing the target is editing the protected path.
 git ls-tree -r -z "$b" >"$tree" 2>/dev/null || { echo "git ls-tree failed" >&2; exit 2; }
 # Every symlink on the base: its own path and its lexically resolved target (both lowercased).
-sl_path=(); sl_tgt=()
+sl_path=(); sl_tgt=(); sl_bad=()
 while IFS= read -r -d '' rec; do
   [ "${rec%% *}" = 120000 ] || continue
   lpath=${rec#*$'\t'}; sha=${rec#* blob }; sha=${sha%%$'\t'*}
   tgt=$(git cat-file blob "$sha" 2>/dev/null) || { echo "cannot read a symlink target on the base" >&2; exit 2; }
   dir=${lpath%/*}; [ "$dir" = "$lpath" ] && dir=""
-  l=$(lower "$lpath")
-  if [ -n "$(protected_why "$l")" ] || [ -n "$(protected_why "$l/")" ]; then
-    # a symlink at a protected path must resolve exactly, else a human reviews
-    case "$tgt" in /*) echo "protected symlink with an absolute target: a human must review" >&2; exit 2;; esac
-    [ "$(git cat-file -s "$sha" 2>/dev/null)" = "${#tgt}" ] || { echo "protected symlink target has odd bytes: a human must review" >&2; exit 2; }
-  fi
-  sl_path+=("$(lower "$lpath")"); sl_tgt+=("$(lower "$(normalize "$dir" "$tgt")")")
+  bad=""
+  case "$tgt" in /*) bad="an absolute target";; esac
+  [ "$(git cat-file -s "$sha" 2>/dev/null)" = "${#tgt}" ] || bad="odd bytes in its target"
+  sl_path+=("$(lower "$lpath")"); sl_tgt+=("$(lower "$(normalize "$dir" "$tgt")")"); sl_bad+=("$bad")
 done <"$tree"
 aliases=$'\n'
 alias_hit() { # alias_hit <lowercased path>: is it a protected symlink's target, or inside one?
@@ -91,12 +88,13 @@ while [ "$changed" = 1 ]; do
   for i in "${!sl_path[@]}"; do
     l=${sl_path[$i]}
     [ -n "$(protected_why "$l")" ] || [ -n "$(protected_why "$l/")" ] || alias_hit "$l" || continue
+    [ -z "${sl_bad[$i]}" ] || { echo "a protected symlink on the base ($l) has ${sl_bad[$i]}: a human must review this PR" >&2; exit 2; }
     a=${sl_tgt[$i]}
     [ -n "$a" ] || { echo "a protected symlink on the base ($l) resolves to the repo root or outside the repo: a human must review this PR" >&2; exit 2; }
     case "$aliases" in *$'\n'"$a"$'\n'*) ;; *) aliases="$aliases$a"$'\n'; changed=1;; esac
   done
 done
-# logical_hit <lowercased path>: for a path under any base symlink's target, rebuild the path as seen through the
+# logical_why <lowercased path>: for a path under any base symlink's target, rebuild the path as seen through the
 # symlink (docs -> site/docs makes site/docs/runbooks/x also docs/runbooks/x) and report the protected reason.
 logical_why() {
   local i t r w
@@ -128,7 +126,7 @@ while IFS= read -r -d '' meta; do
   [ -n "$why" ] || why=$(logical_why "$lc")
   alias_hit "$lc" && why="target of a protected symlink"
   # a PR that edits or deletes an existing test cannot be vouched for by its own green CI (new test files are fine)
-  [ -z "$why" ] && case "${5:-}:$lc" in [MDT]:/tests/*|[MDT]:*/tests/*|[MDT]:*_test.*|[MDT]:*/test_*|[MDT]:tests/*) why="existing test modified or deleted";; esac
+  [ -z "$why" ] && case "${5:-}:$lc" in [MDT]:tests/*|[MDT]:*/tests/*|[MDT]:*_test.*|[MDT]:*_tests.*|[MDT]:*.test.*|[MDT]:*.spec.*|[MDT]:*/test_*|[MDT]:test_*|[MDT]:*/tests.rs|[MDT]:*/test.rs|[MDT]:*.snap) why="existing test modified or deleted";; esac
   [ -n "$why" ] && flag "$why" "$path"
 done <"$tmp"
 echo "files $n"

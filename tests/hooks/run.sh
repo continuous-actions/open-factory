@@ -656,7 +656,7 @@ mkdir -p "$pgr/.claude/hooks" "$pgr/src"
 echo g > "$pgr/.claude/hooks/secret-guard.sh"; echo '{}' > "$pgr/.claude/settings.json"; echo a > "$pgr/AGENTS.md"; echo c > "$pgr/src/lib.rs"
 pgit add -A; pgit commit -qm base; pgit tag base
 pgcase() { # pgcase <name> <expected-rc> <expected-output-regex> ; the branch commit is built by the caller
-  local out rc; out=$(cd "$pgr" && bash "$PG" base HEAD 2>&1); rc=$?
+  local out rc; out=$(cd "$pgr" && bash "$PG" "${PGBASE:-base}" HEAD 2>&1); rc=$?
   if [ "$rc" = "$2" ] && [[ "$out" =~ $3 ]]; then ok "pr-guard-paths: $1"; else bad "pr-guard-paths: $1" "rc=$rc out=$out"; fi
   pgit checkout -q base 2>/dev/null; pgit checkout -q --detach base
 }
@@ -687,8 +687,8 @@ out=$(cd "$pgr" && bash "$PG" base2 HEAD 2>&1); rc=$?
 [ "$rc" = 1 ] && [[ "$out" =~ symlink ]] && ok "pr-guard-paths: edit to the target of a protected base symlink is caught" || bad "pr-guard-paths base symlink target" "rc=$rc out=$out"
 pgit checkout -q --detach base
 # a symlinked directory: .claude -> tools/claude on the base; edits under tools/claude are edits to .claude
-pgit checkout -q --detach base; rm -rf "$pgr/.claude"; mkdir -p "$pgr/tools/claude/hooks"; echo g > "$pgr/tools/claude/hooks/g.sh"; ln -s tools/claude "$pgr/.claude"; pgit add -A; pgit commit -qm dirlink; pgit tag base3
-pgit checkout -q --detach base3; echo x >> "$pgr/tools/claude/hooks/g.sh"; pgit commit -qam editviadir
+pgit checkout -q --detach base; rm -rf "$pgr/.claude"; mkdir -p "$pgr/tools/claude/hooks"; echo g > "$pgr/tools/claude/hooks/g.sh"; echo c > "$pgr/tools/claude/settings.json"; ln -s tools/claude "$pgr/.claude"; pgit add -A; pgit commit -qm dirlink; pgit tag base3
+pgit checkout -q --detach base3; echo x >> "$pgr/tools/claude/settings.json"; pgit commit -qam editviadir
 out=$(cd "$pgr" && bash "$PG" base3 HEAD 2>&1); rc=$?
 [ "$rc" = 1 ] && [[ "$out" =~ target\ of\ a\ protected\ symlink ]] && ok "pr-guard-paths: file under a symlinked protected directory is caught" || bad "pr-guard-paths dir symlink" "rc=$rc out=$out"
 pgit checkout -q --detach base3; mkdir -p "$pgr/tools/claude2"; echo y > "$pgr/tools/claude2/f"; echo y > "$pgr/tools/claude-x"; pgit add -A; pgit commit -qm sibling
@@ -703,6 +703,23 @@ for np in dist/plugin/skills/x/SKILL.md scripts/safe-merge.sh docs/examples/sand
   mkdir -p "$pgr/$(dirname "$np")"; echo n > "$pgr/$np"; pgit add -A; pgit commit -qm "np $np"; pgcase "protected: $np" 1 'PROTECTED'
   pgit checkout -q --detach base
 done
+# unresolvable protected symlinks fail closed (absolute target, escaping target, NUL byte)
+for badtgt in "/abs/tools/claude" ".." "tools/claude"; do
+  pgit checkout -q --detach base; rm -rf "$pgr/.claude"; mkdir -p "$pgr/tools/claude"; echo c > "$pgr/tools/claude/s.json"
+  if [ "$badtgt" = "tools/claude" ]; then blob=$(printf 'tools/claude\0junk' | git -C "$pgr" hash-object -w --stdin)
+  else blob=$(printf '%s' "$badtgt" | git -C "$pgr" hash-object -w --stdin); fi
+  pgit add -A; git -C "$pgr" update-index --add --cacheinfo "120000,$blob,.claude"; pgit commit -qm "badlink"; pgit tag -f basebad >/dev/null
+  echo x >> "$pgr/tools/claude/s.json"; pgit commit -qam "edit"
+  out=$(cd "$pgr" && bash "$PG" basebad HEAD 2>&1); rc=$?
+  [ "$rc" = 2 ] && ok "pr-guard-paths: protected symlink target '${badtgt//[^a-z\/.]/?}' fails closed" || bad "pr-guard-paths bad symlink $badtgt" "rc=$rc out=$out"
+done
+pgit checkout -q --detach base
+# editing or deleting an existing test is flagged, adding a new one is not; skills/ helpers are protected
+mkdir -p "$pgr/tests"; echo t > "$pgr/tests/unit.py"; pgit add -A; pgit commit -qm addtest; pgit tag base4
+pgit checkout -q --detach base4; echo "pass" > "$pgr/tests/unit.py"; pgit commit -qam gut; PGBASE=base4 pgcase "gutting an existing test is flagged" 1 'existing test modified'
+pgit checkout -q --detach base4; echo n > "$pgr/tests/new_case.py"; pgit add -A; pgit commit -qm newtest; PGBASE=base4 pgcase "adding a new test file passes" 0 'files 1'
+pgit checkout -q --detach base; mkdir -p "$pgr/skills/x"; echo n > "$pgr/skills/x/helper.sh"; pgit add -A; pgit commit -qm helper; pgcase "skills/ helper script is protected" 1 'PROTECTED'
+pgit checkout -q --detach base
 # criss-cross history: a PR that merges both sides and reverts a guard must not pass
 pgit checkout -q --detach base; echo A > "$pgr/.claude/hooks/secret-guard.sh"; pgit commit -qam a1; pgit tag a1
 pgit checkout -q --detach base; echo B > "$pgr/src/b.rs"; pgit add -A; pgit commit -qm b1; pgit tag b1

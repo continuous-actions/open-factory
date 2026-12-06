@@ -6,6 +6,7 @@
 # It only reads git objects; it never checks anything out and runs nothing from the PR. Run the BASE branch's copy
 # of this script (git show <base>:scripts/pr-guard-paths.sh), not the PR's.
 # Exit 0 = nothing protected touched; 1 = protected or suspicious paths (listed on stdout); 2 = could not check.
+# Known limits: chains of symlinks and symlinked parents of protected paths are not resolved (follow-up #92).
 # A denylist always lags: treat exit 0 as "no known-sensitive path", and review the diff for the rest.
 set -u
 export LC_ALL=C
@@ -36,7 +37,7 @@ protected_why() { # protected_why <lowercased path> -> reason on stdout, empty i
     /rules-src/*|/agents-src/*|/adapters/*|*/hooks/*) echo "hook, agent, CI or tool config directory"; return;;
     */agents*.md|*/claude*.md|*/gemini*.md|*/.cursorrules|*/.mcp.json|*/.gitignore|*/.gitattributes|*/.gitmodules|*/codeowners|*/install.sh|*/install.ps1|*/.pre-commit-config.yaml|*/renovate.json*) echo "agent instructions, review control or installer"; return;;
     */scripts/factory-check.sh|*/scripts/pr-guard-paths.sh|/scripts/*|/tests/*.sh|/tests/*.ps1) echo "factory gate, helper or test-runner script"; return;;
-    */skill.md|/dist/*|/docs/examples/*) echo "skill, generated adapter or sandbox settings example"; return;;
+    */skill.md|/skills/*|/dist/*|/docs/examples/*) echo "skill, generated adapter or sandbox settings example"; return;;
     */clippy.toml|*/.clippy.toml|*/rustfmt.toml|*/.rustfmt.toml|*/rust-toolchain|*/rust-toolchain.toml|*/deny.toml|*/.deny.toml) echo "lint, format or toolchain gate config"; return;;
   esac
 }
@@ -62,8 +63,12 @@ while IFS= read -r -d '' rec; do
   [ -n "$(protected_why "$l")" ] || [ -n "$(protected_why "$l/")" ] || continue
   tgt=$(git cat-file blob "$sha" 2>/dev/null) || { echo "cannot read a symlink target on the base" >&2; exit 2; }
   dir=${lpath%/*}; [ "$dir" = "$lpath" ] && dir=""
+  # fail closed on anything we cannot resolve exactly: absolute or escaping targets, NUL/newline tricks
+  case "$tgt" in /*) echo "protected symlink with an absolute target: a human must review" >&2; exit 2;; esac
+  [ "$(git cat-file -s "$sha" 2>/dev/null)" = "${#tgt}" ] || { echo "protected symlink target has odd bytes: a human must review" >&2; exit 2; }
   a=$(lower "$(normalize "$dir" "$tgt")")
-  [ -n "$a" ] && aliases="$aliases$a"$'\n'
+  [ -n "$a" ] || { echo "protected symlink resolves to the repo root or outside it: a human must review" >&2; exit 2; }
+  aliases="$aliases$a"$'\n'
 done <"$tree"
 alias_hit() { # alias_hit <lowercased path>: is it a protected symlink's target, or inside one?
   local a
@@ -93,6 +98,8 @@ while IFS= read -r -d '' meta; do
     160000:*|*:160000) why="submodule";;
   esac
   alias_hit "$lc" && why="target of a protected symlink"
+  # a PR that edits or deletes an existing test cannot be vouched for by its own green CI (new test files are fine)
+  case "${5:-}:$lc" in [MDT]:/tests/*|[MDT]:*/tests/*|[MDT]:*_test.*|[MDT]:*/test_*|[MDT]:tests/*) why="existing test modified or deleted";; esac
   [ -n "$why" ] && flag "$why" "$path"
 done <"$tmp"
 echo "files $n"

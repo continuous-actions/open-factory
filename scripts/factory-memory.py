@@ -7,6 +7,7 @@ so 'src/*.rs' does not match 'src/a/b.rs' and '.github/**' matches '.github/work
 import argparse
 import datetime as dt
 import functools
+import json
 import os
 import posixpath
 import re
@@ -32,6 +33,7 @@ MAX_BODY_FILE, MAX_PRINCIPLES = 4 * 1024, 8 * 1024
 MAX_HEADER_LINE, MAX_EVIDENCE, MAX_SCOPES, MAX_TAGS, MAX_STARS, SHOW = 320, 300, 16, 8, 6, 80
 REPARSE_LINKS = (0xA000000C, 0xA0000003)  # IO_REPARSE_TAG_SYMLINK, IO_REPARSE_TAG_MOUNT_POINT
 HYPOTHESIS_DAYS, STALE_DAYS, EXPIRY_WARN_DAYS = 90, 30, 14
+PRUNE_CANDIDATE_DAYS, ARCHIVE_DAYS, MIN_APPLY_DAYS = 60, 365, 30
 
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 O_BINARY = getattr(os, "O_BINARY", 0)
@@ -447,10 +449,16 @@ def check_one(l, today):
     created, expires = parse_date(f.get("created")), parse_date(f.get("expires"))
     if f.get("created") and not created:
         errs.append(f"created '{esc(f['created'])}' is not a YYYY-MM-DD date")
+    if created and created.year >= 9999:
+        errs.append(f"created '{esc(f['created'])}' is out of range (year must be below 9999)")
+        created = None
     if created and created > today:
         errs.append(f"created {created} is in the future")
     if f.get("expires") and not expires:
         errs.append(f"expires '{esc(f['expires'])}' is not a YYYY-MM-DD date")
+    if expires and expires.year >= 9999:
+        errs.append(f"expires '{esc(f['expires'])}' is out of range (year must be below 9999)")
+        expires = None
     active = f.get("status") == "active"
     if active and f.get("source") in UNTRUSTED_SOURCES:
         errs.append(f"source '{esc(f['source'])}' can never be active; re-derive it from a trusted source")
@@ -527,7 +535,11 @@ def check_store(lessons, load_errors, today):
     errors = [(ids, msg, "") for ids, msg in load_errors]
     warns = []
     for stem, l in lessons.items():
-        errors += [((stem,), m, "") for m in check_one(l, today)]
+        try:
+            errs_one = check_one(l, today)
+        except Exception as e:  # one odd lesson must never break the whole check
+            errs_one = [f"could not be checked: {type(e).__name__}"]
+        errors += [((stem,), m, "") for m in errs_one]
         if l["f"].get("status") == "deprecated":
             warns += [((stem,), "deprecated lesson content: " + m) for m in l["scan"]]
     sane = {l["stem"] for l in lessons.values()
@@ -663,17 +675,20 @@ def cmd_brief(a, root, today):
     ranked, suppressed = [], 0
     for stem, l in lessons.items():
         f = l["f"]
-        exp = parse_date(f.get("expires"))
-        if f.get("status") != "active" or (exp and exp < today):
-            continue
-        if stem in bad_ids:
+        try:
+            exp = parse_date(f.get("expires"))
+            if f.get("status") != "active" or (exp and exp < today):
+                continue
+            if stem in bad_ids:
+                suppressed += 1
+                continue
+            spec = specificity(f["scope"], pths)
+            if spec is None:
+                continue
+            overlap = len(wanted & {t.lower() for t in split_list(f.get("tags"))})
+            ranked.append(((-spec, -CONFIDENCE[f["confidence"]], -overlap, -parse_date(f["created"]).toordinal(), stem), l))
+        except Exception:  # never let one lesson stop the briefing
             suppressed += 1
-            continue
-        spec = specificity(f["scope"], pths)
-        if spec is None:
-            continue
-        overlap = len(wanted & {t.lower() for t in split_list(f.get("tags"))})
-        ranked.append(((-spec, -CONFIDENCE[f["confidence"]], -overlap, -parse_date(f["created"]).toordinal(), stem), l))
     if suppressed:
         print(f"{suppressed} lesson(s) suppressed: failed validation (run check)", file=sys.stderr)
     nonce = secrets.token_hex(8)
@@ -814,6 +829,8 @@ def plan_change(l, new_status, history=None):
     if history:
         tail = tail.rstrip("\n") + "\n\n" + history + "\n"
     text = "\n".join(out + ["---"]) + "\n" + tail
+    if len(text.encode("utf-8")) > MAX_FILE:
+        raise Bad(f"result would be larger than {MAX_FILE} bytes; shorten the lesson first")
     fields, body = parse(text)
     if fields.get("status") != new_status:
         raise Bad("lesson has no status line to change")
@@ -866,28 +883,251 @@ def cmd_deprecate(a, root, today):
     return 0
 
 
+def counts(lessons, key, known):
+    out = {k: 0 for k in known}
+    for l in lessons.values():
+        v = esc(l["f"].get(key, ""))
+        out[v] = out.get(v, 0) + 1
+    return out
+
+
 def cmd_stats(a, root, today):
     try:
         lessons, (errors, warns) = load_checked(root, today)
     except Bad as e:
-        print(f"error: {esc(e, 400)}")
+        # text mode keeps its original behaviour (stdout); --json keeps stdout for JSON only
+        print(f"error: {esc(e, 400)}", file=sys.stderr if a.json else sys.stdout)
         return 1
+    act = [l for l in lessons.values() if l["f"].get("status") == "active"]
+    size = sum(len(l["body"].encode()) for l in act)
+    if a.json:
+        def due(l, pred):
+            return pred(parse_date(l["f"].get("created")), parse_date(l["f"].get("expires")))
+        doc = {
+            "active_body_bytes": size,
+            "by_kind": counts(lessons, "kind", KINDS),
+            "by_source": counts(lessons, "source", SOURCES),
+            "by_status": counts(lessons, "status", STATUSES),
+            "errors": len(errors),
+            "expiring_14d": sorted(idshow(l["stem"]) for l in act if ID_RE.match(l["stem"]) and due(l, lambda c, e: e and 0 <= (e - today).days <= EXPIRY_WARN_DAYS)),
+            "lessons": len(lessons),
+            "stale_candidates": sorted(idshow(l["stem"]) for l in lessons.values() if ID_RE.match(l["stem"]) and l["f"].get("status") == "candidate"
+                                       and due(l, lambda c, e: c and (today - c).days > STALE_DAYS)),
+            "warnings": len(warns),
+        }
+        print(json.dumps(doc, sort_keys=True, ensure_ascii=True))
+        return 0
     print(f"lessons: {len(lessons)}")
     for s in STATUSES:
         print(f"{s}: {sum(1 for l in lessons.values() if l['f'].get('status') == s)}")
-    act = [l for l in lessons.values() if l["f"].get("status") == "active"]
-    print(f"active budget: {len(act)}/{MAX_ACTIVE} lessons, {sum(len(l['body'].encode()) for l in act)}/{MAX_BYTES} bytes")
+    print(f"active budget: {len(act)}/{MAX_ACTIVE} lessons, {size}/{MAX_BYTES} bytes")
     for src in SOURCES:
         print(f"source {src}: {sum(1 for l in lessons.values() if l['f'].get('source') == src)}")
     print(f"errors: {len(errors)}\nwarnings: {len(warns)}")
     return 0
 
 
+# ---- prune -----------------------------------------------------------------
+ACTION_ORDER = ("DEPRECATE", "DELETE-CANDIDATE", "ARCHIVE-NOTE", "REVIEW", "SKIP-ALL-DELETES", "SKIP")
+
+
+def unloadable_files(lessons_dir, lessons):
+    """Paths of *.md entries (other than plain directories) that load_store did not turn into a lesson."""
+    if lessons_dir is None:
+        return []
+    loaded = {l["path"] for l in lessons.values()}
+    out = []
+    for name in sorted(os.listdir(lessons_dir)):
+        full = os.path.join(lessons_dir, name)
+        if not name.endswith(".md") or full in loaded:
+            continue
+        try:
+            if stat.S_ISDIR(os.lstat(full).st_mode):
+                continue
+        except OSError:
+            pass
+        out.append(full)
+    return out
+
+
+SUPERSEDES_RAW = re.compile(rb"(?m)^supersedes:\s*(\S+)")
+
+
+def raw_supersedes(paths_):
+    """Names found by a raw byte scan of files that could not be loaded. Never follows links; best effort."""
+    names = set()
+    for p in paths_:
+        try:
+            fd = os.open(p, os.O_RDONLY | O_NOFOLLOW | O_BINARY | O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            with os.fdopen(fd, "rb") as fh:
+                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    continue
+                data = fh.read(262144)
+        except OSError:
+            continue
+        names |= {m.group(1).decode("utf-8", "replace") for m in SUPERSEDES_RAW.finditer(data)}
+    return names
+
+
+def prune_sane(stem, l):
+    """Why a lesson must not be pruned (invalid stem, or id differs from the stem), else None."""
+    prob = id_problem(stem)
+    if prob:
+        return f"filename is {prob}; not pruned"
+    if l["f"].get("id") != stem:
+        return f"id field '{esc(l['f'].get('id', ''))}' does not match the filename; not pruned"
+    return None
+
+
+def referrers(lessons):
+    refs = {}
+    for stem, l in lessons.items():
+        t = l["f"].get("supersedes")
+        if t and t != stem:
+            refs.setdefault(t, set()).add(stem)
+    return refs
+
+
+def settle_deletes(lessons, stale, protected=()):
+    """Candidates that can go, referrers first. A candidate goes only when every lesson naming it in
+    `supersedes` is itself going (least fixed point), so chains settle in one run and cycles stay."""
+    refs, deleted, order = referrers(lessons), set(), []
+    changed = True
+    while changed:
+        changed = False
+        for s_ in sorted(set(stale) - deleted):
+            if s_ not in protected and refs.get(s_, set()) <= deleted:
+                deleted.add(s_)
+                order.append(s_)
+                changed = True
+    return order
+
+
+def plan_prune(lessons, load_errors, today, cand_days, unloadable=()):
+    """Deterministic plan: [(action, stem, reason)] sorted by action then id. Reads only; never touches disk."""
+    plan = [("SKIP", ids[0], msg) for ids, msg in load_errors if len(ids) == 1 and ids[0] != "principles.md"]
+    raw = raw_supersedes(unloadable)
+    if unloadable:
+        plan.append(("SKIP-ALL-DELETES", "", f"{len(unloadable)} lesson(s) failed to load; run check"))
+    refs = referrers(lessons)
+    stale = [stem for stem, l in lessons.items() if prune_sane(stem, l) is None and l["f"].get("status") == "candidate"
+             and parse_date(l["f"].get("created")) and (today - parse_date(l["f"]["created"])).days > cand_days]
+    going = set() if unloadable else set(settle_deletes(lessons, stale, raw))
+    for stem, l in lessons.items():
+        f = l["f"]
+        why = prune_sane(stem, l)
+        if why:
+            plan.append(("SKIP", stem, why))
+            continue
+        status, created, expires = f.get("status"), parse_date(f.get("created")), parse_date(f.get("expires"))
+        if created and created > today:
+            plan.append(("REVIEW", stem, f"created {created} is in the future"))
+        if status == "active" and f.get("expires") and not expires:
+            plan.append(("REVIEW", stem, f"expires '{esc(f['expires'])}' is not a valid date"))
+        elif status in ("candidate", "deprecated") and not created:
+            plan.append(("REVIEW", stem, f"created '{esc(f.get('created', ''))}' is not a valid date"))
+        if status == "active" and expires:
+            if expires < today:
+                plan.append(("DEPRECATE", stem, f"expired on {expires}"))
+            elif (expires - today).days <= EXPIRY_WARN_DAYS:
+                plan.append(("REVIEW", stem, f"expires on {expires}"))
+        elif status == "candidate" and stem in stale:
+            left = sorted(refs.get(stem, set()) - going)
+            if unloadable:
+                plan.append(("SKIP", stem, "stale candidate kept: deletes refused while a lesson fails to load"))
+            elif stem in going:
+                plan.append(("DELETE-CANDIDATE", stem, f"candidate created {created}, older than {cand_days} days"))
+            elif left:
+                plan.append(("SKIP", stem, f"stale candidate kept: named in supersedes by {', '.join(idshow(r) for r in left)}"))
+            else:
+                plan.append(("SKIP", stem, "stale candidate kept: named in supersedes by an unloadable file"))
+        elif status == "deprecated" and created and (today - created).days > ARCHIVE_DAYS:
+            plan.append(("ARCHIVE-NOTE", stem, f"deprecated, created {created}; kept as history, archive by hand if wanted"))
+    return sorted(plan, key=lambda p: (ACTION_ORDER.index(p[0]), p[1], p[2]))
+
+
+def delete_candidate(lessons_dir, l):
+    """Remove a regular, unlinked file directly inside lessons/, and only if it is still what was planned.
+    The file is first renamed to a private quarantine name, verified, then unlinked; on any problem it is put back."""
+    path = l["path"]
+    if os.path.dirname(path) != lessons_dir or not path.endswith(".md") or os.path.basename(path) != l["stem"] + ".md":
+        raise Bad("not a lesson file directly inside lessons/")
+    check_target(path)
+    if read_file(path) != l["text"]:
+        raise Bad("changed since it was read; refusing")
+    q = os.path.join(lessons_dir, f".{l['stem']}.{secrets.token_hex(6)}.del")
+    os.rename(path, q)
+    try:
+        if read_file(q) != l["text"]:
+            raise Bad("changed since it was read; refusing")
+        os.unlink(q)
+        return
+    except BaseException as e:
+        try:
+            os.link(q, path, follow_symlinks=False)  # no-clobber restore
+        except OSError as e2:
+            raise Bad(f"could not restore {esc(path, 200)}: {esc(e2)}; the original is kept as {esc(q, 200)}") from e
+        _rm(q)
+        raise
+
+
+def cmd_prune(a, root, today):
+    lessons_dir = store_dir(root)
+    lessons, load_errors = load_store(lessons_dir)
+    unloadable = unloadable_files(lessons_dir, lessons)
+    plan = plan_prune(lessons, load_errors, today, a.candidate_days, unloadable)
+    for act, stem, reason in plan:
+        print(f"{act}: {esc(reason, 200)}" if act == "SKIP-ALL-DELETES" else f"{act} {idshow(stem)}: {esc(reason, 200)}")
+    todo = [p for p in plan if p[0] in ("DEPRECATE", "DELETE-CANDIDATE")]
+    if not a.apply:
+        print(f"dry run: {len(todo)} change(s) planned; run with --apply to perform them")
+        return 0
+    done, failed, gone = {"DEPRECATE": 0, "DELETE-CANDIDATE": 0}, 0, set()
+    refs = referrers(lessons)
+    order = settle_deletes(lessons, [p[1] for p in plan if p[0] == "DELETE-CANDIDATE"])
+    todo = [p for p in todo if p[0] == "DEPRECATE"] + [("DELETE-CANDIDATE", s_, "") for s_ in order]
+    for act, stem, reason in todo:
+        l = lessons[stem]
+        try:
+            if act == "DEPRECATE":
+                new = plan_change(l, "deprecated", f"Deprecated {today}: {reason}")
+                check_target(l["path"])
+                if read_file(l["path"]) != l["text"]:
+                    raise Bad("changed since it was read; refusing")
+                replace_all([(l["path"], new["text"], l["text"])])
+            else:
+                if refs.get(stem, set()) - gone:
+                    raise Bad("a lesson naming it in supersedes still exists; refusing")
+                delete_candidate(lessons_dir, l)
+                gone.add(stem)
+        except (Bad, OSError) as e:
+            failed += 1
+            print(f"error {act} {idshow(stem)}: {esc(e, 300)}", file=sys.stderr)
+        else:
+            done[act] += 1
+            print(f"done {act} {idshow(stem)}")
+    print(f"pruned: {done['DEPRECATE']} deprecated, {done['DELETE-CANDIDATE']} deleted, {failed} error(s)")
+    return 1 if failed else 0
+
+
 def date_arg(s):
     d = parse_date(s)
-    if not d:
-        raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {s}")
+    if not d or d.year >= 9999:
+        raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date below year 9999: {esc(s)}")
     return d
+
+
+def nonneg_int(s):
+    try:
+        n = int(s)
+    except ValueError:
+        n = -1
+    if n < 0:
+        raise argparse.ArgumentTypeError(f"not a non-negative integer: {esc(s)}")
+    return n
 
 
 def main(argv):
@@ -899,8 +1139,8 @@ def main(argv):
     ap = argparse.ArgumentParser(prog="factory-memory")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    def add(name, fn):
-        p = sub.add_parser(name)
+    def add(name, fn, desc=None):
+        p = sub.add_parser(name, help=desc and "dry-run plan (--apply to act) for expired lessons and stale candidates", description=desc)
         p.add_argument("--today", type=date_arg)
         p.set_defaults(fn=fn)
         return p
@@ -927,8 +1167,28 @@ def main(argv):
     p = add("deprecate", cmd_deprecate)
     p.add_argument("id")
     p.add_argument("--reason", required=True)
-    add("stats", cmd_stats)
+    p = add("stats", cmd_stats)
+    p.add_argument("--json", action="store_true", help="print counts, expiring and stale ids and active body bytes as sorted-key JSON")
+    p = add("prune", cmd_prune, "dry run by default: print a plan, one line per lesson. DEPRECATE active lessons past `expires`, "
+            "DELETE-CANDIDATE candidates older than --candidate-days (unless another lesson names them in `supersedes`), "
+            "ARCHIVE-NOTE deprecated lessons older than 365 days (report only), REVIEW active lessons expiring within 14 days "
+            "(report only). Active lessons with an unparseable expires, candidates or deprecated lessons with an unparseable created, "
+            "and lessons created in the future are listed as REVIEW. Lessons whose filename is not a valid id, or differs from "
+            "their id field, are SKIPped. If any lesson file fails to load, every delete is refused (SKIP-ALL-DELETES) and "
+            "supersedes names found in unloadable files are protected. A candidate is deleted only when every lesson naming it "
+            "in supersedes is itself deleted this run. With --apply only the first two are performed; active and deprecated "
+            "lessons are never deleted. --apply refuses a --today later than the real date and --candidate-days below 30 "
+            "(exit 2).")
+    p.add_argument("--candidate-days", type=nonneg_int, default=PRUNE_CANDIDATE_DAYS, help="candidate age limit in days, by created (default 60; at least 30 with --apply)")
+    p.add_argument("--apply", action="store_true", help="perform DEPRECATE and DELETE-CANDIDATE (exit 1 if any file fails)")
     a = ap.parse_args(argv)
+    if a.cmd == "prune" and a.apply:
+        if a.today and a.today > dt.date.today():
+            print(f"error: --apply refuses --today {a.today}: it is later than the real current date", file=sys.stderr)
+            return 2
+        if a.candidate_days < MIN_APPLY_DAYS:
+            print(f"error: --apply needs --candidate-days of at least {MIN_APPLY_DAYS} (got {a.candidate_days})", file=sys.stderr)
+            return 2
     root = os.environ.get("FACTORY_MEMORY_ROOT") or os.getcwd()
     try:
         return a.fn(a, root, a.today or dt.date.today())

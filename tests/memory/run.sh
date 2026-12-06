@@ -597,5 +597,369 @@ for t in (0xA000000C, 0xA0000003):
     except m.Bad: pass
 '
 
+# ---- prune / stats --json ----
+tree() { (cd "$1" && { find . -printf '%p %y %s %m\n' | sort; find . -type f -exec sha256sum {} + | sort -k2; }); }
+newroot
+mk exp-old expires=2026-12-05 body="Expired rule about alpha things."
+mk exp-today expires=2026-12-06 scope="a/**" body="Rule that expires today about beta."
+mk soon-14 expires=2026-12-20 scope="b/**" body="Rule expiring in fourteen days gamma."
+mk soon-15 expires=2026-12-21 scope="c/**" body="Rule expiring in fifteen days delta."
+mk cand-60 status=candidate evidence= created=2026-10-07 scope="d/**" body="Candidate sixty days old epsilon."
+mk cand-61 status=candidate evidence= created=2026-10-06 scope="e/**" body="Candidate sixty one days old zeta."
+mk dep-365 status=deprecated created=2025-12-06 scope="f/**" body="Deprecated three sixty five eta."
+mk dep-366 status=deprecated created=2025-12-05 scope="g/**" body="Deprecated three sixty six theta."
+mk act-old created=2020-01-01 scope="h/**" body="Very old active rule iota."
+printf 'Human principles.\n' > "$R/.factory/memory/principles.md"
+BEFORE=$(tree "$R")
+run "$R" prune --today $TODAY; rc_is "prune dry run rc" 0
+P1=$OUT
+want "prune plan deprecates expired"  '^DEPRECATE exp-old.*expired on 2026-12-05'
+nowant "prune expires==today not expired" 'DEPRECATE exp-today'
+want "prune review 14d boundary"      '^REVIEW soon-14'
+nowant "prune review 15d not listed"  'soon-15'
+want "prune candidate 61 days"        '^DELETE-CANDIDATE cand-61'
+nowant "prune candidate 60 days kept" 'cand-60'
+want "prune archive-note 366 days"    '^ARCHIVE-NOTE dep-366'
+nowant "prune deprecated 365 days kept" 'dep-365'
+nowant "prune old active untouched"   'act-old'
+if [ "$(tree "$R")" = "$BEFORE" ]; then ok "prune dry run changes nothing"; else bad "prune dry run changes nothing" "tree differs"; fi
+run "$R" prune --today $TODAY; if [ "$OUT" = "$P1" ]; then ok "prune plan is deterministic"; else bad "prune plan is deterministic" "differs"; fi
+run "$R" prune --today $TODAY --candidate-days 59; want "prune --candidate-days 59 deletes 60-day candidate" '^DELETE-CANDIDATE cand-60'
+run "$R" prune --today $TODAY --candidate-days 100; nowant "prune --candidate-days 100 keeps 61-day candidate" 'DELETE-CANDIDATE'
+run "$R" prune --today $TODAY --apply; rc_is "prune --apply rc" 0
+if [ -e "$L/cand-61.md" ]; then bad "prune apply deletes stale candidate" "still there"; else ok "prune apply deletes stale candidate"; fi
+for f in cand-60 dep-365 dep-366 act-old exp-today soon-14 soon-15; do
+  if [ -f "$L/$f.md" ]; then ok "prune apply keeps $f"; else bad "prune apply keeps $f" "gone"; fi
+done
+if grep -q '^status: deprecated' "$L/exp-old.md" && grep -q 'Deprecated 2026-12-06: expired on 2026-12-05' "$L/exp-old.md"; then ok "prune apply deprecates expired with history line"; else bad "prune apply deprecates expired" "$(cat "$L/exp-old.md")"; fi
+if grep -q '^status: active' "$L/exp-today.md"; then ok "prune apply leaves expires==today active"; else bad "prune apply expires==today" ""; fi
+if [ "$(cat "$R/.factory/memory/principles.md")" = "Human principles." ]; then ok "prune never touches principles.md"; else bad "prune principles.md" "changed"; fi
+if ls -a "$L" | grep -q '\.tmp$'; then bad "prune leaves no temp files" "$(ls -a "$L")"; else ok "prune leaves no temp files"; fi
+run "$R" check --today $TODAY; rc_is "store passes check after prune --apply" 0
+AFTER=$(tree "$R")
+run "$R" prune --today $TODAY --apply; rc_is "prune --apply idempotent rc" 0
+if [ "$(tree "$R")" = "$AFTER" ]; then ok "prune --apply idempotent (no change)"; else bad "prune --apply idempotent" "tree changed"; fi
+nowant "prune second run has no DEPRECATE/DELETE" '^(DEPRECATE|DELETE-CANDIDATE)'
+want "prune second run still reports archive note" '^ARCHIVE-NOTE dep-366'
+
+# a candidate named in supersedes is kept; unreferenced stale one is deleted
+newroot
+mk old-cand status=candidate evidence= created=2026-01-01 scope="a/**" body="Old candidate referenced by another."
+mk new-one scope="b/**" body="Newer active lesson that names it." supersedes=old-cand
+mk lone-cand status=candidate evidence= created=2026-01-01 scope="c/**" body="Unreferenced old candidate."
+run "$R" prune --today $TODAY; want "prune plan notes referenced candidate" '^SKIP old-cand.*supersedes.*new-one'
+run "$R" prune --today $TODAY --apply; rc_is "prune supersedes-referenced rc" 0
+if [ -f "$L/old-cand.md" ]; then ok "prune keeps candidate named in supersedes"; else bad "prune keeps referenced candidate" "deleted"; fi
+if [ -e "$L/lone-cand.md" ]; then bad "prune deletes unreferenced stale candidate" "still there"; else ok "prune deletes unreferenced stale candidate"; fi
+
+# active and deprecated lessons are never deleted, even when ancient
+newroot; mk dep-ancient status=deprecated created=2000-01-01; mk act-ancient created=2000-01-01 scope="x/**" body="Ancient active rule kappa."
+run "$R" prune --today $TODAY --apply; rc_is "prune ancient rc" 0
+if [ -f "$L/dep-ancient.md" ] && [ -f "$L/act-ancient.md" ]; then ok "prune never deletes active or deprecated"; else bad "prune never deletes" "$(ls "$L")"; fi
+
+# symlinks and hard links
+newroot; ext=$(mktemp -d "$OF_TMP/ext.XXXXXX")
+mk real-exp expires=2026-12-01 scope="a/**" body="Real expired rule lambda."
+printf 'id: lnk-cand\nkind: fact\nstatus: candidate\nsource: failed-check\nscope: *\nconfidence: low\ncreated: 2020-01-01\n---\nx y z\n' > "$ext/lnk-cand.md"
+ln -s "$ext/lnk-cand.md" "$L/lnk-cand.md"
+mk hl-exp expires=2026-12-01 scope="b/**" body="Hard linked expired rule mu."
+cp "$L/hl-exp.md" "$ext/hl-exp.md"; rm "$L/hl-exp.md"; ln "$ext/hl-exp.md" "$L/hl-exp.md"
+run "$R" prune --today $TODAY --apply; rc_is "prune apply skips hard-linked lesson, exit 0" 0
+want "prune reports hard link as SKIP" '^SKIP hl-exp.*hard link'
+if [ -L "$L/lnk-cand.md" ] && grep -q 'candidate' "$ext/lnk-cand.md"; then ok "prune leaves symlinked lesson alone"; else bad "prune symlink" "touched"; fi
+if grep -q '^status: deprecated' "$L/real-exp.md"; then ok "prune still deprecates the regular expired lesson"; else bad "prune regular expired" ""; fi
+if grep -q '^status: active' "$ext/hl-exp.md"; then ok "prune left hard-linked file unmodified"; else bad "prune hard link" "modified"; fi
+run "$R" prune --today $TODAY; rc_is "prune dry run with symlink rc" 0
+want "prune dry run mentions skipped symlink" '^SKIP lnk-cand'
+# symlinked lessons dir
+newroot; ext=$(mktemp -d "$OF_TMP/ext.XXXXXX"); mk a-one expires=2026-12-01; cp "$L"/*.md "$ext/"; rm -r "$L"; ln -s "$ext" "$L"
+run "$R" prune --today $TODAY --apply; rc_is "prune refuses symlinked lessons dir" 1
+if grep -q '^status: active' "$ext/a-one.md"; then ok "prune did not write through symlinked lessons dir"; else bad "prune symlinked dir" "modified"; fi
+
+# escaping of hostile filenames
+newroot
+mk x status=candidate evidence= created=2020-01-01 file=$'ev\033[31mil\ttab'
+mk y status=candidate evidence= created=2020-01-01 file=$'nl-\xe2\x80\xaebidi' scope="b/**"
+run "$R" prune --today $TODAY; rc_is "prune hostile filenames dry run rc" 0
+if grep -q $'\033' <<<"$OUT"; then bad "prune escapes ESC in names" "raw ESC"; else ok "prune escapes ESC in names"; fi
+if grep -q $'\xe2\x80\xae' <<<"$OUT"; then bad "prune escapes bidi in names" "raw bidi"; else ok "prune escapes bidi in names"; fi
+if [ "$(grep -c . <<<"$OUT")" -le 4 ]; then ok "prune hostile names stay one line each"; else bad "prune one line each" "$OUT"; fi
+run "$R" prune --today $TODAY --apply
+if grep -q $'\033' <<<"$OUT"; then bad "prune apply escapes ESC" "raw ESC"; else ok "prune apply escapes ESC"; fi
+# a hostile id inside the file is never printed raw
+newroot; mk z-one status=candidate evidence= created=2020-01-01
+sed -i $'s/^id: z-one/id: z\\x1b[31m-one/' "$L/z-one.md"
+run "$R" prune --today $TODAY --apply
+if grep -q $'\033' <<<"$OUT"; then bad "prune escapes hostile id field" "raw ESC"; else ok "prune escapes hostile id field"; fi
+
+# per-file error: continue, report, exit 1
+newroot; mk e-one expires=2026-12-01 scope="a/**" body="First expired rule rho."; mk e-two expires=2026-12-01 scope="b/**" body="Second expired rule sigma."
+mk c-old status=candidate evidence= created=2020-01-01 scope="c/**" body="Old candidate tau."
+PRUNE_ROOT=$R pyt "prune per-file error continues, reports, exits 1" '
+root = os.environ["PRUNE_ROOT"]
+real, realun = m.replace_all, os.unlink
+def flaky(items):
+    if items[0][0].endswith("e-one.md"): raise OSError("disk on fire")
+    return real(items)
+m.replace_all = flaky
+a = types.SimpleNamespace(apply=True, candidate_days=60)
+buf, err = io.StringIO(), io.StringIO()
+with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+    rc = m.cmd_prune(a, root, m.dt.date(2026, 12, 6))
+assert rc == 1, rc
+assert "e-one" in err.getvalue() and "disk on fire" in err.getvalue(), err.getvalue()
+d = os.path.join(root, ".factory/memory/lessons")
+assert "status: active" in open(d + "/e-one.md").read() and "status: deprecated" in open(d + "/e-two.md").read()
+assert not os.path.exists(d + "/c-old.md")
+assert "1 deprecated, 1 deleted, 1 error" in buf.getvalue(), buf.getvalue()
+'
+
+# argument validation
+newroot; mk a-one
+run "$R" prune --today 2026-13-40; rc_is "prune bad --today rejected" 2
+run "$R" prune --today tomorrow; rc_is "prune non-date --today rejected" 2
+run "$R" prune --today $TODAY --candidate-days -1; rc_is "prune negative --candidate-days rejected" 2
+run "$R" prune --today $TODAY --candidate-days abc; rc_is "prune non-numeric --candidate-days rejected" 2
+run "$R" prune --help; want "prune help documents --apply" 'apply'; want "prune help documents --candidate-days" 'candidate-days'
+run "$R" --help; want "top-level help lists prune" 'prune'
+run "$R" prune --today $TODAY; rc_is "prune clean store rc" 0
+R=$(mktemp -d "$OF_TMP/r.XXXXXX"); run "$R" prune --today $TODAY --apply; rc_is "prune with no store is a no-op" 0
+
+# stats --json
+newroot
+mk a-one expires=2026-12-10 body="Active one about mu."
+mk b-two scope="b/**" source=user-correction kind=fact body="Active two about nu."
+mk c-three status=candidate evidence= created=2026-10-01 scope="c/**" source=agent-observation body="Cand three about xi."
+mk d-four status=deprecated scope="d/**" body="Dep four about omicron."
+runo "$R" stats --json --today $TODAY; rc_is "stats --json rc" 0
+printf '%s' "$OUT" | python3 -I -c '
+import json, sys
+raw = sys.stdin.read(); d = json.loads(raw)
+assert d["by_status"] == {"active": 2, "candidate": 1, "deprecated": 1}, d["by_status"]
+assert d["by_kind"]["heuristic"] == 3 and d["by_kind"]["fact"] == 1 and d["by_kind"]["hypothesis"] == 0, d["by_kind"]
+assert d["by_source"]["failed-check"] == 2 and d["by_source"]["user-correction"] == 1 and d["by_source"]["agent-observation"] == 1, d["by_source"]
+assert d["expiring_14d"] == ["a-one"], d["expiring_14d"]
+assert d["stale_candidates"] == ["c-three"], d["stale_candidates"]
+assert d["active_body_bytes"] == len("Active one about mu.") + len("Active two about nu."), d["active_body_bytes"]
+assert raw == json.dumps(d, sort_keys=True, ensure_ascii=True, indent=None, separators=(", ", ": ")) + "\n" or raw.strip() == json.dumps(d, sort_keys=True).strip(), raw
+' && ok "stats --json content, sorted keys" || bad "stats --json content" "${OUT:0:300}"
+runo "$R" stats --json --today $TODAY; A=$OUT; runo "$R" stats --json --today $TODAY; if [ "$A" = "$OUT" ]; then ok "stats --json deterministic"; else bad "stats --json deterministic" ""; fi
+run "$R" stats --today $TODAY; nowant "stats without --json stays text" '^\{'
+want "stats text unchanged" 'active budget'
+R=$(mktemp -d "$OF_TMP/r.XXXXXX"); runo "$R" stats --json --today $TODAY; rc_is "stats --json with no store rc" 0
+printf '%s' "$OUT" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d["active_body_bytes"]==0 and d["expiring_14d"]==[]' && ok "stats --json empty store" || bad "stats --json empty store" "$OUT"
+newroot; mk a-one; mk q file=$'bad\xe2\x80\xaeid'
+runo "$R" stats --json --today $TODAY; printf '%s' "$OUT" | python3 -I -c 'import json,sys; json.load(sys.stdin)' && ok "stats --json valid with hostile filename" || bad "stats --json hostile" "$OUT"
+
+# ---- review round 2: prune/stats hardening ----
+# M1: a referrer that fails to load blocks every delete
+newroot
+mk old-cand status=candidate evidence= created=2026-01-01 scope="a/**" body="Old candidate named by a broken file."
+mk other-cand status=candidate evidence= created=2026-01-01 scope="b/**" body="Other old candidate, unrelated."
+printf 'id: broken-ref\nkind: fact\nbogus: yes\nsupersedes: old-cand\n---\nx\n' > "$L/broken-ref.md"
+run "$R" prune --today $TODAY; want "M1 plan announces SKIP-ALL-DELETES" '^SKIP-ALL-DELETES: 1 lesson\(s\) failed to load; run check'
+nowant "M1 no DELETE-CANDIDATE planned when a lesson failed to load" '^DELETE-CANDIDATE'
+run "$R" prune --today $TODAY --apply; rc_is "M1 apply with unloadable lesson rc" 0
+if [ -f "$L/old-cand.md" ] && [ -f "$L/other-cand.md" ]; then ok "M1 nothing deleted when a lesson failed to load"; else bad "M1 nothing deleted" "$(ls "$L")"; fi
+# each load-failure kind also blocks deletes
+for kind in toolarge badutf8 hardlink symlink; do
+  newroot; mk lone-cand status=candidate evidence= created=2026-01-01 scope="a/**" body="Lone old candidate."
+  case $kind in
+    toolarge) { cat "$L/lone-cand.md"; head -c 5000 /dev/zero | tr '\0' 'x'; echo; } > "$L/big.md";;
+    badutf8) printf 'id: bu\n\xff\xfe\n' > "$L/bu.md";;
+    hardlink) mk hl-one scope="b/**"; ext=$(mktemp -d "$OF_TMP/ext.XXXXXX"); mv "$L/hl-one.md" "$ext/"; ln "$ext/hl-one.md" "$L/hl-one.md";;
+    symlink) ext=$(mktemp -d "$OF_TMP/ext.XXXXXX"); echo x > "$ext/t.md"; ln -s "$ext/t.md" "$L/sl.md";;
+  esac
+  run "$R" prune --today $TODAY --apply; rc_is "M1 $kind: apply rc" 0
+  if [ -f "$L/lone-cand.md" ]; then ok "M1 $kind: candidate kept"; else bad "M1 $kind" "deleted"; fi
+done
+# a directory named x.md is not a lesson and does not block or crash
+newroot; mk lone-cand status=candidate evidence= created=2026-01-01 scope="a/**" body="Lone old candidate."; mkdir "$L/x.md"
+run "$R" prune --today $TODAY --apply; rc_is "directory named x.md: rc" 0
+if [ -e "$L/lone-cand.md" ] && [ -d "$L/x.md" ]; then bad "directory x.md" "candidate survived"; else ok "directory named x.md ignored, candidate deleted"; fi
+nowant "directory named x.md: no traceback" 'Traceback|unexpected'
+# raw supersedes scan names are protected (unit)
+newroot; printf 'id: zz\nsupersedes:   old-cand\nbogus: 1\n---\n' > "$L/zz.md"; mk old-cand status=candidate evidence= created=2026-01-01
+PR=$R pyt "M1 raw scan finds supersedes in unloadable file" '
+d = os.path.join(os.environ["PR"], ".factory/memory/lessons")
+lessons, errs = m.load_store(d)
+unl = m.unloadable_files(d, lessons)
+assert [os.path.basename(p) for p in unl] == ["zz.md"], unl
+assert m.raw_supersedes(unl) == {"old-cand"}, m.raw_supersedes(unl)
+plan = m.plan_prune(lessons, errs, m.dt.date(2026, 12, 6), 60, unl)
+assert not [p for p in plan if p[0] == "DELETE-CANDIDATE"], plan
+'
+
+# L2: DEPRECATE re-reads and refuses when the file changed after load
+newroot; mk e-one expires=2026-12-01 scope="a/**" body="Expired rule for race test."
+PR=$R pyt "L2 concurrent edit before DEPRECATE is refused" '
+root = os.environ["PR"]; f = os.path.join(root, ".factory/memory/lessons/e-one.md")
+real = m.plan_change
+def racy(*a, **k):
+    out = real(*a, **k)
+    with open(f, "a") as fh: fh.write("\nedited concurrently\n")
+    return out
+m.plan_change = racy
+a = types.SimpleNamespace(apply=True, candidate_days=60)
+buf, err = io.StringIO(), io.StringIO()
+with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+    rc = m.cmd_prune(a, root, m.dt.date(2026, 12, 6))
+assert rc == 1, rc
+t = open(f).read()
+assert "status: active" in t and "edited concurrently" in t, t
+assert "changed" in err.getvalue(), err.getvalue()
+assert not [x for x in os.listdir(os.path.dirname(f)) if x.startswith(".")], os.listdir(os.path.dirname(f))
+'
+# L3: delete_candidate quarantine
+newroot; mk c-one status=candidate evidence= created=2026-01-01 scope="a/**" body="Candidate for delete race."
+PR=$R pyt "L3 content changed between load and delete: refuse, keep, no quarantine left" '
+d = os.path.join(os.environ["PR"], ".factory/memory/lessons")
+lessons, _ = m.load_store(d); l = lessons["c-one"]
+with open(l["path"], "a") as fh: fh.write("\nnew words\n")
+try: m.delete_candidate(d, l); raise SystemExit("deleted")
+except m.Bad: pass
+assert "new words" in open(l["path"]).read()
+assert os.listdir(d) == ["c-one.md"], os.listdir(d)
+'
+PR=$R pyt "L3 mismatch after quarantine rename restores the file, no .del left" '
+d = os.path.join(os.environ["PR"], ".factory/memory/lessons")
+lessons, _ = m.load_store(d); l = lessons["c-one"]; orig = open(l["path"]).read()
+real = m.read_file; n = [0]
+def fake(p, *a, **k):
+    if p.endswith(".del"): return "something else"
+    return real(p, *a, **k)
+m.read_file = fake
+try: m.delete_candidate(d, l); raise SystemExit("deleted")
+except m.Bad: pass
+m.read_file = real
+assert open(l["path"]).read() == orig
+assert os.listdir(d) == ["c-one.md"], os.listdir(d)
+'
+PR=$R pyt "L3 successful delete leaves nothing behind" '
+d = os.path.join(os.environ["PR"], ".factory/memory/lessons")
+lessons, _ = m.load_store(d); m.delete_candidate(d, lessons["c-one"])
+assert os.listdir(d) == [], os.listdir(d)
+'
+# L4: result over MAX_FILE is a clean per-file failure
+newroot
+mk big-one scope="a/**" expires=2026-12-01 body="$(rep 'a' 560)" evidence="$(rep 'e' 290)"
+python3 -I - "$L/big-one.md" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p).read().rstrip("\n")
+# pad the body's own trailing line so the file is 4090 bytes: under the cap, but not once a history line is added
+open(p, "w").write(t + "\n" + "\n" * 0 + "x" * (4090 - len(t.encode()) - 2) + "\n")
+PY
+mk ok-one scope="b/**" expires=2026-12-01 body="Small expired rule."
+run "$R" deprecate big-one --reason "retired" --today $TODAY; rc_is "L4 deprecate past 4096 bytes fails cleanly" 1
+want "L4 deprecate message mentions size" 'too large|limit|4096'
+nowant "L4 no traceback" 'Traceback|unexpected'
+if grep -q '^status: active' "$L/big-one.md"; then ok "L4 file untouched"; else bad "L4 file untouched" ""; fi
+run "$R" prune --today $TODAY --apply; rc_is "L4 prune: per-file failure exits 1" 1
+if grep -q '^status: deprecated' "$L/ok-one.md"; then ok "L4 prune continues with the next file"; else bad "L4 prune continues" ""; fi
+want "L4 prune names the failing file" 'error DEPRECATE big-one'
+if ls -a "$L" | grep -q '\.tmp$'; then bad "L4 no temp files" ""; else ok "L4 no temp files"; fi
+
+# L5: --apply guards
+newroot; mk c-one status=candidate evidence= created=2026-01-01 scope="a/**" body="Candidate for guard test."
+run "$R" prune --today 2999-01-01 --apply; rc_is "L5 --apply with future --today refused" 2
+run "$R" prune --today $TODAY --candidate-days 0 --apply; rc_is "L5 --apply --candidate-days 0 refused" 2
+run "$R" prune --today $TODAY --candidate-days 29 --apply; rc_is "L5 --apply --candidate-days 29 refused" 2
+if [ -f "$L/c-one.md" ]; then ok "L5 refused runs delete nothing"; else bad "L5 refused runs" "deleted"; fi
+run "$R" prune --today $TODAY --candidate-days 30 --apply; rc_is "L5 --candidate-days 30 allowed" 0
+if [ -f "$L/c-one.md" ]; then bad "L5 30 days deletes" "kept"; else ok "L5 30 days deletes old candidate"; fi
+newroot; mk c-one status=candidate evidence= created=2026-12-05 scope="a/**" body="Candidate for dry run."
+run "$R" prune --today 2999-01-01; rc_is "L5 dry run with future --today still allowed" 0
+run "$R" prune --today $TODAY --candidate-days 0; rc_is "L5 dry run --candidate-days 0 allowed" 0
+want "L5 dry run plans with 0 days" '^DELETE-CANDIDATE c-one'
+run "$R" prune --help; want "help documents the apply guards" 'at least 30'
+
+# L6: prune skips files whose stem is not a valid id or whose id differs
+newroot
+mk idx status=candidate evidence= created=2020-01-01 scope="a/**" body="Id mismatch candidate."
+sed -i 's/^id: idx/id: other-id/' "$L/idx.md"
+mk Upper status=candidate evidence= created=2020-01-01 scope="b/**" body="Uppercase stem candidate." file=Upper
+mk nl status=candidate evidence= created=2020-01-01 scope="c/**" body="Newline name candidate." file=$'nl\nx'
+mk good-one status=candidate evidence= created=2020-01-01 scope="d/**" body="Normal old candidate."
+run "$R" prune --today $TODAY --apply; rc_is "L6 apply rc" 0
+want "L6 id mismatch is a SKIP" '^SKIP idx'
+want "L6 invalid stem is a SKIP" "^SKIP 'Upper'"
+want "L6 newline name is a SKIP, escaped" "^SKIP 'nl.nx'"
+if [ -f "$L/idx.md" ] && [ -f "$L/Upper.md" ] && [ -f "$L/nl"$'\n'"x.md" ]; then ok "L6 skipped files kept"; else bad "L6 kept" "$(ls "$L")"; fi
+if [ -e "$L/good-one.md" ]; then bad "L6 normal candidate still deleted" "kept"; else ok "L6 normal candidate still deleted"; fi
+if [ "$(grep -c . <<<"$OUT")" -le 8 ]; then ok "L6 newline name stays one line"; else bad "L6 one line" "$OUT"; fi
+
+# L7: supersedes chains settle in one run
+newroot
+mk ch-a status=candidate evidence= created=2026-01-01 scope="a/**" body="Chain head candidate." supersedes=ch-b
+mk ch-b status=candidate evidence= created=2026-01-01 scope="b/**" body="Chain middle candidate." supersedes=ch-c
+mk ch-c status=candidate evidence= created=2026-01-01 scope="c/**" body="Chain tail candidate."
+mk keep-t status=candidate evidence= created=2026-01-01 scope="d/**" body="Candidate named by an active one."
+mk keep-r scope="e/**" body="Active lesson naming the candidate." supersedes=keep-t
+run "$R" prune --today $TODAY; want "L7 plan deletes whole chain" '^DELETE-CANDIDATE ch-c'
+run "$R" prune --today $TODAY --apply; rc_is "L7 apply rc" 0
+if [ -e "$L/ch-a.md" ] || [ -e "$L/ch-b.md" ] || [ -e "$L/ch-c.md" ]; then bad "L7 chain settled in one run" "$(ls "$L")"; else ok "L7 chain settled in one run"; fi
+if [ -f "$L/keep-t.md" ]; then ok "L7 candidate named by surviving lesson kept"; else bad "L7 keep-t" "deleted"; fi
+run "$R" prune --today $TODAY --apply; nowant "L7 second run has nothing to delete" '^DELETE-CANDIDATE'
+# a cycle is never deleted
+newroot
+mk cy-a status=candidate evidence= created=2026-01-01 scope="a/**" body="Cycle a candidate." supersedes=cy-b
+mk cy-b status=candidate evidence= created=2026-01-01 scope="b/**" body="Cycle b candidate." supersedes=cy-a
+run "$R" prune --today $TODAY --apply; rc_is "L7 cycle rc" 0
+if [ -f "$L/cy-a.md" ] && [ -f "$L/cy-b.md" ]; then ok "L7 cycle kept"; else bad "L7 cycle" "$(ls "$L")"; fi
+
+# L8: a failing print after success is not counted as a file error
+newroot; mk c-one status=candidate evidence= created=2026-01-01 scope="a/**" body="Candidate for print test."
+PR=$R pyt "L8 print failure is not counted as a per-file error" '
+root = os.environ["PR"]
+class W:
+    def write(self, s):
+        if s.startswith("done"): raise OSError("pipe closed")
+        return len(s)
+    def flush(self): pass
+a = types.SimpleNamespace(apply=True, candidate_days=60)
+err = io.StringIO()
+try:
+    with contextlib.redirect_stdout(W()), contextlib.redirect_stderr(err):
+        m.cmd_prune(a, root, m.dt.date(2026, 12, 6))
+except OSError: pass
+assert "error DELETE-CANDIDATE" not in err.getvalue(), err.getvalue()
+'
+
+# INFO 9: unparseable and future dates are REVIEW lines
+newroot
+mk bad-exp expires=2026-13-45 scope="a/**" body="Active with a malformed expiry."
+mk bad-cre status=candidate evidence= created=2026-02-30 scope="b/**" body="Candidate with a malformed created."
+mk fut-cre status=candidate evidence= created=2027-01-01 scope="c/**" body="Candidate created in the future."
+mk fine status=candidate evidence= created=2026-12-05 scope="d/**" body="Fresh candidate."
+run "$R" prune --today $TODAY --apply; rc_is "INFO9 malformed dates: apply rc" 0
+want "INFO9 malformed expires is REVIEW" '^REVIEW bad-exp.*not a valid date'
+want "INFO9 malformed created is REVIEW" '^REVIEW bad-cre.*not a valid date'
+want "INFO9 future created is REVIEW" '^REVIEW fut-cre.*future'
+nowant "INFO9 fine lesson not listed" 'fine'
+if [ -f "$L/bad-exp.md" ] && [ -f "$L/bad-cre.md" ] && [ -f "$L/fut-cre.md" ]; then ok "INFO9 REVIEW lessons untouched"; else bad "INFO9 untouched" ""; fi
+
+# INFO 10: stats --json drops stems that fail the id rule
+newroot; mk a-one; mk q status=candidate evidence= created=2020-01-01 file=$'bad\xe2\x80\xaeid'
+runo "$R" stats --json --today $TODAY
+printf '%s' "$OUT" | python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["stale_candidates"] == [], d["stale_candidates"]
+assert d["expiring_14d"] == [], d' && ok "stats --json drops invalid stems from id lists" || bad "stats --json invalid stems" "$OUT"
+# INFO 11 (old behaviour kept): text-mode stats error goes to stdout
+newroot; rm -r "$R/.factory"; ln -s /nonexistent "$R/.factory"
+runo "$R" stats --today $TODAY; if [ "$RC" = 1 ] && grep -q '^error' <<<"$OUT"; then ok "stats text error on stdout, rc 1"; else bad "stats text error" "rc=$RC $OUT"; fi
+run "$R" stats --json --today $TODAY >/dev/null; FACTORY_MEMORY_ROOT=$R python3 -I "$S" stats --json --today $TODAY 2>/dev/null | grep -q . && bad "stats --json error stays off stdout" "" || ok "stats --json error stays off stdout"
+
+# date overflow in check and brief
+newroot; mk hyp kind=hypothesis created=9999-12-31 expires=9999-12-31 status=candidate evidence=
+run "$R" check --today $TODAY; rc_is "overflow: created 9999-12-31 is an error, not a crash" 1
+nowant "overflow: no traceback" 'Traceback|unexpected|Overflow'
+want "overflow: reported as bad date" 'created'
+newroot; mk hyp kind=hypothesis created=9999-12-31 expires=9999-12-31; mk a-one scope="a/**"
+run "$R" brief --path a/x.rs --today $TODAY; rc_is "overflow: brief survives" 0
+want "overflow: brief still briefs the good lesson" 'a-one'
+run "$R" check --today 9999-12-31; nowant "overflow: --today 9999 no traceback" 'Traceback|Overflow'
+
 echo "---- $n_ok ok, $n_fail failed"
 exit "$fail"

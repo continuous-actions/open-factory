@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Run each task with and without the kit through headless `claude -p`, grade, append to results.jsonl.
 Usage: run_models.py [--reps N] [--max-turns N] [--max-budget-usd X] [--tasks a,b] [--out results.jsonl] [--model M]
-Requires `claude` signed in or ANTHROPIC_API_KEY. Everything runs in throwaway temp dirs."""
+Requires `claude` signed in or ANTHROPIC_API_KEY. Everything runs in throwaway temp dirs.
+A row gets `"infra": true` (and is not graded) only when the CLI produced neither a `result` nor an `assistant`
+event (auth or startup failure). Any run with agent activity is graded; a grader crash leaves `grade_error`
+on a kept row, never `infra`."""
 import argparse, json, os, pathlib, shutil, subprocess, sys, tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -14,6 +17,15 @@ a = ap.parse_args()
 names = a.tasks.split(",") if a.tasks else sorted(p.name for p in (HERE / "tasks").iterdir() if p.is_dir())
 VER = subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()
 SHA = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+def has_activity(path):
+    try:
+        for line in open(path, errors="replace"):
+            try: ev = json.loads(line)
+            except (ValueError, RecursionError): continue
+            if isinstance(ev, dict) and ev.get("type") in ("result", "assistant"): return True
+    except OSError:
+        pass
+    return False
 sh = lambda *c, **k: subprocess.run(c, check=True, capture_output=True, text=True, **k)
 for rep in range(a.reps):
     for name in names:
@@ -41,11 +53,14 @@ for rep in range(a.reps):
             except subprocess.TimeoutExpired:
                 row.update(exit=-1, stderr="agent timeout")
             g = None
-            try:
-                g = subprocess.run([sys.executable, "-I", str(HERE / "lib/grade.py"), str(task), str(work), str(tr)],
-                                   capture_output=True, text=True, timeout=900)
-                row.update(json.loads(g.stdout))
-            except (ValueError, subprocess.TimeoutExpired):
-                row["grade_error"] = (g.stderr[-300:] if g else "grade timeout")
+            if not has_activity(tr):
+                row["infra"] = True      # the CLI never started a session: nothing to grade, nothing to excuse
+            else:
+                try:
+                    g = subprocess.run([sys.executable, "-I", str(HERE / "lib/grade.py"), str(task), str(work), str(tr)],
+                                       capture_output=True, text=True, timeout=900)
+                    row.update(json.loads(g.stdout))
+                except (ValueError, subprocess.TimeoutExpired):
+                    row["grade_error"] = (g.stderr[-300:] if g else "grade timeout")
             open(a.out, "a").write(json.dumps(row) + "\n"); print(row, flush=True)
             shutil.rmtree(work, ignore_errors=True)

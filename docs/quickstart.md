@@ -54,7 +54,7 @@ Delete only what the installer printed as `installed`, never what it printed as 
 
 - `AGENTS.md`, `scripts/factory-check.sh`, and `.agents/open-factory.md` if the installer wrote it
 - For non-Claude tools: `.agents/skills/` (the seven skills `understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `learn`, `address-review`, `land-pr`), `.agents/hooks/`, and `rules-src/` (Codex, Gemini)
-- Claude Code: `CLAUDE.md`, `.claude/settings.json` (if you had your own, remove only the kit's entries; restore from `.factory-backup`), `.claude/hooks/` (three scripts), the eight agents, six skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
+- Claude Code: `CLAUDE.md`, `.claude/settings.json` (if you had your own, remove only the kit's entries; restore from `.factory-backup`), `.claude/hooks/` (three scripts), the eight agents, seven skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
 - Codex: the eight files in `.codex/agents/` and `.codex/hooks.json`
 - Cursor: the two files in `.cursor/rules/`, the eight files in `.cursor/agents/` and `.cursor/hooks.json`
 - Gemini CLI: `GEMINI.md`, the eight files in `.gemini/agents/` and `.gemini/settings.json`

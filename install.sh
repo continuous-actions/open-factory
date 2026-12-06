@@ -25,10 +25,12 @@ manifest=.open-factory/manifest.json
 old_manifest="$dst/$manifest"
 sha256() { # hash with CR bytes removed, so a checkout with other line endings still matches
   if command -v sha256sum >/dev/null 2>&1; then tr -d '\r' < "$1" | sha256sum | cut -d' ' -f1; else tr -d '\r' < "$1" | shasum -a 256 | cut -d' ' -f1; fi; }
-old_hash() { [ -f "$old_manifest" ] || return 0; { grep -F "    \"$1\": \"" "$old_manifest" || true; } | head -1 | sed 's/.*": "\([0-9a-f]*\)".*/\1/'; }
-manifest_files() { [ -f "$old_manifest" ] && sed -n 's/^    "\([^"]*\)": "\([0-9a-f]*\)",\{0,1\}$/\1 \2/p' "$old_manifest"; return 0; }
-old_settings_mode="$(sed -n 's/^  "settings": "\([a-z]*\)",$/\1/p' "$old_manifest" 2>/dev/null | head -1 || true)"
-manifest_links() { [ -f "$old_manifest" ] && sed -n 's/^    "\([^"]*:[a-z]*\)",\{0,1\}$/\1/p' "$old_manifest"; return 0; }
+old_hash() { [ -f "$old_manifest" ] || return 0; { tr -d '\r' < "$old_manifest" | grep -F "    \"$1\": \"" || true; } | head -1 | sed 's/.*": "\([0-9a-f]*\)".*/\1/'; }
+# the manifest may have CRLF line endings (a Windows checkout, or install.ps1 on another platform): strip CR before parsing
+manifest_files() { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^    "\([^"]*\)": "\([0-9a-f]*\)",\{0,1\}$/\1 \2/p'; return 0; }
+old_settings_mode="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^  "settings": "\([a-z]*\)",$/\1/p' | head -1; } || true)"
+old_gitignore="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^  "gitignore": \(.*\)$/\1/p' | head -1 | tr -d '"'; } || true)"   # created | appended | true (older installers) | false
+manifest_links() { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^    "\([^"]*:[a-z]*\)",\{0,1\}$/\1/p'; return 0; }
 
 # Never write through a symlink that leads outside the target: a cloned repo could plant one (for example
 # .claude/settings.json.factory-backup -> ~/.bashrc). A symlink that stays inside the target is fine.
@@ -50,7 +52,7 @@ safe_write() { # target-relative path; true when its nearest existing ancestor (
 # Only paths the kit itself installs are ever removed, and never anything inside a .git folder (any case).
 valid_rel() {
   case "$1" in ""|/*|*..*|*\\*|*//*) return 1;; esac
-  case "/$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')/" in */.git/*) return 1;; esac
+  case "/$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')/" in */.git/*|*/.git.*/*|*/.git\ */*|*/git~[0-9]*/*) return 1;; esac   # also Windows spellings of .git (trailing dot or space, 8.3 short name)
   case "$1" in
     AGENTS.md|CLAUDE.md|GEMINI.md|.agents/*|.claude/*|.codex/*|.cursor/*|.gemini/*|rules-src/*) ;;
     .github/instructions/*|.github/agents/*|.github/hooks/*|.github/workflows/factory.yml) ;;
@@ -59,20 +61,36 @@ valid_rel() {
   esac
   return 0
 }
+parent_ok() { # the entry's parent folder must resolve to exactly $real/<folder>: a symlinked folder inside the target (.claude/x -> ../.git) must not redirect it
+  local d r; d="$(dirname "$1")"
+  [ -d "$dst/$d" ] || return 1
+  r="$(resolve "$dst/$d")" || return 1
+  if [ "$d" = . ]; then [ "$r" = "$real" ]; else [ "$r" = "$real/$d" ]; fi
+}
+settings_bk=.claude/settings.json.factory-backup
+merged_without_backup() { # we merged the kit into your settings.json, but the backup of your original is gone: there is nothing to restore
+  [ "$old_settings_mode" = merged ] || return 1
+  ! { [ -f "$dst/$settings_bk" ] && [ ! -L "$dst/$settings_bk" ] && safe_write "$settings_bk"; }
+}
 if [ "$uninstall" = 1 ]; then
   [ -f "$old_manifest" ] || { echo "nothing to uninstall: $manifest not found in $dst (installed by an older installer? remove the kit files by hand)" >&2; exit 1; }
   safe_write "$manifest" && [ ! -L "$old_manifest" ] || { echo "refusing to uninstall: $manifest is, or sits inside, a symlink that leaves the target" >&2; exit 1; }
   removed=0; kept_any=0; keep_claude_hooks=0; keep_agent_hooks=0
   # a modified hook config that we keep still runs the guard scripts, so those stay too
   while read -r p h; do
-    valid_rel "$p" && safe_write "$p" && [ -f "$dst/$p" ] && [ ! -L "$dst/$p" ] && [ "$(sha256 "$dst/$p")" != "$h" ] || continue
+    valid_rel "$p" && safe_write "$p" && [ -f "$dst/$p" ] && [ ! -L "$dst/$p" ] && parent_ok "$p" || continue
+    [ "$(sha256 "$dst/$p")" != "$h" ] || { [ "$p" = .claude/settings.json ] && merged_without_backup; } || continue
     case "$p" in .claude/settings.json) keep_claude_hooks=1;; .codex/hooks.json|.cursor/hooks.json|.gemini/settings.json|.github/hooks/open-factory.json) keep_agent_hooks=1;; esac
   done < <(manifest_files)
   while read -r p h; do
     if ! valid_rel "$p" || ! safe_write "$p"; then echo "ignored manifest entry '$p' (not a safe path inside the target)" >&2; continue; fi
     f="$dst/$p"
     [ -e "$f" ] || [ -L "$f" ] || continue
+    if ! parent_ok "$p"; then echo "ignored manifest entry '$p' (its folder is a symlink)" >&2; continue; fi
     if [ -L "$f" ] || [ ! -f "$f" ] || [ "$(sha256 "$f")" != "$h" ]; then echo "kept $p (modified since install)"; kept_any=1; continue; fi
+    if [ "$p" = .claude/settings.json ] && merged_without_backup; then
+      echo "kept $p (kit hooks were merged into your settings and the backup of your original is missing, so there is nothing to restore)"; kept_any=1; continue
+    fi
     if { [ "$keep_claude_hooks" = 1 ] && case "$p" in .claude/hooks/*) true;; *) false;; esac; } || { [ "$keep_agent_hooks" = 1 ] && case "$p" in .agents/hooks/*) true;; *) false;; esac; }; then
       echo "kept $p (still run by a hook config you modified)"; kept_any=1; continue
     fi
@@ -93,9 +111,9 @@ if [ "$uninstall" = 1 ]; then
       for(i=1;i<=NR;i++)if(i<s||i>e)print r[i]}' "$f" > "$tmp"; fi
     cp "$tmp" "$f"; rm -f "$tmp"; echo "unlinked $lf from the kit contract"
   done < <(manifest_links)
-  if grep -qF '"gitignore": true' "$old_manifest" && [ -f "$dst/.gitignore" ] && [ ! -L "$dst/.gitignore" ] && safe_write .gitignore; then
+  if case "$old_gitignore" in created|appended|true) true;; *) false;; esac && [ -f "$dst/.gitignore" ] && [ ! -L "$dst/.gitignore" ] && safe_write .gitignore; then
     tmp="$(mktemp)"; awk '{l=$0; sub(/\r$/,"",l)} l!=".claude/settings.local.json"' "$dst/.gitignore" > "$tmp"; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp"
-    [ -s "$dst/.gitignore" ] || { rm -f "$dst/.gitignore"; echo "removed empty .gitignore"; }
+    [ -s "$dst/.gitignore" ] || [ "$old_gitignore" != created ] || { rm -f "$dst/.gitignore"; echo "removed empty .gitignore"; }
   fi
   rm -f "$old_manifest"; rmdir "$dst/.open-factory" 2>/dev/null || true
   echo "Uninstalled: removed $removed unmodified kit file(s)."
@@ -119,8 +137,9 @@ done
 refuse() { warn "$1 is, or sits inside, a symlink that points outside the target, so the installer did not write it"; echo "skipped $1 (symlink leads outside the target)"; }
 has() { local t; for t in "${tool_list[@]}"; do [ "$t" = "$1" ] && return 0; done; return 1; }
 
-new_entries="$(mktemp)"; new_links="$(mktemp)"; gi_added=0
-trap 'rm -f "$new_entries" "$new_links"' EXIT
+new_entries="$(mktemp)"; new_links="$(mktemp)"; sorted_entries="$(mktemp)"; sorted_links="$(mktemp)"
+gi_state=""   # created: the installer made .gitignore; appended: it added a line to yours
+trap 'rm -f "$new_entries" "$new_links" "$sorted_entries" "$sorted_links"' EXIT
 record() { printf '%s %s\n' "$1" "$2" >> "$new_entries"; }
 copy() { # kit-relative source path, target-relative path
   local rel="$1" out="$dst/$2" want old have
@@ -224,6 +243,18 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one
       fi
       rm -f "$tmp"; return
     fi
+    if [ "$mode" = merged ]; then
+      # we merged it into your original but the backup is gone: never replace it with the bare kit file. Re-merge in
+      # place, keep the old hash (so uninstall keeps the file) and say so.
+      tmp="$(mktemp)"
+      if merge_json "$ex" "$kit" > "$tmp" 2>/dev/null; then
+        if cmp -s "$tmp" "$ex"; then echo "unchanged .claude/settings.json"; else cp "$tmp" "$ex"; echo "updated .claude/settings.json (kit hooks and deny rules re-merged in place)"; fi
+      fi
+      rm -f "$tmp"
+      record .claude/settings.json "$old"; settings_mode=merged
+      warn ".claude/settings.json.factory-backup is missing, so the kit's settings were re-merged into your current .claude/settings.json and uninstall will keep that file (nothing to restore)."
+      return
+    fi
     if cmp -s "$kit" "$ex"; then echo "unchanged .claude/settings.json"; else cp "$kit" "$ex"; echo "updated .claude/settings.json"; fi
     record .claude/settings.json "$(sha256 "$ex")"; settings_mode=copied; return
   fi
@@ -236,7 +267,8 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one
       # A file you edited since install is merged but keeps its old hash, so uninstall keeps both it and the backup.
       local fresh=0
       # keep the backup of your original: never replace it with a file that already carries kit hooks
-      if [ ! -e "$bk" ]; then cp "$ex" "$bk"; fresh=1; fi
+      # and never take one of a file the kit installed itself (a recorded hash): that backup would hold the kit's own hooks
+      if [ ! -e "$bk" ] && [ -z "$old" ]; then cp "$ex" "$bk"; fresh=1; fi
       cp "$tmp" "$ex"
       if [ "$fresh" = 1 ]; then record .claude/settings.json "$(sha256 "$ex")"; settings_mode=merged; fi
       echo "merged kit hooks and deny rules into .claude/settings.json (backup: .claude/settings.json.factory-backup)"; fi
@@ -268,8 +300,11 @@ if has claude; then
   for h in "$dst"/.claude/hooks/*.sh; do safe_exec ".claude/hooks/${h##*/}"; done
   if ! safe_write .gitignore; then refuse .gitignore
   else
+    gi_existed=0; [ -e "$dst/.gitignore" ] && gi_existed=1
     touch "$dst/.gitignore"
-    if ! has_line "$dst/.gitignore" '.claude/settings.local.json'; then append_line "$dst/.gitignore" '.claude/settings.local.json'; gi_added=1; fi
+    if ! has_line "$dst/.gitignore" '.claude/settings.local.json'; then
+      append_line "$dst/.gitignore" '.claude/settings.local.json'; if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi
+    fi
   fi
 fi
 has codex   && copy_tree dist/codex/.codex ".codex/"
@@ -304,25 +339,24 @@ fi
 
 # Manifest: what this installer wrote (kit version, tools, content hashes), merged with what earlier runs recorded.
 kit_version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$src/.claude-plugin/plugin.json" 2>/dev/null | head -1)"
-old_tools="$(sed -n 's/^  "tools": "\(.*\)",$/\1/p' "$old_manifest" 2>/dev/null || true)"
+old_tools="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^  "tools": "\(.*\)",$/\1/p'; } || true)"
 all_tools=""; for t in claude codex cursor gemini copilot; do
   if has "$t" || case ",$old_tools," in *",$t,"*) true;; *) false;; esac; then all_tools="$all_tools,$t"; fi
 done; all_tools="${all_tools#,}"
-{ cat "$new_entries"; manifest_files; } | LC_ALL=C sort -k1,1 -s | awk '!seen[$1]++' > "$new_entries.sorted"
-{ cat "$new_links"; manifest_links; } | LC_ALL=C sort -u > "$new_links.sorted"
-grep -qF '"gitignore": true' "$old_manifest" 2>/dev/null && gi_added=1
+{ cat "$new_entries"; manifest_files; } | LC_ALL=C sort -k1,1 -s | awk '!seen[$1]++' > "$sorted_entries"
+{ cat "$new_links"; manifest_links; } | LC_ALL=C sort -u > "$sorted_links"
+if [ -z "$gi_state" ]; then case "$old_gitignore" in created) gi_state=created;; appended|true) gi_state=appended;; esac; fi
 if safe_write "$manifest"; then
   mkdir -p "$dst/.open-factory"
   mtmp="$(mktemp "$dst/.open-factory/manifest.XXXXXX")"
   {
     printf '{\n  "kit": "open-factory",\n  "version": "%s",\n  "tools": "%s",\n  "settings": "%s",\n  "files": {\n' "$kit_version" "$all_tools" "${settings_mode:-${old_settings_mode:-none}}"
-    awk 'NR>1{printf ",\n"} {printf "    \"%s\": \"%s\"", $1, $2} END{if(NR)printf "\n"}' "$new_entries.sorted"
+    awk 'NR>1{printf ",\n"} {printf "    \"%s\": \"%s\"", $1, $2} END{if(NR)printf "\n"}' "$sorted_entries"
     printf '  },\n  "links": ['
-    if [ -s "$new_links.sorted" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$new_links.sorted"; fi
-    printf '],\n  "gitignore": %s\n}\n' "$([ "$gi_added" = 1 ] && echo true || echo false)"
+    if [ -s "$sorted_links" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$sorted_links"; fi
+    printf '],\n  "gitignore": %s\n}\n' "$([ -n "$gi_state" ] && echo "\"$gi_state\"" || echo false)"
   } > "$mtmp" && chmod 644 "$mtmp" && mv "$mtmp" "$dst/$manifest"
 fi
-rm -f "$new_entries.sorted" "$new_links.sorted"
 
 for f in "${conflicts[@]:-}"; do
   case "$f" in

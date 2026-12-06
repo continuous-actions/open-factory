@@ -54,9 +54,9 @@ done
 
 # brownfield settings.json: same-kit re-run, changed-kit update, and edit then update then uninstall
 for ps in "${shells[@]}"; do
-  for scen in rerun update edit; do
+  for scen in rerun update edit nobackup kitedit; do
     name="$ps/brownfield/$scen"
-    a=$(mktemp -d); b=$(mktemp -d); setup mine "$a"; setup mine "$b"
+    a=$(mktemp -d); b=$(mktemp -d); fxs=mine; [ "$scen" = kitedit ] && fxs=plain; setup "$fxs" "$a"; setup "$fxs" "$b"
     step() {
       local label="$1"; shift
       sh_run "$KA" "$@" "$a"; ra=$?
@@ -72,6 +72,12 @@ for ps in "${shells[@]}"; do
       edit)
         for t in "$a" "$b"; do jq '.permissions.allow = ["Bash(ls)"]' "$t/.claude/settings.json" > "$tmp/e.json" && cp "$tmp/e.json" "$t/.claude/settings.json"; done
         KA="$k2"; KB="$k2"; step "update after a settings edit" --tool claude;;
+      nobackup)
+        rm -f "$a/.claude/settings.json.factory-backup" "$b/.claude/settings.json.factory-backup"
+        step "re-run after the backup went missing" --tool claude;;
+      kitedit) # you edit the kit's own settings.json, then re-run: no backup of the kit's own hooks
+        for t in "$a" "$b"; do jq '.permissions.allow = ["Bash(ls)"]' "$t/.claude/settings.json" > "$tmp/e.json" && cp "$tmp/e.json" "$t/.claude/settings.json"; done
+        step "re-run after editing the kit's settings.json" --tool claude;;
     esac
     KA="$kit"; KB="$kit"
     step "uninstall" --uninstall

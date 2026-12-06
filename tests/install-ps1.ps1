@@ -319,5 +319,58 @@ Check 'uninstall keeps a BOM and non-UTF-8 bytes' ([System.Linq.Enumerable]::Seq
 $ge = NewDir; & $inst $ge --tool claude *>&1 | Out-Null; & $inst $ge -Uninstall *>&1 | Out-Null
 Check 'uninstall removes the .gitignore the installer created' (-not (Test-Path -LiteralPath (Join-Path $ge '.gitignore')))
 
+# brownfield settings.json whose backup went missing: re-run and uninstall keep your merged settings
+$y4 = New-Brown 'y4'; $y4s = Join-Path $y4 '.claude\settings.json'
+Remove-Item -LiteralPath "$y4s.factory-backup" -Force
+$y4out = & $inst $y4 --tool claude *>&1 | Out-String
+Check 're-run without the backup keeps your merged settings and warns' ((Test-Keeps $y4s) -and $y4out.Contains('factory-backup is missing'))
+$y4out = & $inst $y4 -Uninstall *>&1 | Out-String
+Check 'uninstall without the backup keeps settings.json and the guard scripts it runs' ((Test-Keeps $y4s) -and (Test-Path -LiteralPath (Join-Path $y4 '.claude\hooks\secret-guard.sh')) -and $y4out.Contains('kept .claude/settings.json'))
+
+# you edit the kit's own settings.json, re-run, uninstall: no backup of kit hooks, no dangling hooks
+$y5 = NewDir; & $inst $y5 --tool claude *>&1 | Out-Null; $y5s = Join-Path $y5 '.claude\settings.json'
+$j5 = Get-Content -LiteralPath $y5s -Raw | ConvertFrom-Json
+$j5 | Add-Member -NotePropertyName extraSetting -NotePropertyValue 'mine'
+[System.IO.File]::WriteAllText($y5s, ($j5 | ConvertTo-Json -Depth 20))
+& $inst $y5 --tool claude *>&1 | Out-Null
+Check 're-run after editing the kit settings.json takes no backup' (-not (Test-Path -LiteralPath "$y5s.factory-backup"))
+& $inst $y5 -Uninstall *>&1 | Out-Null
+$dangling = $false
+foreach ($c in @((Get-Content -LiteralPath $y5s -Raw | ConvertFrom-Json).hooks.PSObject.Properties | ForEach-Object { $_.Value } | ForEach-Object { $_.hooks } | ForEach-Object { $_.command })) {
+  if ($c -match 'hooks/([A-Za-z0-9_-]+\.sh)' -and -not (Test-Path -LiteralPath (Join-Path $y5 ('.claude\hooks\' + $Matches[1])))) { $dangling = $true }
+}
+Check 'uninstall after that leaves no dangling hook and keeps your edit' ((-not $dangling) -and (Get-Content -LiteralPath $y5s -Raw).Contains('extraSetting'))
+
+# a symlinked folder inside the target cannot lead a manifest entry into .git; Windows spellings of .git are refused
+$sl = NewDir; New-Item -ItemType Directory (Join-Path $sl '.open-factory'), (Join-Path $sl '.git'), (Join-Path $sl '.claude'), (Join-Path $sl '.claude\GIT~1'), (Join-Path $sl '.claude\.git.') | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $sl '.git\HEAD'), "head`n"); [System.IO.File]::WriteAllText((Join-Path $sl '.claude\GIT~1\HEAD'), "x`n"); [System.IO.File]::WriteAllText((Join-Path $sl '.claude\.git.\HEAD'), "x`n")
+$linked = $false
+try { New-Item -ItemType SymbolicLink -Path (Join-Path $sl '.claude\x') -Target (Join-Path $sl '.git') -ErrorAction Stop | Out-Null; $linked = $true } catch { Write-Host 'skip  symlink creation needs privileges here' }
+$hh = (Get-FileHash -LiteralPath (Join-Path $sl '.git\HEAD') -Algorithm SHA256).Hash.ToLowerInvariant()
+$xh = (Get-FileHash -LiteralPath (Join-Path $sl '.claude\GIT~1\HEAD') -Algorithm SHA256).Hash.ToLowerInvariant()
+[System.IO.File]::WriteAllText((Join-Path $sl '.open-factory\manifest.json'), "{`n  `"kit`": `"open-factory`",`n  `"files`": {`n    `".claude/.git./HEAD`": `"$xh`",`n    `".claude/GIT~1/HEAD`": `"$xh`",`n    `".claude/x/HEAD`": `"$hh`"`n  },`n  `"links`": [],`n  `"gitignore`": false`n}`n")
+$null = RunU $sl
+Check 'uninstall refuses Windows spellings of .git' ((Test-Path -LiteralPath (Join-Path $sl '.claude\GIT~1\HEAD')) -and (Test-Path -LiteralPath (Join-Path $sl '.claude\.git.\HEAD')))
+if ($linked) { Check 'uninstall does not follow an in-target symlinked folder into .git' (Test-Path -LiteralPath (Join-Path $sl '.git\HEAD')) }
+
+# a CRLF manifest is read the same way
+$cr = NewDir; & $inst $cr --tool claude *>&1 | Out-Null
+$crm = Join-Path $cr '.open-factory\manifest.json'
+[System.IO.File]::WriteAllText($crm, ([System.IO.File]::ReadAllText($crm) -replace "`r?`n", "`r`n"))
+& $inst $cr --tool claude *>&1 | Out-Null
+Check 're-run with a CRLF manifest creates no .factory-new' (@(Get-ChildItem -LiteralPath $cr -Recurse -Force -Filter '*.factory-new').Count -eq 0)
+[System.IO.File]::WriteAllText($crm, ([System.IO.File]::ReadAllText($crm) -replace "`r?`n", "`r`n"))
+$null = RunU $cr
+Check 'uninstall with a CRLF manifest removes the kit files' (-not (Test-Path -LiteralPath (Join-Path $cr 'AGENTS.md'))) 
+
+# only a .gitignore the installer created is deleted when empty
+$g1 = NewDir; [System.IO.File]::WriteAllBytes((Join-Path $g1 '.gitignore'), [byte[]]@())
+& $inst $g1 --tool claude *>&1 | Out-Null
+Check 'manifest says the .gitignore was appended to' ([System.IO.File]::ReadAllText((Join-Path $g1 '.open-factory\manifest.json')).Contains('"gitignore": "appended"'))
+& $inst $g1 -Uninstall *>&1 | Out-Null
+Check 'uninstall keeps an empty .gitignore that was yours' ((Test-Path -LiteralPath (Join-Path $g1 '.gitignore')) -and (Get-Item -LiteralPath (Join-Path $g1 '.gitignore')).Length -eq 0)
+$g2 = NewDir; & $inst $g2 --tool claude *>&1 | Out-Null; & $inst $g2 --tool claude *>&1 | Out-Null
+Check 'manifest keeps gitignore created across a re-run' ([System.IO.File]::ReadAllText((Join-Path $g2 '.open-factory\manifest.json')).Contains('"gitignore": "created"'))
+
 if ($script:fail) { exit 1 }
 exit 0

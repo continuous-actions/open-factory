@@ -158,4 +158,53 @@ chk "uninstall removes the .gitignore the installer created" '[ ! -e "$d/.gitign
 d="$tmp/zz"; mkdir -p "$d"; inst --tool codex "$d" >/dev/null 2>&1; rm -f "$d/AGENTS.md"; mkdir "$d/AGENTS.md"
 inst --uninstall "$d" >/dev/null 2>&1; rc=$?
 chk "a directory in place of a kit file does not abort uninstall" '[ "$rc" = 0 ] && [ ! -e "$d/.open-factory" ]'
+
+# 13. brownfield settings.json whose backup went missing: re-run and uninstall must not lose your merged settings
+mk y4
+rm -f "$d/.claude/settings.json.factory-backup"
+cp "$d/.claude/settings.json" "$tmp/y4.m"
+out=$(inst --tool claude "$d" 2>&1)
+chk "re-run without the backup keeps your merged settings and warns" 'keeps "$d/.claude/settings.json" && echo "$out" | grep -q "factory-backup is missing"'
+out=$(inst --uninstall "$d" 2>&1)
+chk "uninstall without the backup keeps settings.json and the guard scripts it runs" 'keeps "$d/.claude/settings.json" && [ -f "$d/.claude/hooks/secret-guard.sh" ] && echo "$out" | grep -q "kept .claude/settings.json"'
+
+# 14. you edit the kit's own settings.json, re-run, uninstall: no backup of kit hooks, no dangling hooks
+d="$tmp/y5"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1
+jq '.permissions.allow += ["Bash(ls)"]' "$d/.claude/settings.json" > "$tmp/y5.s" && cp "$tmp/y5.s" "$d/.claude/settings.json"
+inst --tool claude "$d" >/dev/null 2>&1
+chk "re-run after editing the kit's own settings.json takes no backup" '[ ! -e "$d/.claude/settings.json.factory-backup" ]'
+inst --uninstall "$d" >/dev/null 2>&1
+# every hook command settings.json still names must exist
+# shellcheck disable=SC2329
+no_dangling() { [ ! -f "$d/.claude/settings.json" ] || jq -r '.hooks[]?[]?.hooks[]?.command' "$d/.claude/settings.json" | sed 's/^[^"]*"\?\$CLAUDE_PROJECT_DIR"\?\///; s/"$//' | while read -r c; do [ -e "$d/${c%% *}" ] || exit 1; done; }
+chk "uninstall after that leaves no dangling hook" 'no_dangling'
+chk "uninstall keeps your edited settings.json" 'jq -e ".permissions.allow | index(\"Bash(ls)\")" "$d/.claude/settings.json" >/dev/null'
+
+# 15. a symlinked folder inside the target cannot lead a manifest entry into .git
+d="$tmp/l/proj"; mkdir -p "$d/.open-factory" "$d/.git" "$d/.claude"; echo head > "$d/.git/HEAD"; ln -s ../.git "$d/.claude/x"
+printf '{\n  "kit": "open-factory",\n  "files": {\n    ".claude/x/HEAD": "%s"\n  },\n  "links": [],\n  "gitignore": false\n}\n' "$(sha256sum "$d/.git/HEAD" | cut -d' ' -f1)" > "$d/.open-factory/manifest.json"
+inst --uninstall "$d" >/dev/null 2>&1
+chk "uninstall does not follow an in-target symlinked folder into .git" '[ "$(cat "$d/.git/HEAD")" = head ]'
+d="$tmp/l2/proj"; mkdir -p "$d/.open-factory" "$d/.git~1" "$d/.claude"; echo y > "$d/.claude/ok"
+printf '{\n  "kit": "open-factory",\n  "files": {\n    ".claude/GIT~1/HEAD": "%s",\n    ".claude/.git./HEAD": "%s"\n  },\n  "links": [],\n  "gitignore": false\n}\n' "$(echo x | sha256sum | cut -d' ' -f1)" "$(echo x | sha256sum | cut -d' ' -f1)" > "$d/.open-factory/manifest.json"
+mkdir -p "$d/.claude/GIT~1" "$d/.claude/.git."; echo x > "$d/.claude/GIT~1/HEAD"; echo x > "$d/.claude/.git./HEAD"
+inst --uninstall "$d" >/dev/null 2>&1
+chk "uninstall refuses Windows spellings of .git" '[ -f "$d/.claude/GIT~1/HEAD" ] && [ -f "$d/.claude/.git./HEAD" ]'
+
+# 16. a CRLF manifest (Windows checkout) is read the same way
+d="$tmp/crlf"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1
+sed 's/$/\r/' "$d/.open-factory/manifest.json" > "$tmp/m.crlf" && cp "$tmp/m.crlf" "$d/.open-factory/manifest.json"
+out=$(inst --tool claude "$d" 2>&1)
+chk "re-run with a CRLF manifest changes nothing" '[ -z "$(find "$d" -name "*.factory-new")" ] && ! echo "$out" | grep -q "^kept existing"'
+sed 's/$/\r/' "$d/.open-factory/manifest.json" | tr -d '\r' | sed 's/$/\r/' > "$tmp/m.crlf" && cp "$tmp/m.crlf" "$d/.open-factory/manifest.json"
+inst --uninstall "$d" >/dev/null 2>&1
+chk "uninstall with a CRLF manifest removes the kit files" '[ ! -e "$d/AGENTS.md" ] && [ ! -e "$d/.claude/settings.json" ] && [ ! -e "$d/.open-factory" ]'
+
+# 17. only a .gitignore the installer created is deleted when empty
+d="$tmp/gi1"; mkdir -p "$d"; : > "$d/.gitignore"; inst --tool claude "$d" >/dev/null 2>&1
+chk "manifest says the .gitignore was appended to" 'grep -q "\"gitignore\": \"appended\"" "$d/.open-factory/manifest.json"'
+inst --uninstall "$d" >/dev/null 2>&1
+chk "uninstall keeps an empty .gitignore that was yours" '[ -e "$d/.gitignore" ] && [ ! -s "$d/.gitignore" ]'
+d="$tmp/gi2"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1; inst --tool claude "$d" >/dev/null 2>&1
+chk "manifest keeps gitignore created across a re-run" 'grep -q "\"gitignore\": \"created\"" "$d/.open-factory/manifest.json"'
 exit $fail

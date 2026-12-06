@@ -60,7 +60,7 @@ $ordinal = [System.StringComparer]::Ordinal
 $oldFiles = [System.Collections.Hashtable]::new($ordinal)
 $oldLinks = New-Object System.Collections.Generic.List[string]
 $oldTools = ''
-$oldGitignore = $false
+$oldGitignore = ''   # created | appended | true (older installers) | false
 $oldSettingsMode = ''
 if (Test-Path -LiteralPath $oldManifest -PathType Leaf) {
   foreach ($ml in [System.IO.File]::ReadAllText($oldManifest).Split("`n")) {
@@ -69,7 +69,7 @@ if (Test-Path -LiteralPath $oldManifest -PathType Leaf) {
     elseif ($ml -cmatch '^    "([^"]+:[a-z]+)",?$') { $oldLinks.Add($Matches[1]) }
     elseif ($ml -cmatch '^  "tools": "(.*)",$') { $oldTools = $Matches[1] }
     elseif ($ml -cmatch '^  "settings": "([a-z]*)",$') { $oldSettingsMode = $Matches[1] }
-    elseif ($ml -ceq '  "gitignore": true') { $oldGitignore = $true }
+    elseif ($ml -cmatch '^  "gitignore": "?([a-z]+)"?$') { $oldGitignore = $Matches[1] }
   }
 }
 function Get-Sha256([string]$path) { # hash with CR bytes removed, so a checkout with other line endings still matches
@@ -128,10 +128,27 @@ function Test-SafeWrite([string]$rel) {
 # Only paths the kit itself installs are ever removed, and never anything inside a .git folder (any case).
 function Test-ValidRel([string]$p) {
   if (-not ($p -and -not $p.StartsWith('/') -and -not $p.Contains('..') -and -not $p.Contains('\') -and -not $p.Contains('//'))) { return $false }
-  foreach ($seg in $p.Split('/')) { if ($seg -ieq '.git') { return $false } }
+  foreach ($seg in $p.Split('/')) {   # also Windows spellings of .git (trailing dot or space, 8.3 short name)
+    if ($seg -ieq '.git' -or $seg.StartsWith('.git.', [StringComparison]::OrdinalIgnoreCase) -or $seg.StartsWith('.git ', [StringComparison]::OrdinalIgnoreCase) -or $seg -imatch '^git~[0-9]') { return $false }
+  }
   if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/factory-publish.sh') -ccontains $p) { return $true }
   foreach ($pre in '.agents/', '.claude/', '.codex/', '.cursor/', '.gemini/', 'rules-src/', '.github/instructions/', '.github/agents/', '.github/hooks/') { if ($p.StartsWith($pre, [StringComparison]::Ordinal)) { return $true } }
   return $false
+}
+# The entry's parent folder must resolve to exactly $real/<folder>: a symlinked folder inside the target (.claude/x -> ../.git) must not redirect it.
+function Test-ParentOk([string]$p) {
+  $d = Split-Path -Parent ($p -replace '/', '\')
+  $full = if ($d) { Join-Path $dst $d } else { $dst }
+  if (-not (Test-Path -LiteralPath $full -PathType Container)) { return $false }
+  $want = if ($d) { $real + [System.IO.Path]::DirectorySeparatorChar + $d } else { $real }
+  return (Resolve-Full $full).TrimEnd('\', '/').Equals($want, $cmp)
+}
+# We merged the kit into your settings.json, but the backup of your original is gone: there is nothing to restore.
+function Test-MergedWithoutBackup {
+  if ($oldSettingsMode -cne 'merged') { return $false }
+  $b = Join-Path $dst '.claude\settings.json.factory-backup'
+  $ok = (Test-Path -LiteralPath $b -PathType Leaf) -and -not ((Get-Item -LiteralPath $b -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Test-SafeWrite '.claude\settings.json.factory-backup')
+  return (-not $ok)
 }
 function Test-OwnPath([string]$p) { return ((Test-ValidRel $p) -and (Test-SafeWrite ($p -replace '/', '\'))) }
 
@@ -145,7 +162,8 @@ if ($Uninstall) {
     if (-not (Test-OwnPath $p)) { continue }
     $f = Join-Path $dst ($p -replace '/', '\')
     $it = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
-    if ($null -eq $it -or $it.PSIsContainer -or ($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or ((Get-Sha256 $f) -ceq $oldFiles[$p])) { continue }
+    if ($null -eq $it -or $it.PSIsContainer -or ($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or -not (Test-ParentOk $p)) { continue }
+    if ((Get-Sha256 $f) -ceq $oldFiles[$p] -and -not ($p -ceq '.claude/settings.json' -and (Test-MergedWithoutBackup))) { continue }
     if ($p -ceq '.claude/settings.json') { $keepClaudeHooks = $true }
     elseif (@('.codex/hooks.json', '.cursor/hooks.json', '.gemini/settings.json', '.github/hooks/open-factory.json') -ccontains $p) { $keepAgentHooks = $true }
   }
@@ -154,7 +172,9 @@ if ($Uninstall) {
     $f = Join-Path $dst ($p -replace '/', '\')
     $it = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
     if ($null -eq $it) { continue }
+    if (-not (Test-ParentOk $p)) { [Console]::Error.WriteLine("ignored manifest entry '$p' (its folder is a symlink)"); continue }
     if (($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or $it.PSIsContainer -or ((Get-Sha256 $f) -cne $oldFiles[$p])) { Write-Host "kept $p (modified since install)"; $keptAny = $true; continue }
+    if ($p -ceq '.claude/settings.json' -and (Test-MergedWithoutBackup)) { Write-Host "kept $p (kit hooks were merged into your settings and the backup of your original is missing, so there is nothing to restore)"; $keptAny = $true; continue }
     if (($keepClaudeHooks -and $p.StartsWith('.claude/hooks/')) -or ($keepAgentHooks -and $p.StartsWith('.agents/hooks/'))) { Write-Host "kept $p (still run by a hook config you modified)"; $keptAny = $true; continue }
     Remove-Item -LiteralPath $f -Force; $removed++; Write-Host "removed $p"
     if ($p -ceq '.claude/settings.json' -and (Test-Path -LiteralPath "$f.factory-backup" -PathType Leaf) -and (Test-SafeWrite '.claude\settings.json.factory-backup') -and -not ((Get-Item -LiteralPath "$f.factory-backup" -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
@@ -190,9 +210,9 @@ if ($Uninstall) {
     Write-Host "unlinked $lf from the kit contract"
   }
   $gif = Join-Path $dst '.gitignore'
-  if ($oldGitignore -and (Test-Path -LiteralPath $gif -PathType Leaf) -and -not ((Get-Item -LiteralPath $gif -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Test-SafeWrite '.gitignore')) {
+  if (@('created', 'appended', 'true') -ccontains $oldGitignore -and (Test-Path -LiteralPath $gif -PathType Leaf) -and -not ((Get-Item -LiteralPath $gif -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Test-SafeWrite '.gitignore')) {
     Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $_.TrimEnd("`r") -cne '.claude/settings.local.json' })
-    if ((Get-Item -LiteralPath $gif -Force).Length -eq 0) { Remove-Item -LiteralPath $gif -Force; Write-Host 'removed empty .gitignore' }
+    if ($oldGitignore -ceq 'created' -and (Get-Item -LiteralPath $gif -Force).Length -eq 0) { Remove-Item -LiteralPath $gif -Force; Write-Host 'removed empty .gitignore' }
   }
   Remove-Item -LiteralPath $oldManifest -Force
   $md = Split-Path -Parent $oldManifest
@@ -203,7 +223,7 @@ if ($Uninstall) {
 }
 $newEntries = [System.Collections.Hashtable]::new($ordinal)
 $newLinks = New-Object System.Collections.Generic.List[string]
-$script:giAdded = $false
+$script:giState = ''   # created: the installer made .gitignore; appended: it added a line to yours
 $script:settingsMode = ''
 
 function Test-SameContent([string]$a, [string]$b) {
@@ -386,6 +406,20 @@ function Merge-ClaudeConfig {
       }
       $script:settingsMode = 'merged'; return
     }
+    if ($mode -ceq 'merged') {
+      # we merged it into your original but the backup is gone: never replace it with the bare kit file. Re-merge in
+      # place, keep the old hash (so uninstall keeps the file) and say so.
+      $prog = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N') + '.jq')
+      [System.IO.File]::WriteAllText($prog, $MergeFilter.Replace("`r", ''), $utf8)
+      try { $rebuilt = Invoke-JqRaw @('-s', '-f', $prog, $ex, $kit) } finally { Remove-Item -LiteralPath $prog -Force -ErrorAction SilentlyContinue }
+      if ($null -ne $rebuilt) {
+        if ([System.Linq.Enumerable]::SequenceEqual([byte[]][System.IO.File]::ReadAllBytes($ex), [byte[]]$rebuilt)) { Write-Host 'unchanged .claude/settings.json' }
+        else { [System.IO.File]::WriteAllBytes($ex, [byte[]]$rebuilt); Write-Host 'updated .claude/settings.json (kit hooks and deny rules re-merged in place)' }
+      }
+      $newEntries['.claude/settings.json'] = $oldSettings; $script:settingsMode = 'merged'
+      $warnings.Add(".claude/settings.json.factory-backup is missing, so the kit's settings were re-merged into your current .claude/settings.json and uninstall will keep that file (nothing to restore).")
+      return
+    }
     if (Test-SameContent $kit $ex) { Write-Host 'unchanged .claude/settings.json' } else { Copy-Item -LiteralPath $kit -Destination $ex -Force; Write-Host 'updated .claude/settings.json' }
     $newEntries['.claude/settings.json'] = Get-Sha256 $ex; $script:settingsMode = 'copied'; return
   }
@@ -401,7 +435,8 @@ function Merge-ClaudeConfig {
       # A file you edited since install is merged but keeps its old hash, so uninstall keeps both it and the backup.
       $fresh = $false
       # keep the backup of your original: never replace it with a file that already carries kit hooks
-      if (-not (Test-Path -LiteralPath $bk)) { Copy-Item -LiteralPath $ex -Destination $bk -Force; $fresh = $true }
+      # and never take one of a file the kit installed itself (a recorded hash): that backup would hold the kit's own hooks
+      if (-not (Test-Path -LiteralPath $bk) -and -not $oldSettings) { Copy-Item -LiteralPath $ex -Destination $bk -Force; $fresh = $true }
       [System.IO.File]::WriteAllBytes($ex, [byte[]]$merged)
       if ($fresh) { $newEntries['.claude/settings.json'] = Get-Sha256 $ex; $script:settingsMode = 'merged' }
       Write-Host 'merged kit hooks and deny rules into .claude/settings.json (backup: .claude/settings.json.factory-backup)'
@@ -440,7 +475,10 @@ if ($useClaude) {
   Install-Contract 'CLAUDE.md' 'import'
   Merge-ClaudeConfig
   foreach ($d in 'agents', 'skills', 'hooks', 'rules') { Copy-Tree ".claude\$d" ".claude\$d" }
-  if (Test-SafeWrite '.gitignore') { if (Add-Line (Join-Path $dst '.gitignore') '.claude/settings.local.json') { $script:giAdded = $true } } else { Block-Write '.gitignore' }
+  if (Test-SafeWrite '.gitignore') {
+    $giExisted = Test-Path -LiteralPath (Join-Path $dst '.gitignore')
+    if (Add-Line (Join-Path $dst '.gitignore') '.claude/settings.local.json') { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
+  } else { Block-Write '.gitignore' }
 }
 if ($sel -contains 'codex')   { Copy-Tree 'dist\codex\.codex' '.codex' }
 if ($sel -contains 'cursor')  { Copy-Tree 'dist\cursor\.cursor' '.cursor' }
@@ -494,7 +532,9 @@ if (Test-SafeWrite $manifestRel) {
     for ($i = 0; $i -lt $lkeys.Count; $i++) { $m.Add("    `"$($lkeys[$i])`"" + $(if ($i -lt $lkeys.Count - 1) { ',' } else { '' })) }
     $m.Add('  ],')
   }
-  $m.Add("  `"gitignore`": $(if ($script:giAdded -or $oldGitignore) { 'true' } else { 'false' })")
+  $gs = $script:giState
+  if (-not $gs) { if ($oldGitignore -ceq 'created') { $gs = 'created' } elseif ($oldGitignore -ceq 'appended' -or $oldGitignore -ceq 'true') { $gs = 'appended' } }
+  $m.Add("  `"gitignore`": $(if ($gs) { '"' + $gs + '"' } else { 'false' })")
   $m.Add('}')
   Write-LinesLf (Join-Path $dst '.open-factory\manifest.json') $m.ToArray()
 }

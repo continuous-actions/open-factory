@@ -33,38 +33,40 @@ lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 protected_why() { # protected_why <lowercased path> -> reason on stdout, empty if none
   case "/$1" in
     */.claude/*|*/.claude-plugin/*|*/.agents/*|*/.codex/*|*/.cursor/*|*/.gemini/*|*/.github/*|*/.vscode/*|*/.devcontainer/*|*/.cargo/*|*/.githooks/*|*/.husky/*|\
-    /rules-src/*|/agents-src/*|/adapters/*|*/hooks/*) echo "hook, agent, CI or tool config directory"; return;;
+    /rules-src/*|/agents-src/*|/adapters/*|*/hooks/*|/.lsp.json|/commands/*|/bin/*|/monitors/*|/output-styles/*|/settings.json|/docs/runbooks/*) echo "hook, agent, CI or tool config directory"; return;;
     */agents*.md|*/claude*.md|*/gemini*.md|*/.cursorrules|*/.mcp.json|*/.gitignore|*/.gitattributes|*/.gitmodules|*/codeowners|*/install.sh|*/install.ps1|*/.pre-commit-config.yaml|*/renovate.json*) echo "agent instructions, review control or installer"; return;;
-    */scripts/factory-check.sh|*/scripts/pr-guard-paths.sh|/scripts/*|/tests/*.sh|/tests/*.ps1) echo "factory gate, helper or test-runner script"; return;;
+    */scripts/factory-check.sh|*/scripts/pr-guard-paths.sh|/scripts/*|/tests/*.sh|/tests/*.ps1|/tests/*.mjs) echo "factory gate, helper or test-runner script"; return;;
     */skill.md|/dist/*|/docs/examples/*) echo "skill, generated adapter or sandbox settings example"; return;;
     */clippy.toml|*/.clippy.toml|*/rustfmt.toml|*/.rustfmt.toml|*/rust-toolchain|*/rust-toolchain.toml|*/deny.toml|*/.deny.toml) echo "lint, format or toolchain gate config"; return;;
   esac
 }
 normalize() { # normalize <dir> <target>: resolve ./ and ../ lexically, print the repo-relative path (nothing if it escapes)
-  local out="" part rest="$1/$2" IFS=/
+  local out="" part rest="$1/$2" IFS=/ noglob=1
+  case $- in *f*) noglob=0;; esac
+  set -f   # no globbing of the unquoted split below
   for part in $rest; do
     case "$part" in
       ""|.) ;;
-      ..) case "$out" in */*) out=${out%/*};; ?*) out="";; *) return 0;; esac;;
+      ..) case "$out" in */*) out=${out%/*};; ?*) out="";; *) [ "$noglob" = 1 ] && set +f; return 0;; esac;;
       *) out="$out${out:+/}$part";;
     esac
   done
+  [ "$noglob" = 1 ] && set +f
   printf '%s' "$out"
 }
 # Symlinks already on the base that are, or sit at, protected paths (a file such as CLAUDE.md, or a whole directory
 # such as .claude -> tools/claude): editing the target is editing the protected path.
 git ls-tree -r -z "$b" >"$tree" 2>/dev/null || { echo "git ls-tree failed" >&2; exit 2; }
-aliases=$'\n'
+# Every symlink on the base: its own path and its lexically resolved target (both lowercased).
+sl_path=(); sl_tgt=()
 while IFS= read -r -d '' rec; do
   [ "${rec%% *}" = 120000 ] || continue
   lpath=${rec#*$'\t'}; sha=${rec#* blob }; sha=${sha%%$'\t'*}
-  l=$(lower "$lpath")
-  [ -n "$(protected_why "$l")" ] || [ -n "$(protected_why "$l/")" ] || continue
   tgt=$(git cat-file blob "$sha" 2>/dev/null) || { echo "cannot read a symlink target on the base" >&2; exit 2; }
   dir=${lpath%/*}; [ "$dir" = "$lpath" ] && dir=""
-  a=$(lower "$(normalize "$dir" "$tgt")")
-  [ -n "$a" ] && aliases="$aliases$a"$'\n'
+  sl_path+=("$(lower "$lpath")"); sl_tgt+=("$(lower "$(normalize "$dir" "$tgt")")")
 done <"$tree"
+aliases=$'\n'
 alias_hit() { # alias_hit <lowercased path>: is it a protected symlink's target, or inside one?
   local a
   while IFS= read -r a; do
@@ -72,6 +74,30 @@ alias_hit() { # alias_hit <lowercased path>: is it a protected symlink's target,
     case "$1" in "$a"|"$a"/*) return 0;; esac
   done <<<"$aliases"
   return 1
+}
+# Symlinks that are, sit at, or sit inside a protected path (a file such as CLAUDE.md, a whole directory such as
+# .claude -> tools/claude, or a link inside such a target): editing the target is editing the protected path.
+# Repeat until no new alias appears so chains are followed.
+changed=1
+while [ "$changed" = 1 ]; do
+  changed=0
+  for i in "${!sl_path[@]}"; do
+    l=${sl_path[$i]}
+    [ -n "$(protected_why "$l")" ] || [ -n "$(protected_why "$l/")" ] || alias_hit "$l" || continue
+    a=${sl_tgt[$i]}
+    [ -n "$a" ] || { echo "a protected symlink on the base ($l) resolves to the repo root or outside the repo: a human must review this PR" >&2; exit 2; }
+    case "$aliases" in *$'\n'"$a"$'\n'*) ;; *) aliases="$aliases$a"$'\n'; changed=1;; esac
+  done
+done
+# logical_hit <lowercased path>: for a path under any base symlink's target, rebuild the path as seen through the
+# symlink (docs -> site/docs makes site/docs/runbooks/x also docs/runbooks/x) and report the protected reason.
+logical_why() {
+  local i t r w
+  for i in "${!sl_path[@]}"; do
+    t=${sl_tgt[$i]}; [ -n "$t" ] || continue
+    case "$1" in "$t"/*) r=${1#"$t"};; *) continue;; esac
+    w=$(protected_why "${sl_path[$i]}$r"); [ -n "$w" ] && { printf '%s' "$w (via a base symlink)"; return; }
+  done
 }
 hits=0; n=0
 flag() { printf 'PROTECTED %s: %q\n' "$1" "$2"; hits=$((hits + 1)); }
@@ -92,6 +118,7 @@ while IFS= read -r -d '' meta; do
     120000:*|*:120000) why="symlink";;
     160000:*|*:160000) why="submodule";;
   esac
+  [ -n "$why" ] || why=$(logical_why "$lc")
   alias_hit "$lc" && why="target of a protected symlink"
   [ -n "$why" ] && flag "$why" "$path"
 done <"$tmp"

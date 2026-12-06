@@ -697,9 +697,33 @@ out=$(cd "$pgr" && bash "$PG" base3 HEAD 2>&1); rc=$?
 pgit checkout -q --detach base3; echo y > "$pgr/tools/claude-new"; git -C "$pgr" rm -q --cached tools/claude/hooks/g.sh; pgit commit -qm del
 out=$(cd "$pgr" && bash "$PG" base3 HEAD 2>&1); rc=$?
 [ "$rc" = 1 ] && [[ "$out" =~ symlink ]] && ok "pr-guard-paths: deleting a file under the alias is caught" || bad "pr-guard-paths alias delete" "rc=$rc out=$out"
+# base symlinks that expose protected paths under another name
+pgit checkout -q --detach base
+rm -rf "$pgr/docs"; mkdir -p "$pgr/site/docs/runbooks" "$pgr/qa/tests"; echo r > "$pgr/site/docs/runbooks/r.md"; echo t > "$pgr/qa/tests/t.mjs"; ln -s site/docs "$pgr/docs"; ln -s qa/tests "$pgr/tests"
+pgit add -A; pgit commit -qm logicallinks; pgit tag base4
+pgit checkout -q --detach base4; echo more >> "$pgr/site/docs/runbooks/r.md"; pgit commit -qam editrb
+out=$(cd "$pgr" && bash "$PG" base4 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ via\ a\ base\ symlink ]] && ok "pr-guard-paths: docs -> site/docs exposes runbooks" || bad "pr-guard-paths logical docs" "rc=$rc out=$out"
+pgit checkout -q --detach base4; echo more >> "$pgr/qa/tests/t.mjs"; pgit commit -qam edittest
+out=$(cd "$pgr" && bash "$PG" base4 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ via\ a\ base\ symlink ]] && ok "pr-guard-paths: tests -> qa/tests exposes tests/*.mjs" || bad "pr-guard-paths logical tests" "rc=$rc out=$out"
+pgit checkout -q --detach base4; mkdir -p "$pgr/site/other"; echo o > "$pgr/site/other/x.md"; pgit add -A; pgit commit -qm unrelated
+out=$(cd "$pgr" && bash "$PG" base4 HEAD 2>&1); rc=$?
+[ "$rc" = 0 ] && ok "pr-guard-paths: unrelated path beside a base symlink target passes" || bad "pr-guard-paths logical unrelated" "rc=$rc out=$out"
+# protected symlink resolving to the repo root fails closed
+pgit checkout -q --detach base; rm -rf "$pgr/.claude"; ln -s . "$pgr/.claude"; pgit add -A; pgit commit -qm rootlink; pgit tag base5
+pgit checkout -q --detach base5; echo z >> "$pgr/src/lib.rs"; pgit commit -qam e
+out=$(cd "$pgr" && bash "$PG" base5 HEAD 2>&1); rc=$?
+[ "$rc" = 2 ] && ok "pr-guard-paths: protected symlink to the repo root fails closed" || bad "pr-guard-paths root symlink" "rc=$rc out=$out"
+# a chain: .claude -> tools/claude, tools/claude/x -> ../../payload ; payload edits are caught
+pgit checkout -q --detach base; rm -rf "$pgr/.claude"; mkdir -p "$pgr/tools/claude" "$pgr/payload"; echo p > "$pgr/payload/f"; ln -s ../../payload "$pgr/tools/claude/x"; ln -s tools/claude "$pgr/.claude"; pgit add -A; pgit commit -qm chain; pgit tag base6
+pgit checkout -q --detach base6; echo q >> "$pgr/payload/f"; pgit commit -qam editchain
+out=$(cd "$pgr" && bash "$PG" base6 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && ok "pr-guard-paths: symlink chain under a protected alias is followed" || bad "pr-guard-paths chain" "rc=$rc out=$out"
+pgit checkout -q --detach base
 # newly protected locations
 pgit checkout -q --detach base
-for np in dist/plugin/skills/x/SKILL.md scripts/safe-merge.sh docs/examples/sandbox.json tests/run.sh tests/safe-merge/run.sh skills/foo/SKILL.md; do
+for np in dist/plugin/skills/x/SKILL.md scripts/safe-merge.sh docs/examples/sandbox.json tests/run.sh tests/safe-merge/run.sh skills/foo/SKILL.md .lsp.json commands/x.md bin/x monitors/m.json output-styles/o.md settings.json docs/runbooks/r.md tests/a.mjs; do
   mkdir -p "$pgr/$(dirname "$np")"; echo n > "$pgr/$np"; pgit add -A; pgit commit -qm "np $np"; pgcase "protected: $np" 1 'PROTECTED'
   pgit checkout -q --detach base
 done

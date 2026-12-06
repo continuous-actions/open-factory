@@ -131,7 +131,7 @@ function Test-ValidRel([string]$p) {
   foreach ($seg in $p.Split('/')) {   # also Windows spellings of .git (trailing dot or space, 8.3 short name)
     if ($seg -ieq '.git' -or $seg.StartsWith('.git.', [StringComparison]::OrdinalIgnoreCase) -or $seg.StartsWith('.git ', [StringComparison]::OrdinalIgnoreCase) -or $seg -imatch '^git~[0-9]') { return $false }
   }
-  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/factory-publish.sh') -ccontains $p) { return $true }
+  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-publish.sh') -ccontains $p) { return $true }
   foreach ($pre in '.agents/', '.claude/', '.codex/', '.cursor/', '.gemini/', 'rules-src/', '.github/instructions/', '.github/agents/', '.github/hooks/') { if ($p.StartsWith($pre, [StringComparison]::Ordinal)) { return $true } }
   return $false
 }
@@ -470,6 +470,7 @@ Install-Contract 'AGENTS.md' 'pointer'
 if ($sel | Where-Object { $_ -ne 'claude' }) { Copy-Tree '.agents' '.agents' }
 if (($sel -contains 'codex') -or ($sel -contains 'gemini')) { Copy-Tree 'rules-src' 'rules-src' }
 Copy-Kit 'scripts\factory-check.sh' 'scripts\factory-check.sh'
+Copy-Kit 'scripts\pr-guard-paths.sh' 'scripts\pr-guard-paths.sh'
 if ($useClaude) {
   Copy-Kit 'CLAUDE.md' 'CLAUDE.md'
   Install-Contract 'CLAUDE.md' 'import'
@@ -559,7 +560,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
   $ErrorActionPreference = $prevEap
 }
 if ($inGit) {
-  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
+  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
   Write-Host "Next: commit the kit on its own (cd $dst && git add $($kitPaths -join ' ') && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 } else {
   Write-Host "Next: start your tool in $dst and describe an outcome."

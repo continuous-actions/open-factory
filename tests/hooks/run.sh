@@ -625,6 +625,7 @@ for tl in claude codex; do
 done
 inst2="$tmp/inst2"; mkdir -p "$inst2"; bash "$ROOT/install.sh" --tool codex "$inst2" >/dev/null 2>&1
 [ -x "$inst2/scripts/factory-check.sh" ] && ok "installer ships scripts/factory-check.sh (works from .agents/hooks)" || bad "installer factory-check" "missing"
+[ -x "$inst2/scripts/pr-guard-paths.sh" ] && ok "installer ships an executable scripts/pr-guard-paths.sh" || bad "installer pr-guard-paths" "missing or not executable"
 
 # ----------------------------------------------------------- fail-closed wiring
 # upgrade path: an existing install with the old secret-guard entry gains onFailure on re-install
@@ -646,8 +647,119 @@ for pair in "codex/.codex/hooks.json:.hooks.PreToolUse[0].hooks[0].command" "gem
   if [ "$rc" = 2 ]; then ok "$cfg secret hook blocks when the wrapper is missing"; else bad "$cfg fail-closed" "rc=$rc $err"; fi
 done
 
+# ---------------------------------------------------------------------- pr-guard-paths (land-pr gate)
+PG="$ROOT/scripts/pr-guard-paths.sh"
+pgr="$tmp/pg"; mkdir -p "$pgr"
+git -C "$pgr" init -q -b main 2>/dev/null || git -C "$pgr" init -q
+pgit() { git -C "$pgr" -c user.email=t@t -c user.name=t "$@"; }
+mkdir -p "$pgr/.claude/hooks" "$pgr/src"
+echo g > "$pgr/.claude/hooks/secret-guard.sh"; echo '{}' > "$pgr/.claude/settings.json"; echo a > "$pgr/AGENTS.md"; echo c > "$pgr/src/lib.rs"
+pgit add -A; pgit commit -qm base; pgit tag base
+pgcase() { # pgcase <name> <expected-rc> <expected-output-regex> ; the branch commit is built by the caller
+  local out rc; out=$(cd "$pgr" && bash "$PG" "${PGBASE:-base}" HEAD 2>&1); rc=$?
+  if [ "$rc" = "$2" ] && [[ "$out" =~ $3 ]]; then ok "pr-guard-paths: $1"; else bad "pr-guard-paths: $1" "rc=$rc out=$out"; fi
+  pgit checkout -q base 2>/dev/null; pgit checkout -q --detach base
+}
+pgit checkout -q --detach base
+echo x >> "$pgr/src/lib.rs"; pgit commit -qam code; pgcase "ordinary source change passes" 0 'files 1'
+mkdir -p "$pgr/docs"; pgit mv .claude/hooks/secret-guard.sh docs/old-guard.sh; pgit commit -qm rename; pgcase "rename out of a protected path is caught by the old path" 1 'PROTECTED.*\.claude/hooks/secret-guard\.sh'
+pgit mv .claude/settings.json settings-moved.json; pgit commit -qm rename2; pgcase "settings.json moved away is caught" 1 'PROTECTED.*\.claude/settings\.json'
+mkdir -p "$pgr/.claude/skills/evil b"; echo s > "$pgr/.claude/skills/evil b/SKILL.md"; pgit add -A; pgit commit -qm space; pgcase "path containing ' b/' is caught" 1 'PROTECTED.*evil.{1,2}b/SKILL\.md'
+mkdir -p "$pgr/.CLAUDE/hooks"; echo z > "$pgr/.CLAUDE/hooks/x.sh"; pgit add -A; pgit commit -qm case; pgcase "case variant of a protected dir is caught" 1 'PROTECTED.*\.CLAUDE'
+mkdir -p "$pgr/.github/workflows"; echo w > "$pgr/.github/workflows/ci.yml"; pgit add -A; pgit commit -qm ci; pgcase "workflow change is caught" 1 'PROTECTED.*ci\.yml'
+echo b >> "$pgr/AGENTS.md"; pgit commit -qam agents; pgcase "AGENTS.md change is caught" 1 'PROTECTED.*AGENTS\.md'
+mkdir -p "$pgr/sub/pkg"; echo b > "$pgr/sub/pkg/CLAUDE.md"; pgit add -A; pgit commit -qm nested; pgcase "nested CLAUDE.md is caught" 1 'PROTECTED.*sub/pkg/CLAUDE\.md'
+mkdir -p "$pgr/docs"; ln -s ../.claude/hooks "$pgr/docs/hooks-link"; pgit add -A; pgit commit -qm sym; pgcase "new symlink is caught" 1 'PROTECTED symlink'
+pgit rm -q .claude/hooks/secret-guard.sh; pgit commit -qm del; pgcase "deleting a guard is caught" 1 'PROTECTED.*secret-guard'
+echo o > "$pgr/AGENTS.override.md"; pgit add -A; pgit commit -qm ov; pgcase "AGENTS.override.md is caught" 1 'PROTECTED.*AGENTS\.override'
+echo o > "$pgr/CODEOWNERS"; pgit add -A; pgit commit -qm co; pgcase "CODEOWNERS is caught" 1 'PROTECTED.*CODEOWNERS'
+mkdir -p "$pgr/.agent$(printf '\xc5\xbf')"; echo o > "$pgr/.agent$(printf '\xc5\xbf')/x.md"; pgit add -A; pgit commit -qm uni; pgcase "non-ASCII lookalike of a protected dir is caught" 1 'PROTECTED unusual'
+printf 'x\n' > "$pgr/src/new.rs"; echo "plain" > "$pgr/"$'src/trail\n'; pgit add -A; pgit commit -qm nl; pgcase "path with a trailing newline is caught" 1 'PROTECTED unusual'
+git -C "$pgr" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,.claude/skills/evil; printf '[submodule "e"]\n\tpath = .claude/skills/evil\n\turl = ../x\n\tignore = all\n' > "$pgr/.gitmodules"; pgit add .gitmodules; pgit commit -qm sm; pgcase "submodule with ignore=all is caught" 1 'PROTECTED submodule'
+pgit checkout -q --detach base; echo sub >> "$pgr/AGENTS.md"; pgit commit -qam subdir
+out=$(cd "$pgr/src" && bash "$PG" base HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ PROTECTED ]] && ok "pr-guard-paths: runs from a subdirectory" || bad "pr-guard-paths subdir" "rc=$rc out=$out"
+pgit checkout -q --detach base 2>/dev/null
+# a base symlink pointing at a protected path: editing the target is editing the protected file
+pgit checkout -q --detach base; mkdir -p "$pgr/docs"; echo g > "$pgr/docs/guide.md"; ln -s docs/guide.md "$pgr/CLAUDE.md"; pgit add -A; pgit commit -qm symbase; pgit tag base2
+pgit checkout -q --detach base2; echo more >> "$pgr/docs/guide.md"; pgit commit -qam editguide
+out=$(cd "$pgr" && bash "$PG" base2 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ symlink ]] && ok "pr-guard-paths: edit to the target of a protected base symlink is caught" || bad "pr-guard-paths base symlink target" "rc=$rc out=$out"
+pgit checkout -q --detach base
+# a symlinked directory: .claude -> tools/claude on the base; edits under tools/claude are edits to .claude
+pgit checkout -q --detach base; rm -rf "$pgr/.claude"; mkdir -p "$pgr/tools/claude/hooks"; echo g > "$pgr/tools/claude/hooks/g.sh"; echo c > "$pgr/tools/claude/settings.json"; ln -s tools/claude "$pgr/.claude"; pgit add -A; pgit commit -qm dirlink; pgit tag base3
+pgit checkout -q --detach base3; echo x >> "$pgr/tools/claude/settings.json"; pgit commit -qam editviadir
+out=$(cd "$pgr" && bash "$PG" base3 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ target\ of\ a\ protected\ symlink ]] && ok "pr-guard-paths: file under a symlinked protected directory is caught" || bad "pr-guard-paths dir symlink" "rc=$rc out=$out"
+pgit checkout -q --detach base3; mkdir -p "$pgr/tools/claude2"; echo y > "$pgr/tools/claude2/f"; echo y > "$pgr/tools/claude-x"; pgit add -A; pgit commit -qm sibling
+out=$(cd "$pgr" && bash "$PG" base3 HEAD 2>&1); rc=$?
+[ "$rc" = 0 ] && ok "pr-guard-paths: a sibling that only shares a prefix with the alias passes" || bad "pr-guard-paths alias prefix" "rc=$rc out=$out"
+pgit checkout -q --detach base3; echo y > "$pgr/tools/claude-new"; git -C "$pgr" rm -q --cached tools/claude/hooks/g.sh; pgit commit -qm del
+out=$(cd "$pgr" && bash "$PG" base3 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ symlink ]] && ok "pr-guard-paths: deleting a file under the alias is caught" || bad "pr-guard-paths alias delete" "rc=$rc out=$out"
+# base symlinks that expose protected paths under another name
+pgit checkout -q --detach base
+rm -rf "$pgr/docs"; mkdir -p "$pgr/site/docs/runbooks" "$pgr/qa/tests"; echo r > "$pgr/site/docs/runbooks/r.md"; echo t > "$pgr/qa/tests/t.mjs"; ln -s site/docs "$pgr/docs"; ln -s qa/tests "$pgr/tests"
+pgit add -A; pgit commit -qm logicallinks; pgit tag base4
+pgit checkout -q --detach base4; echo more >> "$pgr/site/docs/runbooks/r.md"; pgit commit -qam editrb
+out=$(cd "$pgr" && bash "$PG" base4 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ via\ a\ base\ symlink ]] && ok "pr-guard-paths: docs -> site/docs exposes runbooks" || bad "pr-guard-paths logical docs" "rc=$rc out=$out"
+pgit checkout -q --detach base4; echo more >> "$pgr/qa/tests/t.mjs"; pgit commit -qam edittest
+out=$(cd "$pgr" && bash "$PG" base4 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ via\ a\ base\ symlink ]] && ok "pr-guard-paths: tests -> qa/tests exposes tests/*.mjs" || bad "pr-guard-paths logical tests" "rc=$rc out=$out"
+pgit checkout -q --detach base4; mkdir -p "$pgr/site/other"; echo o > "$pgr/site/other/x.md"; pgit add -A; pgit commit -qm unrelated
+out=$(cd "$pgr" && bash "$PG" base4 HEAD 2>&1); rc=$?
+[ "$rc" = 0 ] && ok "pr-guard-paths: unrelated path beside a base symlink target passes" || bad "pr-guard-paths logical unrelated" "rc=$rc out=$out"
+# protected symlink resolving to the repo root fails closed
+pgit checkout -q --detach base; rm -rf "$pgr/.claude"; ln -s . "$pgr/.claude"; pgit add -A; pgit commit -qm rootlink; pgit tag base5
+pgit checkout -q --detach base5; echo z >> "$pgr/src/lib.rs"; pgit commit -qam e
+out=$(cd "$pgr" && bash "$PG" base5 HEAD 2>&1); rc=$?
+[ "$rc" = 2 ] && ok "pr-guard-paths: protected symlink to the repo root fails closed" || bad "pr-guard-paths root symlink" "rc=$rc out=$out"
+# a chain: .claude -> tools/claude, tools/claude/x -> ../../payload ; payload edits are caught
+pgit checkout -q --detach base; rm -rf "$pgr/.claude"; mkdir -p "$pgr/tools/claude" "$pgr/payload"; echo p > "$pgr/payload/f"; ln -s ../../payload "$pgr/tools/claude/x"; ln -s tools/claude "$pgr/.claude"; pgit add -A; pgit commit -qm chain; pgit tag base6
+pgit checkout -q --detach base6; echo q >> "$pgr/payload/f"; pgit commit -qam editchain
+out=$(cd "$pgr" && bash "$PG" base6 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && ok "pr-guard-paths: symlink chain under a protected alias is followed" || bad "pr-guard-paths chain" "rc=$rc out=$out"
+pgit checkout -q --detach base
+# newly protected locations
+pgit checkout -q --detach base
+for np in dist/plugin/skills/x/SKILL.md scripts/safe-merge.sh docs/examples/sandbox.json tests/run.sh tests/safe-merge/run.sh skills/foo/SKILL.md .lsp.json commands/x.md bin/x monitors/m.json output-styles/o.md settings.json docs/runbooks/r.md tests/a.mjs; do
+  mkdir -p "$pgr/$(dirname "$np")"; echo n > "$pgr/$np"; pgit add -A; pgit commit -qm "np $np"; pgcase "protected: $np" 1 'PROTECTED'
+  pgit checkout -q --detach base
+done
+# unresolvable protected symlinks fail closed (absolute target, escaping target, NUL byte)
+for badtgt in "/abs/tools/claude" ".." "tools/claude"; do
+  pgit checkout -q --detach base; rm -rf "$pgr/.claude"; mkdir -p "$pgr/tools/claude"; echo c > "$pgr/tools/claude/s.json"
+  if [ "$badtgt" = "tools/claude" ]; then blob=$(printf 'tools/claude\0junk' | git -C "$pgr" hash-object -w --stdin)
+  else blob=$(printf '%s' "$badtgt" | git -C "$pgr" hash-object -w --stdin); fi
+  pgit add -A; git -C "$pgr" update-index --add --cacheinfo "120000,$blob,.claude"; pgit commit -qm "badlink"; pgit tag -f basebad >/dev/null
+  echo x >> "$pgr/tools/claude/s.json"; pgit commit -qam "edit"
+  out=$(cd "$pgr" && bash "$PG" basebad HEAD 2>&1); rc=$?
+  [ "$rc" = 2 ] && ok "pr-guard-paths: protected symlink target '${badtgt//[^a-z\/.]/?}' fails closed" || bad "pr-guard-paths bad symlink $badtgt" "rc=$rc out=$out"
+done
+pgit checkout -q --detach base
+# editing or deleting an existing test is flagged, adding a new one is not; skills/ helpers are protected
+mkdir -p "$pgr/tests"; echo t > "$pgr/tests/unit.py"; pgit add -A; pgit commit -qm addtest; pgit tag -f basetst >/dev/null
+pgit checkout -q --detach basetst; echo "pass" > "$pgr/tests/unit.py"; pgit commit -qam gut; PGBASE=basetst pgcase "gutting an existing test is flagged" 1 'existing test modified'
+pgit checkout -q --detach basetst; echo n > "$pgr/tests/new_case.py"; pgit add -A; pgit commit -qm newtest; PGBASE=basetst pgcase "adding a new test file passes" 0 'files 1'
+pgit checkout -q --detach base; mkdir -p "$pgr/skills/x"; echo n > "$pgr/skills/x/helper.sh"; pgit add -A; pgit commit -qm helper; pgcase "skills/ helper script is protected" 1 'PROTECTED'
+pgit checkout -q --detach base
+# criss-cross history: a PR that merges both sides and reverts a guard must not pass
+pgit checkout -q --detach base; echo A > "$pgr/.claude/hooks/secret-guard.sh"; pgit commit -qam a1; pgit tag a1
+pgit checkout -q --detach base; echo B > "$pgr/src/b.rs"; pgit add -A; pgit commit -qm b1; pgit tag b1
+pgit checkout -q --detach a1; pgit merge -q --no-edit b1 >/dev/null 2>&1; pgit tag main-x
+pgit checkout -q --detach b1; pgit merge -q --no-edit a1 >/dev/null 2>&1; git -C "$pgr" show base:.claude/hooks/secret-guard.sh > "$pgr/.claude/hooks/secret-guard.sh"; pgit commit -qam revert-guard; echo y >> "$pgr/src/lib.rs"; pgit commit -qam innocent
+out=$(cd "$pgr" && bash "$PG" main-x HEAD 2>&1); rc=$?
+[ "$rc" = 2 ] && [[ "$out" =~ criss-cross ]] && ok "pr-guard-paths: criss-cross merge bases fail closed" || bad "pr-guard-paths criss-cross" "rc=$rc out=$out"
+pgit checkout -q --detach base
+pgit commit -q --allow-empty -m empty; pgcase "empty change passes" 0 'files 0'
+out=$(cd "$pgr" && bash "$PG" base no-such-rev 2>&1); rc=$?
+[ "$rc" = 2 ] && ok "pr-guard-paths: unknown rev fails closed" || bad "pr-guard-paths unknown rev" "rc=$rc $out"
+out=$(cd "$pgr" && bash "$PG" 2>&1); rc=$?
+[ "$rc" = 2 ] && ok "pr-guard-paths: missing args fail closed" || bad "pr-guard-paths args" "rc=$rc $out"
+
 # ---------------------------------------------------------------------- hygiene
-for h in "$H"/*.sh "$W" "$FC"; do
+for h in "$H"/*.sh "$W" "$FC" "$PG"; do
   bash -n "$h" && ok "syntax $(basename "$h")" || bad "syntax $(basename "$h")" "bash -n failed"
   head -1 "$h" | grep -q '^#!/usr/bin/env bash' && ok "shebang $(basename "$h")" || bad "shebang $(basename "$h")" "expected #!/usr/bin/env bash"
   ! grep -q $'\r' "$h" && ok "LF endings $(basename "$h")" || bad "LF endings $(basename "$h")" "CRLF found (breaks bash on Windows checkouts)"

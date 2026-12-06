@@ -10,11 +10,13 @@
 # Needs `gh` (REST only) and `jq`. It never edits the PR body and never merges a stale head.
 set -u
 PR=""; REPO=""; TITLE=""; WAIT=600; IGNORE='Socket Security'; DRY=0; SKIPCI=""
+val() { case "${2:-}" in ''|-*) echo "$1 needs a value" >&2; exit 1;; esac; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --repo) REPO=${2:-}; shift 2;; --title) TITLE=${2:-}; shift 2;; --wait) WAIT=${2:-}; shift 2;;
-    --ignore) IGNORE=${2:-}; shift 2;; --dry-run) DRY=1; shift;; --skip-ci) SKIPCI=${2:-}; [ -n "$SKIPCI" ] || { echo "--skip-ci needs a reason" >&2; exit 1; }; shift 2;;
-    -h|--help) sed -n 2,8p "$0"; exit 0;;
+    --repo) val "$1" "${2:-}"; REPO=$2; shift 2;; --title) val "$1" "${2:-}"; TITLE=$2; shift 2;; --wait) val "$1" "${2:-}"; WAIT=$2; shift 2;;
+    --ignore) val "$1" "${2:-}"; IGNORE=$2; shift 2;; --dry-run) DRY=1; shift;;
+    --skip-ci) case "${2:-}" in ''|-*) echo "--skip-ci needs a reason" >&2; exit 1;; esac; SKIPCI=$2; shift 2;;
+    -h|--help) sed -n 2,10p "$0"; exit 0;;
     -*) echo "unknown option $1" >&2; exit 1;; *) PR=$1; shift;;
   esac
 done

@@ -118,6 +118,6 @@ On Claude Code, `land-pr` is never triggered by the model (on Codex a config set
 | 7 | No checks ran on the head |
 | 1 | Usage or API error |
 
-`--skip-ci REASON` is an owner-approved bypass of the CI check only, for when Actions is unavailable. It still refuses a head behind the base and still pins the SHA; run your local tests and an independent review first.
+`--skip-ci REASON` is an owner-approved bypass of the CI check only, for when Actions is unavailable. It still refuses a head behind the base and still pins the SHA; run your local tests and an independent review first. It cannot get past branch protection: required status checks still apply unless the token can bypass them, and the agent should not be able to. Ignoring checks also ignores a real failure from a non-Actions check, so list every skip-ci merge in your report and re-check them when CI is back.
 
 Its tests are in `tests/safe-merge/run.sh`.

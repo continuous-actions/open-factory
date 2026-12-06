@@ -44,10 +44,19 @@ run "running CI times out" 5 FAKE_PR="$(pr)" FAKE_CHECKS="$RUN"
 nolog "PUT" "running CI never calls merge"
 run_skip() { name=$1; want=$2; shift 2; : > "$FAKE_LOG"; env "$@" bash "$ROOT/scripts/safe-merge.sh" --repo o/r 7 --wait 0 --skip-ci "billing outage" >/dev/null 2>&1; got=$?; if [ "$got" = "$want" ]; then echo "ok    safe-merge: $name"; else echo "FAIL  safe-merge: $name (exit $got, want $want)"; fail=1; fi; }
 run_skip "skip-ci merges despite red CI" 0 FAKE_PR="$(pr)" FAKE_CHECKS="$RED"
+has 'sha=abc123' "skip-ci merge still pinned to the head sha"
 run_skip "skip-ci still refuses a head behind base" 4 FAKE_PR="$(pr)" FAKE_CHECKS="$RED" FAKE_BEHIND=1
 nolog "PUT" "skip-ci behind base never calls merge"
 bash "$ROOT/scripts/safe-merge.sh" --repo o/r 7 --skip-ci >/dev/null 2>&1; rc=$?
 if [ "$rc" = 1 ]; then echo "ok    safe-merge: skip-ci needs a reason"; else echo "FAIL  safe-merge: skip-ci needs a reason"; fail=1; fi
+: > "$FAKE_LOG"; env FAKE_PR="$(pr)" FAKE_CHECKS="$RED" bash "$ROOT/scripts/safe-merge.sh" --repo o/r 7 --skip-ci --dry-run >/dev/null 2>&1; rc=$?
+if [ "$rc" = 1 ]; then echo "ok    safe-merge: --skip-ci --dry-run is rejected"; else echo "FAIL  safe-merge: --skip-ci --dry-run is rejected (exit $rc)"; fail=1; fi
+nolog "PUT" "--skip-ci --dry-run never calls merge"
+: > "$FAKE_LOG"; env FAKE_PR="$(pr)" FAKE_CHECKS="$RED" bash "$ROOT/scripts/safe-merge.sh" --repo o/r 7 --skip-ci why --dry-run >/dev/null 2>&1; rc=$?
+if [ "$rc" = 0 ]; then echo "ok    safe-merge: --skip-ci with reason and --dry-run succeeds"; else echo "FAIL  safe-merge: skip-ci dry-run (exit $rc)"; fail=1; fi
+nolog "PUT" "skip-ci dry-run never calls merge"
+: > "$FAKE_LOG"; timeout 10 bash "$ROOT/scripts/safe-merge.sh" 7 --wait >/dev/null 2>&1; rc=$?
+if [ "$rc" = 1 ]; then echo "ok    safe-merge: trailing option without value fails instead of looping"; else echo "FAIL  safe-merge: trailing option (exit $rc)"; fail=1; fi
 run "no checks is refused" 7 FAKE_PR="$(pr)" FAKE_CHECKS="$NONE"
 run "closed PR is refused" 6 FAKE_PR="$(pr closed)" FAKE_CHECKS="$GREEN"
 run "draft is marked ready then merged" 0 FAKE_PR="$(pr open true)" FAKE_CHECKS="$GREEN"

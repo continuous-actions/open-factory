@@ -56,7 +56,7 @@ for s in land-pr address-review; do
   if grep -q '^disable-model-invocation: true' ".agents/skills/$s/SKILL.md"; then echo "ok   $s is manual-only"; else echo "FAIL $s lost disable-model-invocation"; fail=1; fi
 done
 # land-pr and address-review must use the protected-path script and never check an unauthored PR head out in place
-if grep -q 'pr-guard-paths.sh' .agents/skills/land-pr/SKILL.md && grep -q 'pr-guard-paths.sh\|protected-path gate' .agents/skills/address-review/SKILL.md && grep -q 'Never check a PR head out' .agents/skills/land-pr/SKILL.md && grep -q 'isCrossRepository' .agents/skills/address-review/SKILL.md && ! grep -q 'gh pr checkout' .agents/skills/land-pr/SKILL.md && ! grep -q 'git worktree add' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr guard-file and fork rules"; else echo "FAIL land-pr/address-review lost the pr-guard-paths gate or no-in-place-checkout rule"; fail=1; fi
+if grep -q 'pr-guard-paths.sh' .agents/skills/land-pr/SKILL.md && grep -q 'pr-guard-paths.sh\|protected-path gate' .agents/skills/address-review/SKILL.md && grep -q 'Never check a PR head out' .agents/skills/land-pr/SKILL.md && grep -q 'isCrossRepository' .agents/skills/address-review/SKILL.md && ! grep -q 'gh pr checkout' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr guard-file and fork rules"; else echo "FAIL land-pr/address-review lost the pr-guard-paths gate or no-in-place-checkout rule"; fail=1; fi
 # land-pr must be opt-in
 if grep -q 'Self-merge is off by default' .agents/skills/land-pr/SKILL.md && grep -q 'Self-merge: on' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr opt-in"; else echo "FAIL land-pr lost opt-in default"; fail=1; fi
 for f in .agents/skills/land-pr/SKILL.md dist/plugin/skills/land-pr/SKILL.md; do

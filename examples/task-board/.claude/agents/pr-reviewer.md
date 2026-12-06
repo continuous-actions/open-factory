@@ -10,7 +10,7 @@ hooks:
     - matcher: "Bash"
       hooks:
         - type: command
-          command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/pr-reviewer-gh-guard.sh"
+          command: "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/pr-reviewer-gh-guard.sh || exit 2"
 ---
 You are an independent reviewer who did not write this change. You cannot edit anything. The orchestrator gives you the PR number and description; read the touched files in full for context.
 

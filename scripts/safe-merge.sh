@@ -13,8 +13,8 @@ set -u
 PR=""; REPO=""; TITLE=""; WAIT=600; IGNORE='Socket Security'; DRY=0; BYPASS=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --repo) REPO=${2:-}; shift 2;; --title) TITLE=${2:-}; shift 2;; --wait) WAIT=${2:-}; shift 2;;
-    --ignore) IGNORE=${2:-}; shift 2;; --dry-run) DRY=1; shift;; --allow-review-bypass) BYPASS=1; shift;;
+    --repo|--title|--wait|--ignore) [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 1; }
+      case "$1" in --repo) REPO=$2;; --title) TITLE=$2;; --wait) WAIT=$2;; --ignore) IGNORE=$2;; esac; shift 2;; --dry-run) DRY=1; shift;; --allow-review-bypass) BYPASS=1; shift;;
     -h|--help) sed -n 2,12p "$0"; exit 0;;
     -*) echo "unknown option $1" >&2; exit 1;; *) PR=$1; shift;;
   esac
@@ -62,26 +62,50 @@ b=$(behind "$SHA") || exit 1
 [ "$b" = 0 ] || { echo "$BASE moved while waiting (head now $b behind); refresh the branch and re-run" >&2; exit 4; }
 
 # Required review: count what the base branch demands and what this head has, so an admin token cannot skip it silently.
-need=0; known=0
-r=$(api "repos/$REPO/rules/branches/$BASE" 2>/dev/null) && known=1 \
-  && need=$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.required_approving_review_count // 0] | max // 0')
-p=$(api "repos/$REPO/branches/$BASE/protection" 2>/dev/null) && known=1 \
-  && pn=$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.required_approving_review_count // 0') \
-  && [ "$pn" -gt "$need" ] && need=$pn
+# GitHub counts only approvals from people with write access, on the current head. We do the same.
+need=0; known=0; codeowner=0
+if r=$(api "repos/$REPO/rules/branches/$BASE" 2>/dev/null); then
+  known=1
+  need=$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.required_approving_review_count // 0] | max // 0') || { echo "cannot read the review rules (bad response)" >&2; exit 1; }
+  [ "$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.require_code_owner_review // false] | any')" = true ] && codeowner=1
+fi
+if p=$(api "repos/$REPO/branches/$BASE/protection" 2>/dev/null); then
+  known=1
+  pn=$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.required_approving_review_count // 0') || { echo "cannot read branch protection (bad response)" >&2; exit 1; }
+  [ "$pn" -gt "$need" ] && need=$pn
+  [ "$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.require_code_owner_reviews // false')" = true ] && codeowner=1
+fi
+skip_msg=""
 if [ "$known" = 0 ]; then
-  echo "warning: could not read the review rules for $BASE (the token may lack access); required review is not checked here" >&2
+  # any token that can read the repo can read its rules, so a failure here is abnormal: do not guess
+  skip_msg="could not read the review rules for $BASE, so required review cannot be checked"
+elif [ "$codeowner" = 1 ]; then
+  skip_msg="$BASE requires code-owner review, which this script cannot verify"
 elif [ "$need" -gt 0 ]; then
   author=$(printf '%s' "$info" | jq -r .user.login)
-  rv=$(api "repos/$REPO/pulls/$PR/reviews?per_page=100") || exit 1
-  have=$(printf '%s' "$rv" | jq -r --arg sha "$SHA" --arg a "$author" '
+  rv=""; pg=1
+  while :; do
+    c=$(api "repos/$REPO/pulls/$PR/reviews?per_page=100&page=$pg") || exit 1
+    rv+=$(printf '%s' "$c" | jq -c '.[]') || exit 1; rv+=$'\n'
+    [ "$(printf '%s' "$c" | jq 'length')" -lt 100 ] && break
+    pg=$((pg + 1)); [ "$pg" -gt 20 ] && { echo "too many reviews to read" >&2; exit 1; }
+  done
+  # the latest decisive review of each reviewer on this head, excluding the author
+  cand=$(printf '%s' "$rv" | jq -rs --arg sha "$SHA" --arg a "$author" '
     [.[] | select(.user.login != $a and .commit_id == $sha and (.state|IN("APPROVED","CHANGES_REQUESTED","DISMISSED")))]
-    | group_by(.user.login) | map(last | select(.state=="APPROVED")) | length')
-  if [ "$have" -lt "$need" ]; then
-    if [ "$BYPASS" = 1 ]; then echo "warning: $BASE requires $need approval(s), this head has $have; merging with --allow-review-bypass" >&2
-    else
-      echo "$BASE requires $need approval(s) and this head has $have. A token with admin or bypass rights would merge it anyway and skip review without saying so; refusing. Get an approval on $SHA, or pass --allow-review-bypass if skipping review is intended." >&2
-      exit 9
-    fi
+    | group_by(.user.login) | map(last | select(.state=="APPROVED") | .user.login) | .[]') || exit 1
+  have=0
+  for u in $cand; do
+    perm=$(api "repos/$REPO/collaborators/$u/permission" 2>/dev/null | jq -r '.permission // empty')
+    case "$perm" in admin|maintain|write) have=$((have + 1));; esac
+  done
+  if [ "$have" -lt "$need" ]; then skip_msg="$BASE requires $need approval(s) from people with write access and this head has $have"; fi
+fi
+if [ -n "$skip_msg" ]; then
+  if [ "$BYPASS" = 1 ]; then echo "warning: $skip_msg; continuing because of --allow-review-bypass" >&2
+  else
+    echo "$skip_msg. A token with admin or bypass rights would merge anyway and skip review without saying so; refusing. Get an approval on $SHA, or pass --allow-review-bypass if skipping review is intended." >&2
+    exit 9
   fi
 fi
 

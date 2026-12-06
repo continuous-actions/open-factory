@@ -12,6 +12,7 @@ args="$*"
 case "$args" in
   *"/rules/branches/"*) [ -n "${FAKE_RULES_FAIL:-}" ] && exit 1; printf '%s' "${FAKE_RULES:-[]}";;
   *"/protection"*) [ -n "${FAKE_PROT:-}" ] && printf '%s' "$FAKE_PROT" || exit 1;;
+  *"/collaborators/"*) u=${args#*collaborators/}; u=${u%%/*}; case " ${FAKE_WRITERS:-rev} " in *" $u "*) echo '{"permission":"write"}';; *) echo '{"permission":"read"}';; esac;;
   *"/reviews"*) printf '%s' "${FAKE_REVIEWS:-[]}";;
   *"/compare/"*) echo "${FAKE_BEHIND:-0}";;
   *"/check-runs"*) printf '%s' "$FAKE_CHECKS";;
@@ -63,5 +64,9 @@ run "later changes-requested cancels an approval" 9 FAKE_PR="$(pr)" FAKE_CHECKS=
 run "classic protection is read too" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_PROT='{"required_pull_request_reviews":{"required_approving_review_count":2}}'
 : > "$FAKE_LOG"; env FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" bash "$ROOT/scripts/safe-merge.sh" --repo o/r 7 --wait 0 --allow-review-bypass >/dev/null 2>&1; got=$?
 if [ "$got" = 0 ]; then echo "ok    safe-merge: --allow-review-bypass merges"; else echo "FAIL  safe-merge: --allow-review-bypass (exit $got)"; fail=1; fi
-run "unreadable rules warn but do not block" 0 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES_FAIL=1
+run "unreadable rules are refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES_FAIL=1
+run "malformed rules are an error" 1 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES='{"x":1}'
+run "approval from a non-writer is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" FAKE_REVIEWS="$OK_REV" FAKE_WRITERS="someone"
+run "code-owner review cannot be verified" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES='[{"type":"pull_request","parameters":{"required_approving_review_count":1,"require_code_owner_review":true}}]' FAKE_REVIEWS="$OK_REV"
+timeout 10 bash "$ROOT/scripts/safe-merge.sh" 7 --title >/dev/null 2>&1; [ $? = 1 ] && echo "ok    safe-merge: dangling option does not hang" || { echo "FAIL  safe-merge: dangling option"; fail=1; }
 exit $fail

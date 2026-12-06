@@ -23,7 +23,7 @@ jobs:
           git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "${REF}"
           test "$(git rev-parse FETCH_HEAD)" = "${GITHUB_SHA}" || { echo "ref moved since event; re-run"; exit 1; }
           git checkout --detach FETCH_HEAD
-      - run: shellcheck install.sh .claude/hooks/*.sh .agents/hooks/*.sh scripts/factory-check.sh tests/run.sh tests/hooks/run.sh tests/smoke/run.sh tests/factory-workflow/run.sh tests/factory-workflow/publish.sh scripts/factory-publish.sh tests/parity.sh scripts/safe-merge.sh tests/safe-merge/run.sh scripts/pr-guard-check.sh tests/pr-guard/run.sh
+      - run: shellcheck install.sh .claude/hooks/*.sh .agents/hooks/*.sh scripts/factory-check.sh tests/run.sh tests/hooks/run.sh tests/smoke/run.sh tests/factory-workflow/run.sh tests/factory-workflow/publish.sh scripts/factory-publish.sh tests/parity.sh scripts/safe-merge.sh tests/safe-merge/run.sh .agents/skills/land-pr/scripts/pr-guard-check.sh tests/pr-guard/run.sh
       - run: python3 -I adapters/generate.py --check
       - run: python3 -I .github/scripts/validate-adapters.py
       - run: bash tests/run.sh

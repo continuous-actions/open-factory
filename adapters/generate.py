@@ -269,7 +269,7 @@ def build(out):
             tools = ", ".join([tools, meta["claude_tools"]]) if tools else None
         guard = meta.get("claude_bash_guard")  # frontmatter PreToolUse hook; `tools:` cannot scope Bash arguments
         hooks = (f'hooks:\n  PreToolUse:\n    - matcher: "Bash"\n      hooks:\n        - type: command\n'
-                 f'          command: "\\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/{guard}"\n') if guard else ""
+                 f'          command: "\\"$CLAUDE_PROJECT_DIR\\"/.claude/hooks/{guard} || exit 2"\n') if guard else ""
         write(out, f".claude/agents/{fn}",
               f"---\nname: {n}\ndescription: {json.dumps(d, ensure_ascii=False)}\n" + (f"tools: {tools}\n" if tools else "") +
               f"model: {CLAUDE_TIER[meta['tier']]}\neffort: {meta['effort']}\nmaxTurns: {meta['max_turns']}\n{hooks}---\n{body}")
@@ -296,6 +296,7 @@ def build(out):
         meta, body = split(src("agents-src", fn))
         if not meta.get("claude_bash_guard"):
             continue
+        assert meta["access"] == "read-only", f"{fn}: a plugin copy of a guarded agent must be read-only (no Bash)"
         write(out, f"dist/plugin/agents/{fn}",
               f"---\nname: {meta['name']}\ndescription: {json.dumps(meta['description'], ensure_ascii=False)}\n"
               f"tools: {CLAUDE_TOOLS[meta['access']]}\nmodel: {CLAUDE_TIER[meta['tier']]}\neffort: {meta['effort']}\nmaxTurns: {meta['max_turns']}\n---\n"

@@ -78,8 +78,8 @@ if [ "$uninstall" = 1 ]; then
   removed=0; kept_any=0; keep_claude_hooks=0; keep_agent_hooks=0
   # a modified hook config that we keep still runs the guard scripts, so those stay too
   while read -r p h; do
-    valid_rel "$p" && safe_write "$p" && [ -f "$dst/$p" ] && [ ! -L "$dst/$p" ] && parent_ok "$p" || continue
-    [ "$(sha256 "$dst/$p")" != "$h" ] || { [ "$p" = .claude/settings.json ] && merged_without_backup; } || continue
+    if ! { valid_rel "$p" && safe_write "$p" && [ -f "$dst/$p" ] && [ ! -L "$dst/$p" ] && parent_ok "$p"; }; then continue; fi
+    if [ "$(sha256 "$dst/$p")" = "$h" ]; then { [ "$p" = .claude/settings.json ] && merged_without_backup; } || continue; fi
     case "$p" in .claude/settings.json) keep_claude_hooks=1;; .codex/hooks.json|.cursor/hooks.json|.gemini/settings.json|.github/hooks/open-factory.json) keep_agent_hooks=1;; esac
   done < <(manifest_files)
   while read -r p h; do

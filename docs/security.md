@@ -1,0 +1,39 @@
+# Security: four layers, assume any one fails
+
+An agent with real access can overreach, be hijacked by text it reads, or be misused. Open Factory stacks four layers so that no single failure is enough. Each layer says what it stops, how it fails and what backs it up.
+
+| Layer | What it does | Default | Backed up by |
+| --- | --- | --- | --- |
+| 1. Contain the blast radius | Sandbox, egress allowlist, least-privilege identities | Guards on; sandbox and identities are yours to set | Layer 4 flags what escapes |
+| 2. Review at agent speed | `scripts/risk-tier.sh` tiers a change T0 to T3; narrow read-only reviewers; humans only at T3 | On (in `audit-deliver` and `land-pr`) | `pr-guard-paths.sh`, branch protection |
+| 3. Earn trust | New reviewers start in shadow mode, are red-teamed, and their approvals are sampled | Opt-in, advanced | Layer 2 human gate |
+| 4. See what agents do | Tamper-evident JSONL audit log, `audit-report.sh` flags insider-risk behaviour | Wired, off until enabled | Off-host copy, GitHub audit log |
+
+## 1. Contain the blast radius
+- **Sandbox and egress:** [`docs/unattended.md`](unattended.md) and `docs/examples/unattended-settings.json` (OS sandbox, strict domain allowlist, `denyWrite` on `.claude`, `.agents`, `.open-factory`, `scripts` and the instruction files, so a sandboxed command cannot rewrite the guards that run outside it). Needs Claude Code from user or managed settings; other tools have their own sandboxes. UNVERIFIED that every key is honoured on every platform: confirm with a test write. The Stop hook (`cargo fmt`/`test`) and other hooks run **outside** the sandbox, so the fragment sets `OPEN_FACTORY_STOP_CHECKS=none` for unattended runs and runs the checks in CI or a container instead.
+- **Single-purpose identities:** give each role its own credentials, never one shared token. Tool scopes come from `agents-src/*.md` (`access`):
+
+| Role | Access | Credential it should hold |
+| --- | --- | --- |
+| `architecture-researcher`, `dependency-scout`, `adversarial-reviewer` | read-only | none (no `gh`, no network) |
+| `pr-reviewer` | read-only + `gh pr view/diff/checks` (guarded) | a read-only GitHub token |
+| `security-auditor`, `wasm-specialist` | read + shell | none; run in the sandbox |
+| `rust-specialist`, `test-engineer` | full, owned files only | none; the orchestrator pushes |
+| orchestrator | full | a fine-grained token for one repo: contents and pull requests, no admin, no merge |
+| merger (`land-pr`, `safe-merge.sh`) | merge only | a separate identity from the author, as in `docs/unattended.md` |
+
+Enforcement differs by tool: tool lists are enforced on Claude Code, and from docs only (UNVERIFIED) on Gemini, Copilot and Cursor; Codex read-only is a prompt rule. The credential column is what makes it real: an agent with no token cannot misuse one.
+
+## 2. Review at agent speed
+[`docs/risk-tiers.md`](risk-tiers.md): the tier is computed from paths, never from the PR description, and `land-pr` runs the base branch's copy of the script (`audit-deliver` runs the working-tree copy, which a hostile edit could change, so the merge gate is the one that counts). T0 needs checks only, T1 one narrow reviewer, T2 two with different concerns, T3 a human. An empty or unreadable change is T3.
+
+## 3. Earn trust
+[`docs/reviewer-trust.md`](reviewer-trust.md): a reviewer is advisory (`shadow`) until it has enough human-confirmed outcomes, a red-team score from `evals/redteam/` and no false approvals at T2/T3. Any false approval demotes it. Outcome capture is manual in v1.
+
+## 4. See what agents do
+[`docs/audit-log.md`](audit-log.md): enable with `OPEN_FACTORY_AUDIT=1`, ship the JSONL to your SIEM, review `scripts/audit-report.sh --flags-only` in the morning checklist. Treat a high flag (secret read, guard edit, push to main, unlisted host, log tampering) as an insider-risk event: stop the run, rotate what it could reach.
+
+## Honest limits
+- The audit log and trust ledger live in the working tree by default, where an agent with write access can delete them. Point `OPEN_FACTORY_AUDIT_DIR` and `OPEN_FACTORY_TRUST_DIR` outside the tree, or ship them off-host.
+- The path-based tier cannot see that a one-line T1 edit is dangerous; reviewers read the diff.
+- No hook has fired inside a live Codex, Cursor, Gemini or Copilot session (UNVERIFIED), and no model has been run against the red-team suite in this repo's CI.

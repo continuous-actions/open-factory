@@ -5,8 +5,28 @@
     "allowUnsandboxedCommands": false,
     "autoAllowBashIfSandboxed": false,
     "filesystem": {
-      "allowWrite": ["~/.cargo", "~/.rustup"],
-      "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg"]
+      "allowWrite": [
+        "~/.cargo",
+        "~/.rustup"
+      ],
+      "denyRead": [
+        "~/.ssh",
+        "~/.aws",
+        "~/.gnupg"
+      ],
+      "denyWrite": [
+        ".agents",
+        ".cargo",
+        ".claude",
+        ".github",
+        ".open-factory",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "hooks",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+        "scripts"
+      ]
     },
     "network": {
       "strictAllowlist": true,
@@ -19,5 +39,8 @@
         "*.githubusercontent.com"
       ]
     }
+  },
+  "env": {
+    "OPEN_FACTORY_STOP_CHECKS": "none"
   }
 }

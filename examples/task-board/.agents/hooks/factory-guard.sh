@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Open Factory guard wrapper for Codex, Cursor, Gemini CLI and Copilot.
-# Usage: factory-guard.sh <codex|cursor|gemini|copilot> <secret|panic|fmt>   (hook payload on stdin)
+# Usage: factory-guard.sh <codex|cursor|gemini|copilot> <secret|panic|fmt|audit>   (hook payload on stdin)
 # Normalizes each tool's hook payload and block protocol, then runs the same scripts Claude Code uses
 # (secret-guard.sh, rust-panic-check.sh, fmt-check.sh), found beside this file or in ../../.claude/hooks.
 #   secret : before a file read/edit; blocks .env access and obvious secrets in written content
 #   panic  : after a file edit; flags unwrap/expect/panic!/todo!/unimplemented! in production Rust
 #   fmt    : at end of turn; requires `cargo fmt --check` to pass when Rust files changed
+#   audit  : opt-in; normalises the payload into a Claude-shaped one and pipes it to audit-log.sh (pre or post by event).
+#            Never blocks: always exits 0. On allow prints only what the tool needs (Cursor: {"permission":"allow"}; others nothing).
 tool=${1:-}; check=${2:-}
 case "$tool" in codex|cursor|gemini|copilot) ;; *) echo "factory-guard: unknown tool '$tool'" >&2; exit 1;; esac
-case "$check" in secret|panic|fmt) ;; *) echo "factory-guard: unknown check '$check'" >&2; exit 1;; esac
+case "$check" in secret|panic|fmt|audit) ;; *) echo "factory-guard: unknown check '$check'" >&2; exit 1;; esac
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 hd=$here; [ -f "$hd/secret-guard.sh" ] || hd="$here/../../.claude/hooks"
 in=$(cat)
@@ -30,7 +32,14 @@ allow() { # pre-tool allow response; only Cursor needs one (failClosed treats em
   exit 0
 }
 
+audit_log() { # <phase> : stdin = Claude-shaped payload; never fails, never prints to stdout
+  local ad=$here
+  [ -f "$ad/audit-log.sh" ] || ad="$here/../../.claude/hooks"
+  if [ -f "$ad/audit-log.sh" ]; then OPEN_FACTORY_TOOL=$tool bash "$ad/audit-log.sh" "$1" >/dev/null || true
+  else cat >/dev/null; echo "factory-guard: audit-log.sh not found (looked in $ad); nothing logged" >&2; fi
+}
 if ! command -v jq >/dev/null; then
+  if [ "$check" = audit ]; then printf '%s' "$in" | audit_log pre; allow; fi   # audit-log.sh prints its own one-time jq warning
   [ "$check" = secret ] && deny "Blocked: open-factory secret guard requires jq."
   exit 0
 fi
@@ -76,6 +85,27 @@ records() { # <with_content: 1|0>
 event=$(printf '%s' "$in" | jq -r '.hook_event_name // empty' 2>/dev/null)
 
 case "$check" in
+  audit)
+    case "$event" in [Ss]top|AfterAgent|BeforeAgent|[Ss]ession[SsEe]*|[Ss]ubagent[Ss]top) allow;; esac
+    phase=$(printf '%s' "$in" | jq -r '(.hook_event_name // "") as $e | if ($e | test("post|after"; "i")) then "post" elif $e == "" and ((.toolResult // .tool_result // .tool_response) != null) then "post" else "pre" end' 2>/dev/null)
+    base=$(printf '%s' "$in" | jq -c --arg cwd "$cwd" '
+      (.tool_input // .toolArgs // .tool_args // {} | if type == "string" then (. as $x | try ($x | fromjson) catch {}) else . end | if type == "object" then . else {} end) as $a
+      | {session_id: (.session_id // .sessionId // .conversation_id // .thread_id), cwd: $cwd,
+         tool_name: (.tool_name // .toolName // .hook_event_name // "unknown"),
+         agent_id: .agent_id, agent_type: .agent_type,
+         tool_response: (.tool_response // .toolResult // .tool_result),
+         extra: ({url: ($a.url // $a.uri), pattern: $a.pattern, glob: $a.glob} | with_entries(select(.value != null)))}' 2>/dev/null) || base='{"tool_name":"unknown","extra":{}}'
+    [ -n "$base" ] || base='{"tool_name":"unknown","extra":{}}'
+    recs=$(records 1 2>/dev/null) || recs=""
+    if [ -z "$recs" ]; then recs='{"tool_input":{}}'; fi
+    ev=$(printf '%s\n' "$recs" | jq -cs --argjson b "$base" '
+      ($b | del(.extra) | with_entries(select(.value != null))) + {tool_input: (
+        ({file_path: (map(.tool_input.file_path // empty | select(. != "")) | .[0]),
+          content: (map(.tool_input.content // empty | select(. != "")) | if length > 0 then join("\n") else null end),
+          command: (map(.tool_input.command // empty) | .[0])} + $b.extra)
+        | with_entries(select(.value != null)))}' 2>/dev/null) || ev=""
+    [ -n "$ev" ] && printf '%s' "$ev" | audit_log "${phase:-pre}"
+    allow;;
   secret)
     wc=1; [ "$event" = beforeReadFile ] && wc=0   # Cursor sends the file body on reads: judge reads by path only, never by their content
     [ -f "$hd/secret-guard.sh" ] || deny "Blocked: Open Factory secret-guard.sh not found (looked in $hd)."

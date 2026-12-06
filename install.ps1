@@ -131,7 +131,7 @@ function Test-ValidRel([string]$p) {
   foreach ($seg in $p.Split('/')) {   # also Windows spellings of .git (trailing dot or space, 8.3 short name)
     if ($seg -ieq '.git' -or $seg.StartsWith('.git.', [StringComparison]::OrdinalIgnoreCase) -or $seg.StartsWith('.git ', [StringComparison]::OrdinalIgnoreCase) -or $seg -imatch '^git~[0-9]') { return $false }
   }
-  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-publish.sh') -ccontains $p) { return $true }
+  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-publish.sh', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/reviewer-trust.sh') -ccontains $p) { return $true }
   foreach ($pre in '.agents/', '.claude/', '.codex/', '.cursor/', '.gemini/', 'rules-src/', '.github/instructions/', '.github/agents/', '.github/hooks/') { if ($p.StartsWith($pre, [StringComparison]::Ordinal)) { return $true } }
   return $false
 }
@@ -211,7 +211,7 @@ if ($Uninstall) {
   }
   $gif = Join-Path $dst '.gitignore'
   if (@('created', 'appended', 'true') -ccontains $oldGitignore -and (Test-Path -LiteralPath $gif -PathType Leaf) -and -not ((Get-Item -LiteralPath $gif -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Test-SafeWrite '.gitignore')) {
-    Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $_.TrimEnd("`r") -cne '.claude/settings.local.json' })
+    Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $_.TrimEnd("`r") -cne '.claude/settings.local.json' -and $_.TrimEnd("`r") -cne '.open-factory/audit/' -and $_.TrimEnd("`r") -cne '.open-factory/trust/' })
     if ($oldGitignore -ceq 'created' -and (Get-Item -LiteralPath $gif -Force).Length -eq 0) { Remove-Item -LiteralPath $gif -Force; Write-Host 'removed empty .gitignore' }
   }
   Remove-Item -LiteralPath $oldManifest -Force
@@ -471,6 +471,7 @@ if ($sel | Where-Object { $_ -ne 'claude' }) { Copy-Tree '.agents' '.agents' }
 if (($sel -contains 'codex') -or ($sel -contains 'gemini')) { Copy-Tree 'rules-src' 'rules-src' }
 Copy-Kit 'scripts\factory-check.sh' 'scripts\factory-check.sh'
 Copy-Kit 'scripts\pr-guard-paths.sh' 'scripts\pr-guard-paths.sh'
+foreach ($s in 'risk-tier', 'audit-report', 'reviewer-trust') { Copy-Kit "scripts\$s.sh" "scripts\$s.sh" }
 if ($useClaude) {
   Copy-Kit 'CLAUDE.md' 'CLAUDE.md'
   Install-Contract 'CLAUDE.md' 'import'
@@ -479,6 +480,7 @@ if ($useClaude) {
   if (Test-SafeWrite '.gitignore') {
     $giExisted = Test-Path -LiteralPath (Join-Path $dst '.gitignore')
     if (Add-Line (Join-Path $dst '.gitignore') '.claude/settings.local.json') { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
+    foreach ($g in '.open-factory/audit/', '.open-factory/trust/') { [void](Add-Line (Join-Path $dst '.gitignore') $g) }
   } else { Block-Write '.gitignore' }
 }
 if ($sel -contains 'codex')   { Copy-Tree 'dist\codex\.codex' '.codex' }
@@ -491,7 +493,7 @@ if ($sel -contains 'copilot') { Copy-Tree 'dist\copilot\.github' '.github' }
 $hookTools = @(@('codex', 'cursor', 'gemini', 'copilot') | Where-Object { $sel -contains $_ })
 foreach ($t in $hookTools) { Copy-Tree "adapters\hooks\$t" '' }
 if ($hookTools.Count -gt 0) {
-  foreach ($h in 'secret-guard', 'rust-panic-check', 'fmt-check') { Copy-Kit ".claude\hooks\$h.sh" ".agents\hooks\$h.sh" }
+  foreach ($h in 'secret-guard', 'rust-panic-check', 'fmt-check', 'audit-log') { Copy-Kit ".claude\hooks\$h.sh" ".agents\hooks\$h.sh" }
   if (-not (Get-Command jq -ErrorAction SilentlyContinue)) { $warnings.Add('jq is required by the hook guards; install it (without it the secret guard blocks file access, and on Copilot every tool call).') }
   $cfg = @{ codex = '.codex/hooks.json'; cursor = '.cursor/hooks.json'; gemini = '.gemini/settings.json'; copilot = '.github/hooks/open-factory.json' }
   foreach ($t in $hookTools) {
@@ -560,7 +562,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
   $ErrorActionPreference = $prevEap
 }
 if ($inGit) {
-  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
+  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/reviewer-trust.sh', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
   Write-Host "Next: commit the kit on its own (cd $dst && git add $($kitPaths -join ' ') && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 } else {
   Write-Host "Next: start your tool in $dst and describe an outcome."

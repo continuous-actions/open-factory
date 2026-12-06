@@ -1,3 +1,6 @@
 .claude/settings.local.json
 __pycache__/
 *.pyc
+.open-factory/audit/
+.open-factory/trust/
+.open-factory/audit.enabled

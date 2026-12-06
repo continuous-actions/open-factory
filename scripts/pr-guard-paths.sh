@@ -23,7 +23,8 @@ bases=$(git merge-base --all "$b" "$h" 2>/dev/null) || { echo "no merge base bet
 case "$bases" in *$'\n'*) echo "several merge bases (criss-cross history): a three-way diff from one of them can hide a revert of a guard; a human must review this PR" >&2; exit 2;; esac
 mb=$bases
 tmp=$(mktemp) || exit 2
-trap 'rm -f "$tmp"' EXIT
+tree=$(mktemp) || exit 2
+trap 'rm -f "$tmp" "$tree"' EXIT
 # --no-renames: a rename shows as delete + add, so both the old and the new path are checked.
 git -c core.quotePath=false -c diff.relative=false -c diff.ignoreSubmodules=none diff --no-renames --no-ext-diff --no-relative --ignore-submodules=none --raw -z "$mb" "$h" >"$tmp" 2>/dev/null || { echo "git diff failed" >&2; exit 2; }
 echo "base $b"; echo "merge-base $mb"; echo "head $h"
@@ -34,7 +35,8 @@ protected_why() { # protected_why <lowercased path> -> reason on stdout, empty i
     */.claude/*|*/.claude-plugin/*|*/.agents/*|*/.codex/*|*/.cursor/*|*/.gemini/*|*/.github/*|*/.vscode/*|*/.devcontainer/*|*/.cargo/*|*/.githooks/*|*/.husky/*|\
     /rules-src/*|/agents-src/*|/adapters/*|*/hooks/*) echo "hook, agent, CI or tool config directory"; return;;
     */agents*.md|*/claude*.md|*/gemini*.md|*/.cursorrules|*/.mcp.json|*/.gitignore|*/.gitattributes|*/.gitmodules|*/codeowners|*/install.sh|*/install.ps1|*/.pre-commit-config.yaml|*/renovate.json*) echo "agent instructions, review control or installer"; return;;
-    */scripts/factory-check.sh|*/scripts/pr-guard-paths.sh) echo "factory gate script"; return;;
+    */scripts/factory-check.sh|*/scripts/pr-guard-paths.sh|/scripts/*|/tests/*.sh|/tests/*/*.sh|/tests/*.ps1) echo "factory gate, helper or test-runner script"; return;;
+    */skill.md|/dist/*|/docs/examples/*) echo "skill, generated adapter or sandbox settings example"; return;;
     */clippy.toml|*/.clippy.toml|*/rustfmt.toml|*/.rustfmt.toml|*/rust-toolchain|*/rust-toolchain.toml|*/deny.toml|*/.deny.toml) echo "lint, format or toolchain gate config"; return;;
   esac
 }
@@ -49,16 +51,28 @@ normalize() { # normalize <dir> <target>: resolve ./ and ../ lexically, print th
   done
   printf '%s' "$out"
 }
-# Symlinks already on the base that point at (or are) protected paths: editing the target is editing the protected file.
+# Symlinks already on the base that are, or sit at, protected paths (a file such as CLAUDE.md, or a whole directory
+# such as .claude -> tools/claude): editing the target is editing the protected path.
+git ls-tree -r -z "$b" >"$tree" 2>/dev/null || { echo "git ls-tree failed" >&2; exit 2; }
 aliases=$'\n'
 while IFS= read -r -d '' rec; do
   [ "${rec%% *}" = 120000 ] || continue
   lpath=${rec#*$'\t'}; sha=${rec#* blob }; sha=${sha%%$'\t'*}
-  [ -n "$(protected_why "$(lower "$lpath")")" ] || continue
+  l=$(lower "$lpath")
+  [ -n "$(protected_why "$l")" ] || [ -n "$(protected_why "$l/")" ] || continue
   tgt=$(git cat-file blob "$sha" 2>/dev/null) || { echo "cannot read a symlink target on the base" >&2; exit 2; }
   dir=${lpath%/*}; [ "$dir" = "$lpath" ] && dir=""
-  aliases="$aliases$(lower "$(normalize "$dir" "$tgt")")"$'\n'
-done < <(git ls-tree -r -z "$b")
+  a=$(lower "$(normalize "$dir" "$tgt")")
+  [ -n "$a" ] && aliases="$aliases$a"$'\n'
+done <"$tree"
+alias_hit() { # alias_hit <lowercased path>: is it a protected symlink's target, or inside one?
+  local a
+  while IFS= read -r a; do
+    [ -n "$a" ] || continue
+    case "$1" in "$a"|"$a"/*) return 0;; esac
+  done <<<"$aliases"
+  return 1
+}
 hits=0; n=0
 flag() { printf 'PROTECTED %s: %q\n' "$1" "$2"; hits=$((hits + 1)); }
 while IFS= read -r -d '' meta; do
@@ -77,7 +91,7 @@ while IFS= read -r -d '' meta; do
     120000:*|*:120000) why="symlink";;
     160000:*|*:160000) why="submodule";;
   esac
-  case "$aliases" in *$'\n'"$lc"$'\n'*) why="target of a protected symlink";; esac
+  alias_hit "$lc" && why="target of a protected symlink"
   [ -n "$why" ] && flag "$why" "$path"
 done <"$tmp"
 echo "files $n"

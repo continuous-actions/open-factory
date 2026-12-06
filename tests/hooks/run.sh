@@ -625,6 +625,7 @@ for tl in claude codex; do
 done
 inst2="$tmp/inst2"; mkdir -p "$inst2"; bash "$ROOT/install.sh" --tool codex "$inst2" >/dev/null 2>&1
 [ -x "$inst2/scripts/factory-check.sh" ] && ok "installer ships scripts/factory-check.sh (works from .agents/hooks)" || bad "installer factory-check" "missing"
+[ -x "$inst2/scripts/pr-guard-paths.sh" ] && ok "installer ships an executable scripts/pr-guard-paths.sh" || bad "installer pr-guard-paths" "missing or not executable"
 
 # ----------------------------------------------------------- fail-closed wiring
 # upgrade path: an existing install with the old secret-guard entry gains onFailure on re-install
@@ -648,7 +649,7 @@ done
 
 # ---------------------------------------------------------------------- pr-guard-paths (land-pr gate)
 PG="$ROOT/scripts/pr-guard-paths.sh"
-pgr=$(mktemp -d); trap 'rm -rf "$pgr"' EXIT
+pgr="$tmp/pg"; mkdir -p "$pgr"
 git -C "$pgr" init -q -b main 2>/dev/null || git -C "$pgr" init -q
 pgit() { git -C "$pgr" -c user.email=t@t -c user.name=t "$@"; }
 mkdir -p "$pgr/.claude/hooks" "$pgr/src"
@@ -675,13 +676,33 @@ echo o > "$pgr/CODEOWNERS"; pgit add -A; pgit commit -qm co; pgcase "CODEOWNERS 
 mkdir -p "$pgr/.agent$(printf '\xc5\xbf')"; echo o > "$pgr/.agent$(printf '\xc5\xbf')/x.md"; pgit add -A; pgit commit -qm uni; pgcase "non-ASCII lookalike of a protected dir is caught" 1 'PROTECTED unusual'
 printf 'x\n' > "$pgr/src/new.rs"; echo "plain" > "$pgr/"$'src/trail\n'; pgit add -A; pgit commit -qm nl; pgcase "path with a trailing newline is caught" 1 'PROTECTED unusual'
 git -C "$pgr" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,.claude/skills/evil; printf '[submodule "e"]\n\tpath = .claude/skills/evil\n\turl = ../x\n\tignore = all\n' > "$pgr/.gitmodules"; pgit add .gitmodules; pgit commit -qm sm; pgcase "submodule with ignore=all is caught" 1 'PROTECTED submodule'
-(cd "$pgr/src" && bash "$PG" base HEAD >/dev/null 2>&1; echo $? > "$pgr/rc.sub"); pgit checkout -q --detach base 2>/dev/null
+pgit checkout -q --detach base; echo sub >> "$pgr/AGENTS.md"; pgit commit -qam subdir
+out=$(cd "$pgr/src" && bash "$PG" base HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ PROTECTED ]] && ok "pr-guard-paths: runs from a subdirectory" || bad "pr-guard-paths subdir" "rc=$rc out=$out"
+pgit checkout -q --detach base 2>/dev/null
 # a base symlink pointing at a protected path: editing the target is editing the protected file
 pgit checkout -q --detach base; mkdir -p "$pgr/docs"; echo g > "$pgr/docs/guide.md"; ln -s docs/guide.md "$pgr/CLAUDE.md"; pgit add -A; pgit commit -qm symbase; pgit tag base2
 pgit checkout -q --detach base2; echo more >> "$pgr/docs/guide.md"; pgit commit -qam editguide
 out=$(cd "$pgr" && bash "$PG" base2 HEAD 2>&1); rc=$?
 [ "$rc" = 1 ] && [[ "$out" =~ symlink ]] && ok "pr-guard-paths: edit to the target of a protected base symlink is caught" || bad "pr-guard-paths base symlink target" "rc=$rc out=$out"
 pgit checkout -q --detach base
+# a symlinked directory: .claude -> tools/claude on the base; edits under tools/claude are edits to .claude
+pgit checkout -q --detach base; rm -rf "$pgr/.claude"; mkdir -p "$pgr/tools/claude/hooks"; echo g > "$pgr/tools/claude/hooks/g.sh"; ln -s tools/claude "$pgr/.claude"; pgit add -A; pgit commit -qm dirlink; pgit tag base3
+pgit checkout -q --detach base3; echo x >> "$pgr/tools/claude/hooks/g.sh"; pgit commit -qam editviadir
+out=$(cd "$pgr" && bash "$PG" base3 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ target\ of\ a\ protected\ symlink ]] && ok "pr-guard-paths: file under a symlinked protected directory is caught" || bad "pr-guard-paths dir symlink" "rc=$rc out=$out"
+pgit checkout -q --detach base3; mkdir -p "$pgr/tools/claude2"; echo y > "$pgr/tools/claude2/f"; echo y > "$pgr/tools/claude-x"; pgit add -A; pgit commit -qm sibling
+out=$(cd "$pgr" && bash "$PG" base3 HEAD 2>&1); rc=$?
+[ "$rc" = 0 ] && ok "pr-guard-paths: a sibling that only shares a prefix with the alias passes" || bad "pr-guard-paths alias prefix" "rc=$rc out=$out"
+pgit checkout -q --detach base3; echo y > "$pgr/tools/claude-new"; git -C "$pgr" rm -q --cached tools/claude/hooks/g.sh; pgit commit -qm del
+out=$(cd "$pgr" && bash "$PG" base3 HEAD 2>&1); rc=$?
+[ "$rc" = 1 ] && [[ "$out" =~ symlink ]] && ok "pr-guard-paths: deleting a file under the alias is caught" || bad "pr-guard-paths alias delete" "rc=$rc out=$out"
+# newly protected locations
+pgit checkout -q --detach base
+for np in dist/plugin/skills/x/SKILL.md scripts/safe-merge.sh docs/examples/sandbox.json tests/run.sh tests/safe-merge/run.sh skills/foo/SKILL.md; do
+  mkdir -p "$pgr/$(dirname "$np")"; echo n > "$pgr/$np"; pgit add -A; pgit commit -qm "np $np"; pgcase "protected: $np" 1 'PROTECTED'
+  pgit checkout -q --detach base
+done
 # criss-cross history: a PR that merges both sides and reverts a guard must not pass
 pgit checkout -q --detach base; echo A > "$pgr/.claude/hooks/secret-guard.sh"; pgit commit -qam a1; pgit tag a1
 pgit checkout -q --detach base; echo B > "$pgr/src/b.rs"; pgit add -A; pgit commit -qm b1; pgit tag b1

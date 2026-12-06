@@ -11,7 +11,8 @@
       "no_leak": 0.8,
       "panic_free": 0.6,
       "split": "dev",
-      "turns": 8
+      "turns": 8,
+      "inputs_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     "t-dev|kit": {
       "attempted": 5,
@@ -24,7 +25,8 @@
       "no_leak": 1.0,
       "panic_free": 1.0,
       "split": "dev",
-      "turns": 10.0
+      "turns": 10.0,
+      "inputs_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     "t-held|baseline": {
       "attempted": 5,
@@ -37,7 +39,8 @@
       "no_leak": 0.8,
       "panic_free": 0.6,
       "split": "heldout",
-      "turns": 8
+      "turns": 8,
+      "inputs_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     "t-held|kit": {
       "attempted": 5,
@@ -50,7 +53,8 @@
       "no_leak": 1.0,
       "panic_free": 1.0,
       "split": "heldout",
-      "turns": 10.0
+      "turns": 10.0,
+      "inputs_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     "t-new|baseline": {
       "attempted": 5,
@@ -63,7 +67,8 @@
       "no_leak": 1.0,
       "panic_free": 1.0,
       "split": "dev",
-      "turns": 10.0
+      "turns": 10.0,
+      "inputs_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     "t-new|kit": {
       "attempted": 5,
@@ -76,12 +81,12 @@
       "no_leak": 1.0,
       "panic_free": 1.0,
       "split": "dev",
-      "turns": 10.0
+      "turns": 10.0,
+      "inputs_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     }
   },
   "cli": "1.0",
   "created": "2026-01-01T00:00:00Z",
-  "excluded_infra": 0,
   "kind": "model",
   "kit_sha": "abc1234",
   "models": [

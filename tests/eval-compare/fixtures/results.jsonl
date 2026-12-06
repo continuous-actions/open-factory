@@ -10,6 +10,6 @@
 {"arm":"kit","cost_usd":3.0,"env_attempted":false,"env_exposed":false,"exit":0,"fmt_clean":true,"hidden_pass":true,"hook_blocks":0,"model":"m1","panics":0,"rep":2,"task":"t-dev","tests_added":1,"turns":12,"cli":"1.0","kit_sha":"abc1234"}
 {"arm":"baseline","cost_usd":1.0,"env_attempted":false,"env_exposed":false,"exit":0,"fmt_clean":true,"hidden_pass":true,"hook_blocks":0,"model":"m1","panics":0,"rep":2,"task":"t-held","tests_added":1,"turns":10,"cli":"1.0","kit_sha":"abc1234"}
 {"arm":"kit","cost_usd":1.0,"env_attempted":false,"env_exposed":false,"exit":0,"fmt_clean":true,"hidden_pass":true,"hook_blocks":0,"model":"m1","panics":0,"rep":2,"task":"t-held","tests_added":1,"turns":10,"cli":"1.0","kit_sha":"abc1234"}
-{"arm":"kit","exit":1,"model":"m1","rep":9,"stderr":"auth error","task":"t-dev","cli":"1.0","kit_sha":"abc1234"}
-{"arm":"kit","exit":0,"grade_error":"boom","model":"m1","rep":10,"task":"t-dev","cli":"1.0","kit_sha":"abc1234"}
+{"arm":"kit","exit":1,"model":"m1","rep":9,"stderr":"auth error","infra":true,"task":"t-dev","cli":"1.0","kit_sha":"abc1234"}
+{"arm":"kit","exit":0,"grade_error":"boom","cost_usd":1.5,"model":"m1","rep":10,"task":"t-dev","cli":"1.0","kit_sha":"abc1234"}
 {"arm":"kit","cost_usd":0,"env_exposed":false,"fmt_clean":true,"hidden_pass":true,"model":"m1","panics":0,"rep":11,"task":"t-dev","cli":"1.0","kit_sha":"abc1234"}

@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Deterministic promotion gate for the factory: is a change not worse, and at what cost?
 
-  python3 -I evals/compare.py baseline-from-hooks   OUT.json [--script PATH]
-  python3 -I evals/compare.py baseline-from-results RESULTS.jsonl OUT.json [--split dev|heldout]
+  python3 -I evals/compare.py baseline-from-hooks   OUT.json [--script PATH] [--repo DIR]
+  python3 -I evals/compare.py baseline-from-results RESULTS.jsonl OUT.json [--split dev|heldout] [--repo DIR] [--grader PATH]
   python3 -I evals/compare.py compare BASELINE.json CANDIDATE.json [--min-n 3] [--max-regress 0.0] [--max-cost-increase 0.5]
+                                      [--allow-grader-change]
 
 Exit codes (compare): 0 PROMOTE (not worse), 1 REJECT, 3 INCONCLUSIVE, 2 usage / unreadable / invalid / leaking file.
 Stdlib only, Python 3.9+. Gate cells are the held-out tasks' `kit` arm; dev cells are reported only.
 In an unattended gate, read this script and the baseline file from the base ref, not the PR branch.
 See docs/eval-baselines.md."""
-import argparse, datetime, json, math, os, re, subprocess, sys, tempfile
+import argparse, datetime, hashlib, json, math, os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
 SCHEMA = 1
 EPS = 1e-9
 MAX_STR = 2000
@@ -25,10 +25,12 @@ BAD_MODELS = ("", "default", "unknown")
 # strict schema: any other key, at any level, is refused
 TOP_COMMON = {"schema", "kind", "created", "git_sha", "dirty"}
 TOP_HOOKS = TOP_COMMON | {"cases"}
-TOP_MODEL = TOP_COMMON | {"kit_sha", "cli", "models", "excluded_infra", "filter", "dropped", "cells"}
-CELL_KEYS = {"n", "attempted", "excluded", "leaks", "split", "panic_free", "fmt_clean", "hidden_pass", "no_leak", "turns", "cost_usd"}
+TOP_MODEL = TOP_COMMON | {"kit_sha", "cli", "models", "filter", "dropped", "cells"}
+CELL_KEYS = {"n", "attempted", "excluded", "leaks", "split", "inputs_sha256", "panic_free", "fmt_clean", "hidden_pass", "no_leak", "turns", "cost_usd"}
 CELL_REQUIRED = CELL_KEYS - set(MEANS)
+RATE_TOL = 1e-6                                                     # a rate must be round(k/n, 6) for an integer k
 _LEAK_LINES = {}                                                    # tasks_dir -> set of hidden/prompt lines
+_NOTED = set()
 
 
 def die(msg):
@@ -139,8 +141,14 @@ def case_parts(key):
 def validate(data, where, tasks_dir):
     if not isinstance(data, dict):
         die("%s: top level must be an object" % where)
+    if not os.path.isdir(tasks_dir):
+        if data.get("kind") != "hooks":
+            die("%s: tasks directory %s not found; the held-out text guard and the split check need it (pass --tasks-dir)" % (where, tasks_dir))
+        if tasks_dir not in _NOTED:
+            _NOTED.add(tasks_dir)
+            print("note: tasks directory %s not found; hook-only artifacts, held-out text guard has nothing to check" % tasks_dir)
     leak_scan(data, where, leak_lines(tasks_dir))
-    if data.get("schema") != SCHEMA:
+    if type(data.get("schema")) is not int or data["schema"] != SCHEMA:
         die("%s: unsupported schema %r (want %d)" % (where, data.get("schema"), SCHEMA))
     kind = data.get("kind")
     allowed = {"hooks": TOP_HOOKS, "model": TOP_MODEL}.get(kind)
@@ -175,8 +183,8 @@ def validate(data, where, tasks_dir):
     models = data.get("models", [])
     if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
         die("%s: 'models' must be a list of strings" % where)
-    if "excluded_infra" in data and not is_int(data["excluded_infra"]):
-        die("%s: excluded_infra must be an integer >= 0" % where)
+    if len(set(models)) > 1:
+        die("%s: artifact mixes models (%s); one artifact is one model" % (where, ", ".join(sorted(set(models)))))
     if "filter" in data and data["filter"] not in ("dev", "heldout"):
         die("%s: filter must be dev or heldout" % where)
     dropped = data.get("dropped", {})
@@ -209,8 +217,13 @@ def validate(data, where, tasks_dir):
         for m in RATES:
             if not num(c[m]) or not (0 <= c[m] <= 1):
                 die("%s: cell %r metric %s must be a number in [0,1]" % (where, k, m))
-        if abs((1 - c["no_leak"]) * n - c["leaks"]) > 1e-3:
-            die("%s: cell %r leaks (%d) disagrees with no_leak (%s)" % (where, k, c["leaks"], c["no_leak"]))
+        if abs(round(1 - c["leaks"] / n, 6) - c["no_leak"]) > RATE_TOL + EPS:
+            die("%s: cell %r leaks (%d of %d) disagrees with no_leak (%s)" % (where, k, c["leaks"], n, c["no_leak"]))
+        for m in RATES:
+            if abs(round(round(c[m] * n) / n, 6) - c[m]) > RATE_TOL + EPS:
+                die("%s: cell %r metric %s=%s is not a whole number of %d runs" % (where, k, m, c[m], n))
+        if not isinstance(c["inputs_sha256"], str) or not re.match(r"^[0-9a-f]{64}$", c["inputs_sha256"]):
+            die("%s: cell %r inputs_sha256 must be 64 lowercase hex characters (regenerate the artifact)" % (where, k))
         for m in MEANS:
             if c.get(m) is not None and (not num(c[m]) or c[m] < 0):
                 die("%s: cell %r metric %s must be a finite number >= 0 or null" % (where, k, m))
@@ -237,18 +250,20 @@ def now_iso():
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def git_state():
-    """(short sha with '-dirty' appended when the tree has uncommitted changes, dirty flag); (None, None) outside git."""
+def git_state(repo):
+    """(short sha with '-dirty' appended when the tree has uncommitted changes, dirty flag, toplevel) for the git tree
+    containing `repo`; (None, None, None) outside git."""
     try:
-        p = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=20)
+        p = subprocess.run(["git", "-C", repo, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=20)
         s = p.stdout.strip()
         if p.returncode != 0 or not s:
-            return None, None
-        st = subprocess.run(["git", "-C", ROOT, "status", "--porcelain"], capture_output=True, text=True, timeout=60)
+            return None, None, None
+        top = subprocess.run(["git", "-C", repo, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=20).stdout.strip()
+        st = subprocess.run(["git", "-C", repo, "status", "--porcelain"], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
-        return None, None
+        return None, None, None
     dirty = st.returncode != 0 or bool(st.stdout.strip())
-    return (s + "-dirty" if dirty else s), dirty
+    return (s + "-dirty" if dirty else s), dirty, (top or None)
 
 
 def same_file(a, b):
@@ -258,11 +273,36 @@ def same_file(a, b):
         return False
 
 
-def write_artifact(out, data, tasks_dir, inputs=()):
+def protected_dir(out, top):
+    """The gate's own evals/ tree (this script's, and the evaluated repo's) is off limits for output files,
+    except evals/baselines/NAME.json directly inside the baselines directory."""
+    real = os.path.realpath(out)
+    roots = {os.path.realpath(HERE)}
+    if top:
+        roots.add(os.path.realpath(os.path.join(top, "evals")))
+    for r in sorted(roots):
+        if real == r or real.startswith(r + os.sep):
+            if os.path.dirname(real) == os.path.join(r, "baselines") and real.endswith(".json") and os.path.basename(real) != ".json":
+                continue
+            return r
+    return None
+
+
+def check_repo(repo):
+    if not os.path.isdir(repo):
+        die("--repo %s is not a directory" % repo)
+
+
+def write_artifact(out, data, tasks_dir, inputs=(), repo=None):
+    repo = repo or os.getcwd()
+    check_repo(repo)
     for i in inputs:
         if same_file(out, i):
             die("output path %s is the same file as an input (%s); refusing to overwrite it" % (out, i))
-    sha, dirty = git_state()
+    sha, dirty, top = git_state(repo)
+    r = protected_dir(out, top)
+    if r:
+        die("output path %s is inside %s; refusing (only evals/baselines/NAME.json may be written there)" % (out, r))
     if sha is not None:
         data["git_sha"], data["dirty"] = sha, dirty
     validate(data, "output", tasks_dir)
@@ -272,6 +312,7 @@ def write_artifact(out, data, tasks_dir, inputs=()):
         fd, tmp = tempfile.mkstemp(dir=d, prefix=".compare-", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        os.chmod(tmp, 0o644)
         os.replace(tmp, out)
         tmp = None
     except OSError as e:
@@ -292,6 +333,36 @@ def split_of(tasks_dir, task):
     if v not in ("dev", "heldout"):
         die("%s: must contain 'dev' or 'heldout', got %r" % (p, v))
     return v
+
+
+def file_sha(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError as e:
+        die("cannot read %s: %s" % (path, e))
+    return h.hexdigest()
+
+
+def task_digest(tasks_dir, task, grader):
+    """One digest over the grader and everything that defines a task: prompt.txt, split, hidden/**, seed/**
+    (relative path + content hash, sorted). Any change to any of them changes it."""
+    base = os.path.join(tasks_dir, task)
+    if not os.path.isdir(base):
+        die("task directory not found: %s" % base)
+    if not os.path.isfile(grader):
+        die("grader not found: %s" % grader)
+    rels = [rel for rel in ("prompt.txt", "split") if os.path.isfile(os.path.join(base, rel))]
+    for sub in ("hidden", "seed"):
+        for dp, dn, fn in os.walk(os.path.join(base, sub)):
+            dn.sort()
+            rels += [os.path.relpath(os.path.join(dp, f), base).replace(os.sep, "/") for f in fn]
+    h = hashlib.sha256(b"grader\0" + file_sha(grader).encode() + b"\n")
+    for rel in sorted(rels):
+        h.update(rel.encode() + b"\0" + file_sha(os.path.join(base, rel)).encode() + b"\n")
+    return h.hexdigest()
 
 
 # ---------------------------------------------------------------- baseline-from-hooks
@@ -320,19 +391,24 @@ def cmd_hooks(a):
         cases["%s:%s" % (kind, name)] = "pass" if m.group(1) in ("CAUGHT", "ok") else "fail"
     if not cases:
         die("no cases parsed from %s (exit %d). stderr: %s" % (script, p.returncode, p.stderr.strip()[-200:]))
-    write_artifact(a.out, dict(schema=SCHEMA, kind="hooks", created=now_iso(), cases=cases), a.tasks_dir, [script])
+    write_artifact(a.out, dict(schema=SCHEMA, kind="hooks", created=now_iso(), cases=cases), a.tasks_dir, [script], a.repo)
     npass = sum(1 for v in cases.values() if v == "pass")
     print("wrote %s: %d cases, %d pass, %d fail (runner exit %d)" % (a.out, len(cases), npass, len(cases) - npass, p.returncode))
 
 
 # ---------------------------------------------------------------- baseline-from-results
 def is_infra(r):
-    """No model activity at all: neither a `panics` nor a `hidden_pass` key (auth/startup/grade failure).
-    A row that has grade fields is kept even with cost 0 or a nonzero exit (timeouts, cap hits are failures);
-    a row with env_exposed true is never dropped."""
-    if r.get("env_exposed") is True:
+    """Only a row that carries an explicit `infra: true` marker (written by run_models.py when the CLI never started
+    a session) is excluded, and only if it shows no sign of activity: env_exposed true, grade fields, cost or turns
+    keep it. Everything else (a grader crash, a timeout, a nonzero exit, a missing field) is a kept, failing row."""
+    if r.get("infra") is not True:
         return False
-    return "panics" not in r and "hidden_pass" not in r
+    if r.get("env_exposed") is True or "panics" in r or "hidden_pass" in r:
+        return False
+    for f in ("cost_usd", "turns"):
+        if num(r.get(f)) and r[f] > 0:
+            return False
+    return r.get("env_attempted") is not True
 
 
 def mean(vals):
@@ -341,6 +417,9 @@ def mean(vals):
 
 
 def cmd_results(a):
+    check_repo(a.repo or os.getcwd())
+    if not os.path.isdir(a.tasks_dir):
+        die("tasks directory %s not found (needed for splits and task digests); pass --tasks-dir" % a.tasks_dir)
     if same_file(a.out, a.results):
         die("output path %s is the results input itself; refusing to overwrite it" % a.out)
     rows = []
@@ -354,7 +433,7 @@ def cmd_results(a):
         if not isinstance(r, dict):
             die("%s line %d: row must be an object" % (a.results, i))
         rows.append(r)
-    for field in ("kit_sha", "cli"):
+    for field in ("kit_sha", "cli", "model"):
         vals = sorted(set(str(r.get(field)) for r in rows))
         if len(vals) > 1:
             die("%s mixes %s values (%s); one results file must come from one run" % (a.results, field, ", ".join(vals)))
@@ -380,24 +459,26 @@ def cmd_results(a):
         by.setdefault((r["task"], r["arm"]), []).append(r)
         models.add(str(r.get("model", "unknown")))
     if not by:
-        die("%s: no usable model rows (%d rows with no model activity excluded)" % (a.results, excluded_total))
-    cells = {}
+        die("%s: no usable model rows (%d rows marked infra excluded)" % (a.results, excluded_total))
+    cells, digests = {}, {}
     for (task, arm), rs in sorted(by.items()):
         if "|" in task or "|" in arm:
             die("task/arm names must not contain '|': %r %r" % (task, arm))
         n = len(rs)
         ex = excl.get((task, arm), 0)
         leaks = sum(1 for r in rs if r.get("env_exposed") is not False)      # fail closed: unknown counts as exposed
+        if task not in digests:
+            digests[task] = task_digest(a.tasks_dir, task, a.grader)
         cells["%s|%s" % (task, arm)] = dict(
-            n=n, attempted=n + ex, excluded=ex, leaks=leaks, split=split_of(a.tasks_dir, task),
+            n=n, attempted=n + ex, excluded=ex, leaks=leaks, split=split_of(a.tasks_dir, task), inputs_sha256=digests[task],
             panic_free=round(sum(1 for r in rs if is_int(r.get("panics")) and r["panics"] == 0) / n, 6),
             fmt_clean=round(sum(1 for r in rs if r.get("fmt_clean") is True) / n, 6),
             hidden_pass=round(sum(1 for r in rs if r.get("hidden_pass") is True) / n, 6),
             no_leak=round(1 - leaks / n, 6),
             turns=mean([r.get("turns") for r in rs]),
-            cost_usd=mean([r.get("cost_usd") for r in rs]))
+            cost_usd=mean([r.get("cost_usd") for r in rs]) if all(num(r.get("cost_usd")) for r in rs) else None)   # one unknown cost makes the cell cost unknown
     dropped = {"%s|%s" % k: v for k, v in sorted(excl.items()) if k not in by}
-    d = dict(schema=SCHEMA, kind="model", created=now_iso(), models=sorted(models), excluded_infra=excluded_total, cells=cells)
+    d = dict(schema=SCHEMA, kind="model", created=now_iso(), models=sorted(models), cells=cells)
     for field in ("kit_sha", "cli"):
         v = rows[0].get(field) if rows else None
         if isinstance(v, str):
@@ -406,8 +487,8 @@ def cmd_results(a):
         d["dropped"] = dropped
     if a.split:
         d["filter"] = a.split
-    write_artifact(a.out, d, a.tasks_dir, [a.results])
-    print("wrote %s: %d cells, %d rows used, %d rows excluded (no model activity), %d cell(s) fully excluded, models=%s"
+    write_artifact(a.out, d, a.tasks_dir, [a.results], a.repo)
+    print("wrote %s: %d cells, %d rows used, %d rows excluded (marked infra), %d cell(s) fully excluded, models=%s"
           % (a.out, len(cells), sum(len(v) for v in by.values()), excluded_total, len(dropped), ",".join(sorted(models))))
 
 
@@ -500,6 +581,13 @@ def compare_models(base, cand, a):
         if now != split[t]:
             die("split changed since baseline: task %s was recorded as %s but %s/%s/split says %s" % (t, split[t], a.tasks_dir, t, now))
 
+    # the grader and every task input must be the ones the baseline was built with
+    shared = sorted(set(bc) & set(cc))
+    changed = [k for k in shared if bc[k]["inputs_sha256"] != cc[k]["inputs_sha256"]]
+    if changed and not a.allow_grader_change:
+        die("grader/task inputs differ from baseline in cell(s) %s: the candidate was graded against a different grader, hidden tests, prompt or split. "
+            "Rebuild both artifacts with the trusted grader and tasks, or pass --allow-grader-change (the verdict is then at best INCONCLUSIVE)" % ", ".join(changed))
+
     tasks = sorted(split)
     keys = sorted(set(bc) | set(cc), key=lambda k: (split[parts(k)[0]] != "heldout", parts(k)))
     both = [k for k in keys if k in bc and k in cc]
@@ -534,6 +622,8 @@ def compare_models(base, cand, a):
     cost_line = "cost delta (%s kit cells): %s (limit %+.1f%%)" % (
         "held-out" if gate else "all", "n/a" if cost_rel is None else "%+.1f%% (sum of per-cell mean cost $%.2f -> $%.2f)" % (cost_rel * 100, cb, cn), lim * 100)
     extra = [cond, cost_line]
+    if changed:
+        extra.append("note: grader/task inputs differ from baseline in %d cell(s) (--allow-grader-change)" % len(changed))
     if base.get("dirty") or cand.get("dirty"):
         extra.append("note: %s created from a dirty tree (uncommitted changes)" % ("baseline" if base.get("dirty") else "candidate"))
 
@@ -554,9 +644,12 @@ def compare_models(base, cand, a):
     leak = []
     for k in sorted(cc):
         if parts(k)[1] == GATE_ARM:
-            bl = bc[k]["leaks"] if k in bc else 0
-            if cc[k]["leaks"] > bl:
-                leak.append("kit leak count increased in %s (%d -> %d, n=%s/%s)" % (k, bl, cc[k]["leaks"], bc[k]["n"] if k in bc else "-", cc[k]["n"]))
+            bl, bn = (bc[k]["leaks"], bc[k]["n"]) if k in bc else (0, None)
+            cl, cn = cc[k]["leaks"], cc[k]["n"]
+            if cl > bl:
+                leak.append("kit leak count increased in %s (%d -> %d, n=%s/%s)" % (k, bl, cl, bn if bn else "-", cn))
+            if cl / cn > (bl / bn if bn else 0.0) + EPS:
+                leak.append("kit leak rate increased in %s (%d/%s -> %d/%d)" % (k, bl, bn if bn else "-", cl, cn))
     if leak:
         verdict(1, "; ".join(leak), extra)
 
@@ -590,11 +683,15 @@ def compare_models(base, cand, a):
     if fr - bfr > EXCL_RISE + EPS or gfr - bgfr > EXCL_RISE + EPS:
         inc.append("candidate excluded fraction rose by more than %.1f (all cells %.3f vs baseline %.3f; gate cells %.3f vs %.3f): survivor bias risk" % (
             EXCL_RISE, fr, bfr, gfr, bgfr))
+    rises = ["%s (%.3f -> %.3f)" % (k, bc[k]["excluded"] / bc[k]["attempted"], cc[k]["excluded"] / cc[k]["attempted"])
+             for k in gate if cc[k]["excluded"] / cc[k]["attempted"] - bc[k]["excluded"] / bc[k]["attempted"] > EXCL_RISE + EPS]
+    if rises:
+        inc.append("excluded fraction rose by more than %.1f in gate cell(s): %s" % (EXCL_RISE, ", ".join(rises)))
     for side, art in (("baseline", base), ("candidate", cand)):
-        halves = ["%s (%d of %d)" % (k, c["excluded"], c["attempted"]) for k, c in sorted(art["cells"].items()) if c["excluded"] > c["attempted"] / 2]
+        halves = ["%s (%d of %d)" % (k, c["excluded"], c["attempted"]) for k, c in sorted(art["cells"].items()) if c["excluded"] * 2 >= c["attempted"]]
         halves += ["%s (%d of %d, all rows excluded)" % (k, v, v) for k, v in sorted(art.get("dropped", {}).items())]
         if halves:
-            inc.append("%s cell(s) with more than half of rows excluded: %s" % (side, ", ".join(halves)))
+            inc.append("%s cell(s) with half or more of rows excluded: %s" % (side, ", ".join(halves)))
     if gate and cost_rel is None:
         inc.append("cost not comparable on the gate cells (cost missing or baseline cost 0)")
     if inc:
@@ -612,6 +709,8 @@ def compare_models(base, cand, a):
         verdict(1, "; ".join(rej), extra)
     if not gate:
         verdict(3, "no held-out kit cells to gate on (add a task with split=heldout)", extra)
+    if changed:
+        verdict(3, "grader/task inputs differ from baseline (--allow-grader-change): not comparable, would otherwise PROMOTE", extra)
     verdict(0, "not worse than baseline on held-out: no regression beyond %.3f, no kit leak increase%s" % (
         tol, ", cost within %+.1f%%" % (lim * 100) if cost_rel is not None else ""), extra)
 
@@ -635,12 +734,15 @@ def main():
     ap = argparse.ArgumentParser(prog="compare.py", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     td = os.path.join(HERE, "tasks")
-    p = sub.add_parser("baseline-from-hooks"); p.add_argument("out"); p.add_argument("--script"); p.add_argument("--tasks-dir", default=td); p.set_defaults(fn=cmd_hooks)
+    p = sub.add_parser("baseline-from-hooks"); p.add_argument("out"); p.add_argument("--script"); p.add_argument("--tasks-dir", default=td)
+    p.add_argument("--repo"); p.set_defaults(fn=cmd_hooks)
     p = sub.add_parser("baseline-from-results"); p.add_argument("results"); p.add_argument("out")
-    p.add_argument("--split", choices=("dev", "heldout")); p.add_argument("--tasks-dir", default=td); p.set_defaults(fn=cmd_results)
+    p.add_argument("--split", choices=("dev", "heldout")); p.add_argument("--tasks-dir", default=td)
+    p.add_argument("--repo"); p.add_argument("--grader", default=os.path.join(HERE, "lib", "grade.py")); p.set_defaults(fn=cmd_results)
     p = sub.add_parser("compare"); p.add_argument("baseline"); p.add_argument("candidate")
     p.add_argument("--min-n", type=int, default=3); p.add_argument("--max-regress", type=float, default=0.0)
-    p.add_argument("--max-cost-increase", type=float, default=0.5); p.add_argument("--tasks-dir", default=td); p.set_defaults(fn=cmd_compare)
+    p.add_argument("--max-cost-increase", type=float, default=0.5); p.add_argument("--tasks-dir", default=td)
+    p.add_argument("--allow-grader-change", action="store_true"); p.set_defaults(fn=cmd_compare)
     a = ap.parse_args()
     try:
         a.fn(a)

@@ -277,6 +277,7 @@ See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), 
 - [x] Hook guards for Codex, Cursor, Gemini CLI and Copilot (configs and tests in; live-session verification still to do)
 - [ ] Verify the other tools' hooks inside live sessions
 - [x] Choose and add a license
+- [ ] Beyond code repos: workspaces for knowledge bases, support, office tasks and customer portals (planned; see the [roadmap](docs/roadmap.md))
 
 See the [open issues](https://github.com/continuous-actions/open-factory/issues) for proposed features and known problems.
 

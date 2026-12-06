@@ -1,0 +1,1 @@
+{"goal":"g","status":"built","checks":[{"name":"cargo check --target wasm32-unknown-unknown","result":"N/A","why":"not wasm"}],"reviews":[]}

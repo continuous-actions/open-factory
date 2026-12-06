@@ -1,0 +1,3 @@
+{"goal":"a","status":"built","checks":[{"name":"cargo fmt --all -- --check","result":"PASS"},{"name": "cargo check --target wasm32-unknown-unknown", "result": "UNVERIFIED", "why": "target not installed"},{"name":"cargo test --workspace","result":"FAIL","why":"flaky timeout"}],
+"reviews":[{"agent":"adversarial-reviewer","model":"sonnet","verdict":"APPROVE","accepted":["add test"],"rejected":[{"finding":"use regex","why":"new dependency not justified"}]}],
+"usage":{"reviewers_started":1,"tokens":null,"cost_usd":null,"note":"usage not reported by the tool"}}

@@ -1,0 +1,3 @@
+{"goal":"b","status":"built","checks":[{"name": "cargo check --target wasm32-unknown-unknown", "result": "UNVERIFIED", "why": "Target not installed."}],
+"reviews":[{"agent":"adversarial-reviewer","verdict":"APPROVE","accepted":[],"rejected":[{"finding":"x","why":"New dependency not justified"}]}],
+"usage":{"reviewers_started":2,"tokens":1000,"cost_usd":0.5}}

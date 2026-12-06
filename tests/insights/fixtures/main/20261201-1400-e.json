@@ -1,0 +1,2 @@
+{"goal":"e","status":"built","checks":[{"name": "cargo check --target wasm32-unknown-unknown", "result": "UNVERIFIED", "why": "different reason"}],
+"reviews":[{"agent":"spec-reviewer","verdict":"APPROVE","accepted":[],"rejected":[{"finding":"y","why":"only once reason"}]}]}

@@ -1,0 +1,3 @@
+{"goal":"c","status":"blocked","blocked_on":"need decision on API shape","checks":[{"name":"cargo test --workspace","result":"FAIL","why":"flaky timeout"}],
+"reviews":[{"agent":"adversarial-reviewer","verdict":"REQUEST_CHANGES","accepted":["one","two"],"rejected":[]}],
+"usage":{"reviewers_started":1,"tokens":null,"cost_usd":null}}

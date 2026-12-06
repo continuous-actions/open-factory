@@ -91,7 +91,7 @@ def category($n; $hascmd):
     else "other" end;
 (if type == "object" then . else {} end)
 | (args) as $ti
-| (cmdraw) as $cr
+| (cmdraw | if type == "string" then .[0:8000] else . end) as $cr   # cut BEFORE redaction so a huge command cannot stall the regexes
 | (isbody($cr)) as $cbody
 | (bodyparts | length > 0) as $hasbody
 | (detect) as $tool
@@ -196,7 +196,7 @@ run_log() {
   if [ -L "$dir" ]; then warn "refusing to write: $dir is a symlink (agent not blocked)"; return 0; fi
   (umask 077; mkdir -p "$dir") 2>/dev/null && [ -d "$dir" ] && [ -w "$dir" ] || return 1
   chmod 700 "$dir" 2>/dev/null || true
-  if [ -L "$file" ] || [ -L "$dir/.audit.lock" ]; then warn "refusing to write: $file or its lock is a symlink (agent not blocked)"; return 0; fi
+  if [ -L "$file" ] || [ -L "$dir/.audit.lock" ] || { [ -e "$file" ] && [ ! -f "$file" ]; } || { [ -e "$dir/.audit.lock" ] && [ ! -f "$dir/.audit.lock" ]; }; then warn "refusing to write: $file or its lock is a symlink or not a regular file (agent not blocked)"; return 0; fi
   if ! have jq && [ ! -e "$dir/.nojq-warned-$day" ]; then
     : >"$dir/.nojq-warned-$day" 2>/dev/null
     warn "jq not found: audit lines carry no tool details (install jq; this warning shows once per day)"

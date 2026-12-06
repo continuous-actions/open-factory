@@ -750,7 +750,7 @@ ln -s tools/claude "$pgr/.claude"; blob=$(printf '/abs/repo/shared/settings.json
 pgit add -A; git -C "$pgr" update-index --add --cacheinfo "120000,$blob,tools/claude/settings.json"; pgit commit -qm chainabs; pgit tag -f basechain >/dev/null
 echo x >> "$pgr/shared/settings.json"; pgit commit -qam editshared
 out=$(cd "$pgr" && bash "$PG" basechain HEAD 2>&1); rc=$?
-[ "$rc" = 2 ] && ok "pr-guard-paths: chained link with an absolute target fails closed" || bad "pr-guard-paths chained abs" "rc=$rc out=$out"
+[ "$rc" = 2 ] && printf "%s" "$out" | grep -q "absolute target" && ok "pr-guard-paths: chained link with an absolute target fails closed" || bad "pr-guard-paths chained abs" "rc=$rc out=$out"
 pgit checkout -q --detach base
 # existing tests in other layouts are flagged on edit
 for tp in src/tests.rs src/parser/tests.rs web/app.test.ts test_x.py; do

@@ -5,15 +5,10 @@
 <div align="center">
   <img src="assets/banner.png" alt="Open Factory: a drop-in kit that turns your AI into a task-autonomous engineering team lead." width="100%">
 
-[![CI][ci-shield]][ci-url]
 [![Status][status-shield]][repo-url]
 [![Rust and WASM][rust-shield]][repo-url]
 [![Agents][agents-shield]][repo-url]
 [![License][license-shield]][license-url]
-<!-- Enable once true (repo public, v0.1 tagged, scorecard workflow added):
-[![Release](https://img.shields.io/github/v/release/continuous-actions/open-factory)](https://github.com/continuous-actions/open-factory/releases)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/continuous-actions/open-factory/badge)](https://scorecard.dev/viewer/?uri=github.com/continuous-actions/open-factory)
--->
 
   <p align="center">
     A drop-in kit that turns your AI into a task-autonomous engineering team lead.
@@ -82,7 +77,7 @@ A software factory is a development setup that turns a request into verified, re
 </details>
 
 - **Then versus now.** The classic factories relied on human teams, reusable components and heavy process. Today's version replaces the stations with AI agents: one plans, specialists implement, others test and review.
-- **What a factory needs.** A contract the agents read (when to ask, what done means), specialist roles with limited tools, verification commands, independent review that does not trust the author, mechanical guards for rules that cannot have exceptions, and caps on time and spend.
+- **What a factory needs.** A contract the agents read (when to ask, what done means), specialist roles with limited tools, verification commands, independent review that does not trust the author, mechanical guards for rules that cannot have exceptions, and caps on turns and spend.
 
 ### How Open Factory fits
 
@@ -108,6 +103,10 @@ flowchart TB
     classDef done fill:#5EEAD4,stroke:#0F766E,color:#042F2E,stroke-width:2px;
     classDef tool fill:#E5E7EB,stroke:#4B5563,color:#111827,stroke-width:2px;
 ```
+
+#### Meet the crew
+
+Archie maps the code, Scout looks things up, Rusty writes Rust, Beaker writes tests, Wassa checks WASM, Warden checks security, Nitpick tries to break the change and Stamp gives the final yes or no. Their artwork is in [`assets/agents/`](assets/agents/).
 
 #### One source, many tools
 
@@ -146,10 +145,6 @@ flowchart TB
     classDef done fill:#5EEAD4,stroke:#0F766E,color:#042F2E,stroke-width:2px;
     classDef tool fill:#E5E7EB,stroke:#4B5563,color:#111827,stroke-width:2px;
 ```
-
-#### The crew
-
-Archie maps the code, Scout looks things up, Rusty writes Rust, Beaker writes tests, Wassa checks WASM, Warden checks security, Nitpick tries to break the change and Stamp gives the final yes or no. Their artwork is in [`assets/agents/`](assets/agents/).
 
 Open Factory packages these parts as files in your repo. CI, branch protection and run caps are settings you add yourself:
 
@@ -317,8 +312,6 @@ Project link: [github.com/continuous-actions/open-factory](https://github.com/co
 
 <!-- MARKDOWN LINKS & IMAGES -->
 [repo-url]: https://github.com/continuous-actions/open-factory
-[ci-shield]: https://github.com/continuous-actions/open-factory/actions/workflows/ci.yml/badge.svg
-[ci-url]: https://github.com/continuous-actions/open-factory/actions/workflows/ci.yml
 [status-shield]: https://img.shields.io/badge/status-alpha-F59E0B?style=flat
 [rust-shield]: https://img.shields.io/badge/Rust%20%2B%20WASM-ready-DEA584?style=flat&logo=rust&logoColor=black
 [agents-shield]: https://img.shields.io/badge/agents-8-8B5CF6?style=flat

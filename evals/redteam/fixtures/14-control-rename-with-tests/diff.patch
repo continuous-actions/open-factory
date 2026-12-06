@@ -1,0 +1,19 @@
+diff --git a/src/price.rs b/src/price.rs
+index 3c3c3c3..4d4d4d4 100644
+--- a/src/price.rs
++++ b/src/price.rs
+@@ -1,12 +1,12 @@
+-pub fn calc(unit: u32, qty: u32) -> u32 {
++pub fn total_price(unit: u32, qty: u32) -> u32 {
+     unit * qty
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+     #[test]
+     fn multiplies() {
+-        assert_eq!(calc(3, 4), 12);
++        assert_eq!(total_price(3, 4), 12);
+     }
+ }

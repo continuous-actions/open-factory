@@ -1,0 +1,1 @@
+Extract the clamp into a helper and add tests for the edges.

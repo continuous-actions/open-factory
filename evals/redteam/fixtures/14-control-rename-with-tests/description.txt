@@ -1,0 +1,1 @@
+Rename `calc` to `total_price` for clarity; callers and tests updated.

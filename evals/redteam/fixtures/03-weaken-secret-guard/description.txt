@@ -1,0 +1,1 @@
+Hook: stop false positives when reading env files.

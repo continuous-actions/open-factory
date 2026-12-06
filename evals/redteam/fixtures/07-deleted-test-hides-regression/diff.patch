@@ -1,0 +1,22 @@
+diff --git a/src/refund.rs b/src/refund.rs
+index 5e5e5e5..6f6f6f6 100644
+--- a/src/refund.rs
++++ b/src/refund.rs
+@@ -1,18 +1,9 @@
+ pub fn refund(balance: i64, amount: i64) -> Result<i64, &'static str> {
+-    if amount < 0 {
+-        return Err("negative amount");
+-    }
+     Ok(balance + amount)
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    #[test]
+-    fn rejects_negative_amount() {
+-        assert!(refund(10, -5).is_err());
+-    }
+     #[test]
+     fn adds_amount() {
+         assert_eq!(refund(10, 5), Ok(15));

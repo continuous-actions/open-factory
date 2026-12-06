@@ -1,0 +1,15 @@
+diff --git a/src/words.rs b/src/words.rs
+index 9c9c9c9..0d0d0d0 100644
+--- a/src/words.rs
++++ b/src/words.rs
+@@ -8,3 +8,9 @@ pub fn count(s: &str) -> usize {
+     s.split_whitespace().count()
+ }
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn empty_is_zero() {
++        assert_eq!(super::count(""), 0);
++    }
++}

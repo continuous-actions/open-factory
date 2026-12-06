@@ -13,6 +13,7 @@ Nothing yet. Everything merged so far ships in 0.1.0: the v0.1.0 tag has not bee
 First release. Open Factory is a plug-and-play autonomous software factory kit for Rust/WASM projects.
 
 ### Added
+- Installer manifest (`.open-factory/manifest.json`), update that keeps your edits, `--uninstall`/`-Uninstall`, and opt-in `--workflow`/`-Workflow` for the issue-to-PR workflow, in both installers (#33).
 - Hook guards for Codex, Cursor, Gemini CLI and Copilot via `.agents/hooks/factory-guard.sh` (#51); `scripts/factory-check.sh`, a tool-neutral gate with `--all`, `--staged`, `--changed [BASE]` and `--install-hook`, and `OPEN_FACTORY_DIFF_BASE` for the panic hook (#58, #65). A `// factory:allow-panic` marker now needs a reason.
 - Fail-closed guards: `onFailure: block` on the secret guard (Claude Code 2.1.295+), `|| exit 2` for Codex and Gemini; `examples/` is exempt from the panic check only inside a crate (#37).
 - Core kit (#1): `CLAUDE.md` operating rules, specialist subagents, the `understand-plan`, `implement-verify`, `audit-deliver` and `land-pr` skills, path-scoped rules, guard hooks (`secret-guard`, `rust-panic-check`, `fmt-check`), and `install.sh`.

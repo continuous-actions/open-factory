@@ -77,6 +77,8 @@ run "approval on the head merges" 0 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RU
 run "approval on an older commit is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" FAKE_REVIEWS='[{"user":{"login":"rev"},"state":"APPROVED","commit_id":"old"}]'
 run "author's own approval does not count" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" FAKE_REVIEWS='[{"user":{"login":"author"},"state":"APPROVED","commit_id":"abc123"}]'
 run "later changes-requested cancels an approval" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" FAKE_REVIEWS='[{"user":{"login":"rev"},"state":"APPROVED","commit_id":"abc123"},{"user":{"login":"rev"},"state":"CHANGES_REQUESTED","commit_id":"abc123"}]'
+run "stale change request from another reviewer still blocks" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" FAKE_REVIEWS='[{"user":{"login":"x"},"state":"CHANGES_REQUESTED","commit_id":"older"},{"user":{"login":"rev"},"state":"APPROVED","commit_id":"abc123"}]'
+run "empty rules response fails closed" 1 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_PROT='{"required_pull_request_reviews":{"required_approving_review_count":""}}'
 run "classic protection is read too" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_PROT='{"required_pull_request_reviews":{"required_approving_review_count":2}}'
 : > "$FAKE_LOG"; env FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" bash "$ROOT/scripts/safe-merge.sh" --repo o/r 7 --wait 0 --allow-review-bypass >/dev/null 2>&1; got=$?
 if [ "$got" = 0 ]; then echo "ok    safe-merge: --allow-review-bypass merges"; else echo "FAIL  safe-merge: --allow-review-bypass (exit $got)"; fail=1; fi

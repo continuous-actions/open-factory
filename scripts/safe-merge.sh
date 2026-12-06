@@ -5,7 +5,7 @@
 # usage: scripts/safe-merge.sh PR [--repo OWNER/REPO] [--title TITLE] [--wait SECONDS] [--ignore REGEX] [--skip-ci REASON] [--allow-review-bypass] [--sha HEAD_SHA] [--dry-run]
 # --skip-ci REASON: owner-approved bypass of the CI check only (for example while Actions is unavailable). The head must
 #   still contain current base and the merge is still pinned to the head SHA. REASON is required and printed.
-# exit:  0 merged (or dry-run ok) | 3 CI red | 4 head behind base | 5 CI still running at timeout
+# exit:  0 merged (or dry-run ok) | 3 CI red | 4 head behind base, head moved or retargeted | 5 CI still running at timeout
 #        6 PR not open | 7 no checks ran on the head | 9 required approvals missing | 1 usage or API error
 # Required review: an admin or bypass-actor token is allowed to merge a PR that lacks the approvals the base branch
 # requires, and GitHub does it without a word. So this script counts the approvals itself and refuses (exit 9) unless you
@@ -71,6 +71,7 @@ fi
 # re-check right before merging: the base may have moved, or someone may have pushed to the branch
 info=$(api "repos/$REPO/pulls/$PR") || exit 1
 [ "$(printf '%s' "$info" | jq -r .head.sha)" = "$SHA" ] || { echo "branch moved while waiting; re-run" >&2; exit 4; }
+[ "$(printf '%s' "$info" | jq -r .base.ref)" = "$BASE" ] || { echo "PR was retargeted while waiting; re-run" >&2; exit 4; }
 b=$(behind "$SHA") || exit 1
 [ "$b" = 0 ] || { echo "$BASE moved while waiting (head now $b behind); refresh the branch and re-run" >&2; exit 4; }
 
@@ -80,6 +81,7 @@ need=0; rules_known=0; classic_known=0; codeowner=0; lastpush=0; threads=0
 if r=$(api "repos/$REPO/rules/branches/$BASE?per_page=100" 2>/dev/null); then
   rules_known=1
   need=$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.required_approving_review_count // 0] | max // 0') || { echo "cannot read the review rules (bad response)" >&2; exit 1; }
+  case "$need" in ''|*[!0-9]*) echo "cannot read the review rules (bad response)" >&2; exit 1;; esac
   [ "$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.require_code_owner_review // false] | any')" = true ] && codeowner=1
   [ "$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.require_last_push_approval // false] | any')" = true ] && lastpush=1
   [ "$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.required_review_thread_resolution // false] | any')" = true ] && threads=1
@@ -87,6 +89,7 @@ fi
 if p=$(api "repos/$REPO/branches/$BASE/protection" 2>&1); then
   classic_known=1
   pn=$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.required_approving_review_count // 0') || { echo "cannot read branch protection (bad response)" >&2; exit 1; }
+  case "$pn" in ''|*[!0-9]*) echo "cannot read branch protection (bad response)" >&2; exit 1;; esac
   [ "$pn" -gt "$need" ] && need=$pn
   [ "$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.require_code_owner_reviews // false')" = true ] && codeowner=1
   [ "$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.require_last_push_approval // false')" = true ] && lastpush=1
@@ -114,17 +117,21 @@ elif [ "$need" -gt 0 ]; then
     [ "$(printf '%s' "$c" | jq 'length')" -lt 100 ] && break
     pg=$((pg + 1)); [ "$pg" -gt 20 ] && { echo "too many reviews to read" >&2; exit 1; }
   done
-  # the latest decisive review of each reviewer on this head, excluding the author
+  # approvals count only on this head; a reviewer's latest decisive review on ANY commit still blocks if it requests changes
   cand=$(printf '%s' "$rv" | jq -rs --arg sha "$SHA" --arg a "$author" '
     [.[] | select(.user.login != $a and .commit_id == $sha and (.state|IN("APPROVED","CHANGES_REQUESTED","DISMISSED")))]
     | group_by(.user.login) | map(last | select(.state=="APPROVED") | .user.login) | .[]') || exit 1
+  blockers=$(printf '%s' "$rv" | jq -rs --arg a "$author" '
+    [.[] | select(.user.login != $a and (.state|IN("APPROVED","CHANGES_REQUESTED","DISMISSED")))]
+    | group_by(.user.login) | map(last | select(.state=="CHANGES_REQUESTED") | .user.login) | .[]') || exit 1
   have=0; set -f
   for u in $cand; do
     perm=$(api "repos/$REPO/collaborators/$u/permission" 2>/dev/null | jq -r '.permission // empty')
     case "$perm" in admin|maintain|write) have=$((have + 1));; esac
   done
   set +f
-  if [ "$have" -lt "$need" ]; then skip_msg="$BASE requires $need approval(s) from people with write access and this head has $have"; fi
+  if [ -n "$blockers" ]; then skip_msg="an outstanding change request from $(printf '%s' "$blockers" | tr '\n' ' ')blocks the merge until they approve or the review is dismissed"
+  elif [ "$have" -lt "$need" ]; then skip_msg="$BASE requires $need approval(s) from people with write access and this head has $have"; fi
 fi
 if [ -n "$skip_msg" ]; then
   if [ "$BYPASS" = 1 ]; then echo "warning: $skip_msg; continuing because of --allow-review-bypass" >&2

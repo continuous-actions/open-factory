@@ -114,7 +114,7 @@ On Claude Code, `land-pr` is never triggered by the model (on Codex a config set
 |---|---|
 | 0 | Merged (or the dry run passed) |
 | 3 | CI is red |
-| 4 | The head is behind the base: merge the base into the branch, push and let CI run again |
+| 4 | The head is behind the base, or it moved or the PR was retargeted while waiting: merge the base into the branch, push and let CI run again |
 | 5 | CI was still running when `--wait` ran out |
 | 6 | The PR is not open |
 | 7 | No checks ran on the head |

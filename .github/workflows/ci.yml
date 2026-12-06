@@ -73,9 +73,19 @@ jobs:
           [ "$rc" -eq 2 ] || { echo "fmt hook did not flag unformatted code (rc=$rc)"; exit 1; }
       - name: plugin.json agent list matches .claude/agents
         run: |
-          jq -r '.agents[]' .claude-plugin/plugin.json | sed 's#^\./##' | sort > /tmp/plugin-agents.txt
-          find .claude/agents -name '*.md' | sort > /tmp/kit-agents.txt
+          # compare by file name: a guarded agent (claude_bash_guard) is listed from its no-shell dist/plugin/agents copy
+          jq -r '.agents[]' .claude-plugin/plugin.json | xargs -n1 basename | sort > /tmp/plugin-agents.txt
+          find .claude/agents -name '*.md' -exec basename {} \; | sort > /tmp/kit-agents.txt
           diff /tmp/plugin-agents.txt /tmp/kit-agents.txt
+          for f in agents-src/*.md; do
+            b=$(basename "$f")
+            if grep -q '^claude_bash_guard:' "$f"; then
+              jq -e --arg p "./dist/plugin/agents/$b" '.agents | index($p)' .claude-plugin/plugin.json >/dev/null || { echo "guarded agent $b must be listed as ./dist/plugin/agents/$b"; exit 1; }
+              test -f "dist/plugin/agents/$b" || { echo "missing dist/plugin/agents/$b"; exit 1; }
+            else
+              jq -e --arg p "./.claude/agents/$b" '.agents | index($p)' .claude-plugin/plugin.json >/dev/null || { echo "agent $b must be listed as ./.claude/agents/$b"; exit 1; }
+            fi
+          done
   tool-smoke:
     # Asks the real Codex, Gemini and Claude Code CLIs what they load from an installed kit.
     # Offline inspection only: no logins, no API keys. Versions are pinned; bump them deliberately (tests/smoke/gemini-agents.mjs uses the Gemini bundle's internal exports).

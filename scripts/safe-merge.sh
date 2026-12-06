@@ -9,7 +9,9 @@
 #        6 PR not open | 7 no checks ran on the head | 9 required approvals missing | 1 usage or API error
 # Required review: an admin or bypass-actor token is allowed to merge a PR that lacks the approvals the base branch
 # requires, and GitHub does it without a word. So this script counts the approvals itself and refuses (exit 9) unless you
-# pass --allow-review-bypass, which says "I know review is being skipped".
+# pass --allow-review-bypass, which says "I know review is being skipped". It exits 9 too when it cannot read both the
+# rulesets and the classic protection (a non-admin token cannot read the latter), or the rules need code-owner review,
+# last-push approval or thread resolution, which it cannot check. Approvals from GitHub Apps are not counted.
 # Needs `gh` (REST only) and `jq`. It never edits the PR body and never merges a stale head.
 set -u
 PR=""; REPO=""; TITLE=""; WAIT=600; IGNORE='Socket Security'; DRY=0; BYPASS=0; WANT=""; SKIPCI=""
@@ -74,27 +76,35 @@ b=$(behind "$SHA") || exit 1
 
 # Required review: count what the base branch demands and what this head has, so an admin token cannot skip it silently.
 # GitHub counts only approvals from people with write access, on the current head. We do the same.
-need=0; known=0; codeowner=0
+need=0; rules_known=0; classic_known=0; codeowner=0; lastpush=0; threads=0
 if r=$(api "repos/$REPO/rules/branches/$BASE?per_page=100" 2>/dev/null); then
-  known=1
+  rules_known=1
   need=$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.required_approving_review_count // 0] | max // 0') || { echo "cannot read the review rules (bad response)" >&2; exit 1; }
   [ "$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.require_code_owner_review // false] | any')" = true ] && codeowner=1
+  [ "$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.require_last_push_approval // false] | any')" = true ] && lastpush=1
+  [ "$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.required_review_thread_resolution // false] | any')" = true ] && threads=1
 fi
 if p=$(api "repos/$REPO/branches/$BASE/protection" 2>&1); then
-  known=1
+  classic_known=1
   pn=$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.required_approving_review_count // 0') || { echo "cannot read branch protection (bad response)" >&2; exit 1; }
   [ "$pn" -gt "$need" ] && need=$pn
   [ "$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.require_code_owner_reviews // false')" = true ] && codeowner=1
-elif ! printf '%s' "$p" | grep -q 'Branch not protected'; then
-  # not "no classic protection" but an error (needs admin read, rate limit): the classic rules are unknown, so do not guess
-  known=0
+  [ "$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.require_last_push_approval // false')" = true ] && lastpush=1
+  [ "$(printf '%s' "$p" | jq -r '.required_conversation_resolution.enabled // false')" = true ] && threads=1
+elif printf '%s' "$p" | grep -q 'Branch not protected'; then
+  classic_known=1   # no classic protection is a known answer
 fi
+# Both reads must have worked: the rulesets and the classic rules each can demand approvals the other does not.
+# A classic read needs admin on the repo, so a non-admin token lands in "unknown" here and gets exit 9: do not guess.
 skip_msg=""
-if [ "$known" = 0 ]; then
-  # any token that can read the repo can read its rules, so a failure here is abnormal: do not guess
-  skip_msg="could not read the review rules for $BASE, so required review cannot be checked"
+if [ "$rules_known" = 0 ] || [ "$classic_known" = 0 ]; then
+  skip_msg="could not read both the rulesets and the classic branch protection for $BASE (the classic read needs admin), so required review cannot be checked"
 elif [ "$codeowner" = 1 ]; then
   skip_msg="$BASE requires code-owner review, which this script cannot verify"
+elif [ "$lastpush" = 1 ]; then
+  skip_msg="$BASE requires approval of the most recent push by someone other than the pusher, which this script cannot verify"
+elif [ "$threads" = 1 ]; then
+  skip_msg="$BASE requires all review threads to be resolved, which this script cannot verify"
 elif [ "$need" -gt 0 ]; then
   author=$(printf '%s' "$info" | jq -r .user.login)
   rv=""; pg=1

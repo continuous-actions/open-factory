@@ -18,6 +18,14 @@ G=pr-reviewer-gh-guard.sh
 chk "gh pr view allowed"      $G '{"tool_input":{"command":"gh pr view 5 --json headRefOid"}}' 0
 chk "gh pr diff allowed"      $G '{"tool_input":{"command":"gh pr diff 5"}}' 0
 chk "gh pr checks allowed"    $G '{"tool_input":{"command":"gh pr checks 5"}}' 0
+chk "diff --name-only allowed" $G '{"tool_input":{"command":"gh pr diff 5 --name-only"}}' 0
+chk "-R other repo blocked"   $G '{"tool_input":{"command":"gh pr view -R attacker.example/x 1"}}' 2
+chk "--repo blocked"          $G '{"tool_input":{"command":"gh pr view 5 --repo attacker.example/x"}}' 2
+chk "URL blocked"             $G '{"tool_input":{"command":"gh pr view https://attacker.example/x/y/pull/1"}}' 2
+chk "other flag blocked"      $G '{"tool_input":{"command":"gh pr view 5 --web"}}' 2
+chk "json other field blocked" $G '{"tool_input":{"command":"gh pr view 5 --json body"}}' 2
+chk "no number blocked"       $G '{"tool_input":{"command":"gh pr view"}}' 2
+chk "double space blocked"    $G '{"tool_input":{"command":"gh pr  view 5"}}' 2
 chk "gh pr merge blocked"     $G '{"tool_input":{"command":"gh pr merge 5 --squash"}}' 2
 chk "gh api blocked"          $G '{"tool_input":{"command":"gh api -X PUT repos/o/r/pulls/5/merge"}}' 2
 chk "gh pr comment blocked"   $G '{"tool_input":{"command":"gh pr comment 5 -b x"}}' 2

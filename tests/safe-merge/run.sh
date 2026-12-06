@@ -87,5 +87,19 @@ run "unreadable rules are refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_R
 run "malformed rules are an error" 1 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES='{"x":1}'
 run "approval from a non-writer is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" FAKE_REVIEWS="$OK_REV" FAKE_WRITERS="someone"
 run "code-owner review cannot be verified" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES='[{"type":"pull_request","parameters":{"required_approving_review_count":1,"require_code_owner_review":true}}]' FAKE_REVIEWS="$OK_REV"
-timeout 10 bash "$ROOT/scripts/safe-merge.sh" 7 --title >/dev/null 2>&1; [ $? = 1 ] && echo "ok    safe-merge: dangling option does not hang" || { echo "FAIL  safe-merge: dangling option"; fail=1; }
+timeout 10 bash "$ROOT/scripts/safe-merge.sh" 7 --title >/dev/null 2>&1; rc=$?
+if [ "$rc" = 1 ]; then echo "ok    safe-merge: dangling option does not hang"; else echo "FAIL  safe-merge: dangling option (exit $rc)"; fail=1; fi
+P0='{"required_pull_request_reviews":{"required_approving_review_count":0}}'
+run "rulesets unreadable but classic readable (0 approvals) is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES_FAIL=1 FAKE_PROT="$P0"
+run "rulesets unreadable and classic 404 is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES_FAIL=1
+run "rulesets readable and classic 404 merges" 0 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES='[]'
+run "rulesets readable and classic readable (0) merges" 0 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES='[]' FAKE_PROT="$P0"
+LP='[{"type":"pull_request","parameters":{"required_approving_review_count":1,"require_last_push_approval":true}}]'
+run "ruleset last-push approval is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$LP" FAKE_REVIEWS="$OK_REV"
+run "classic last-push approval is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_PROT='{"required_pull_request_reviews":{"required_approving_review_count":1,"require_last_push_approval":true}}' FAKE_REVIEWS="$OK_REV"
+run "ruleset thread resolution is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES='[{"type":"pull_request","parameters":{"required_approving_review_count":1,"required_review_thread_resolution":true}}]' FAKE_REVIEWS="$OK_REV"
+run "classic conversation resolution is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_PROT='{"required_pull_request_reviews":{"required_approving_review_count":1},"required_conversation_resolution":{"enabled":true}}' FAKE_REVIEWS="$OK_REV"
+# the approval block also runs on the --skip-ci path
+run_skip "skip-ci still refuses missing approval" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$RED" FAKE_RULES="$RULE2"
+run_skip "skip-ci with approval merges" 0 FAKE_PR="$(pr)" FAKE_CHECKS="$RED" FAKE_RULES="$RULE2" FAKE_REVIEWS="$OK_REV"
 exit $fail

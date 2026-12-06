@@ -8,12 +8,12 @@
 [![Status][status-shield]][repo-url]
 [![Rust and WASM][rust-shield]][repo-url]
 [![Agents][agents-shield]][repo-url]
-[![License][license-shield]][repo-url]
+[![License][license-shield]][license-url]
 
   <p align="center">
     A drop-in kit that turns your AI into a task-autonomous engineering team lead.
     <br />
-    <sub><b>In plain words:</b> you describe a change; AI agents plan it, build it, check it, have a separate AI review it and report back, usually as a pull request. Built for Rust projects. A developer installs it once. Alpha, and no license yet (see <a href="#license">License</a>).</sub>
+    <sub><b>In plain words:</b> you describe a change; AI agents plan it, build it, check it, have a separate AI review it and report back, usually as a pull request. Built for Rust projects. A developer installs it once. Alpha, MIT licensed (see <a href="#license">License</a>).</sub>
     <br />
     <a href="docs/README.md"><strong>Explore the docs »</strong></a>
     <br />
@@ -230,7 +230,7 @@ See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), 
 - [x] Tool-neutral layout: `AGENTS.md` canonical, adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot
 - [x] Hook guards for Codex, Cursor, Gemini CLI and Copilot (configs and tests in; live-session verification still to do)
 - [ ] Verify the other tools' hooks inside live sessions
-- [ ] Choose and add a license
+- [x] Choose and add a license
 - [ ] Beyond code repos: workspaces for knowledge bases, support, office tasks and customer portals (planned; see the [roadmap](docs/roadmap.md))
 
 See the [open issues](https://github.com/continuous-actions/open-factory/issues) for proposed features and known problems.
@@ -247,7 +247,7 @@ Contributions are welcome. Fork the repo, create a branch, edit the sources (`AG
 <!-- LICENSE -->
 ## License
 
-No license has been chosen yet, so all rights are reserved until one is added. (The example workspace's `Cargo.toml` metadata is a placeholder.)
+Open Factory is released under the [MIT License](LICENSE).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -274,6 +274,7 @@ Project link: [github.com/continuous-actions/open-factory](https://github.com/co
 [status-shield]: https://img.shields.io/badge/status-alpha-F59E0B?style=flat
 [rust-shield]: https://img.shields.io/badge/Rust%20%2B%20WASM-ready-DEA584?style=flat&logo=rust&logoColor=black
 [agents-shield]: https://img.shields.io/badge/agents-8-8B5CF6?style=flat
-[license-shield]: https://img.shields.io/badge/license-not%20chosen-9CA3AF?style=flat
+[license-url]: https://github.com/continuous-actions/open-factory/blob/main/LICENSE
+[license-shield]: https://img.shields.io/badge/license-MIT-3DA639?style=flat
 [rust-badge]: https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white
 [rust-url]: https://www.rust-lang.org/

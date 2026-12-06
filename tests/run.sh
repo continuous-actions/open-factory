@@ -64,10 +64,14 @@ if grep -q "any edit to the land-pr skill" agents-src/pr-reviewer.md && grep -q 
 # the kit must ship with self-merge off
 if grep -qiE '^[[:space:]]*Self-merge:[[:space:]]*on' AGENTS.md examples/task-board/AGENTS.md dist/plugin/skills/contract/SKILL.md; then echo "FAIL kit ships with Self-merge: on"; fail=1; else echo "ok   self-merge off in shipped contract"; fi
 if grep -q 'the open-factory:contract skill. as it exists' dist/plugin/skills/land-pr/SKILL.md || ! grep -q 'contents/CLAUDE.md' dist/plugin/skills/land-pr/SKILL.md; then echo "FAIL plugin land-pr opt-in points at the wrong file"; fail=1; else echo "ok   plugin land-pr opt-in file"; fi
+# land-pr must run the gate-file check before checking out a PR, and count approvals before merging
+for f in .agents/skills/land-pr/SKILL.md dist/plugin/skills/land-pr/SKILL.md; do
+  if grep -q 'pr-guard-check.sh' "$f" && grep -q 'allow-review-bypass' "$f"; then echo "ok   land-pr guard check and bypass rule ($f)"; else echo "FAIL land-pr lost pr-guard-check or bypass rule in $f"; fail=1; fi
+done
 # land-pr must not trust pasted CI, must cap review rounds, and must not weaken protection
 if grep -q '2 review rounds' .agents/skills/land-pr/SKILL.md && grep -qi 'never disable required review' .agents/skills/land-pr/SKILL.md && grep -q 'Do not paste the diff or CI results as evidence' .agents/skills/land-pr/SKILL.md; then echo "ok   land-pr review cap and protection"; else echo "FAIL land-pr lost review cap or protection guard"; fail=1; fi
 # executable bits (git mode must be 100755 so ./install.sh works after clone)
-for f in install.sh .claude/hooks/*.sh; do
+for f in install.sh .claude/hooks/*.sh scripts/pr-guard-check.sh; do
   if [ "$(git ls-files -s "$f" | cut -c1-6)" = 100755 ] || [ ! -d .git ]; then echo "ok   exec $f"; else echo "FAIL exec bit $f"; fail=1; fi
 done
 # generator parser unit tests

@@ -10,6 +10,9 @@ cat > "$T/bin/gh" <<'STUB'
 echo "$*" >> "$FAKE_LOG"
 args="$*"
 case "$args" in
+  *"/rules/branches/"*) [ -n "${FAKE_RULES_FAIL:-}" ] && exit 1; printf '%s' "${FAKE_RULES:-[]}";;
+  *"/protection"*) [ -n "${FAKE_PROT:-}" ] && printf '%s' "$FAKE_PROT" || exit 1;;
+  *"/reviews"*) printf '%s' "${FAKE_REVIEWS:-[]}";;
   *"/compare/"*) echo "${FAKE_BEHIND:-0}";;
   *"/check-runs"*) printf '%s' "$FAKE_CHECKS";;
   *"-X PUT"*"/merge"*) echo "${FAKE_MERGED:-true}";;
@@ -19,7 +22,7 @@ esac
 STUB
 chmod +x "$T/bin/gh"
 export PATH="$T/bin:$PATH" FAKE_LOG="$T/log"
-pr() { printf '{"state":"%s","draft":%s,"title":"Add thing","base":{"ref":"main"},"head":{"sha":"abc123"}}' "${1:-open}" "${2:-false}"; }
+pr() { printf '{"state":"%s","draft":%s,"title":"Add thing","base":{"ref":"main"},"head":{"sha":"abc123"},"user":{"login":"author"}}' "${1:-open}" "${2:-false}"; }
 checks() { jq -nc --argjson c "$1" '{check_runs:$c}'; }
 GREEN=$(checks '[{"name":"test","status":"completed","conclusion":"success"},{"name":"Socket Security","status":"completed","conclusion":"failure"}]')
 RED=$(checks '[{"name":"test","status":"completed","conclusion":"failure"}]')
@@ -48,4 +51,17 @@ run "draft is marked ready then merged" 0 FAKE_PR="$(pr open true)" FAKE_CHECKS=
 has ready_for_review "draft marked ready"
 run "merge refused by API fails" 1 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_MERGED=false
 : > "$FAKE_LOG"; env FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" bash "$ROOT/scripts/safe-merge.sh" --repo o/r 7 --dry-run >/dev/null 2>&1; nolog "PUT" "dry-run never calls merge"
+RULE2='[{"type":"pull_request","parameters":{"required_approving_review_count":1}}]'
+OK_REV='[{"user":{"login":"rev"},"state":"APPROVED","commit_id":"abc123"}]'
+run "no review rule merges" 0 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN"
+run "required review without approval is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2"
+nolog "PUT" "missing approval never calls merge"
+run "approval on the head merges" 0 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" FAKE_REVIEWS="$OK_REV"
+run "approval on an older commit is refused" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" FAKE_REVIEWS='[{"user":{"login":"rev"},"state":"APPROVED","commit_id":"old"}]'
+run "author's own approval does not count" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" FAKE_REVIEWS='[{"user":{"login":"author"},"state":"APPROVED","commit_id":"abc123"}]'
+run "later changes-requested cancels an approval" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" FAKE_REVIEWS='[{"user":{"login":"rev"},"state":"APPROVED","commit_id":"abc123"},{"user":{"login":"rev"},"state":"CHANGES_REQUESTED","commit_id":"abc123"}]'
+run "classic protection is read too" 9 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_PROT='{"required_pull_request_reviews":{"required_approving_review_count":2}}'
+: > "$FAKE_LOG"; env FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES="$RULE2" bash "$ROOT/scripts/safe-merge.sh" --repo o/r 7 --wait 0 --allow-review-bypass >/dev/null 2>&1; got=$?
+if [ "$got" = 0 ]; then echo "ok    safe-merge: --allow-review-bypass merges"; else echo "FAIL  safe-merge: --allow-review-bypass (exit $got)"; fail=1; fi
+run "unreadable rules warn but do not block" 0 FAKE_PR="$(pr)" FAKE_CHECKS="$GREEN" FAKE_RULES_FAIL=1
 exit $fail

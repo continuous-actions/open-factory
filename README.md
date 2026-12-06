@@ -180,7 +180,7 @@ git clone https://github.com/continuous-actions/open-factory
 
 **Step 3.** Review and commit the new files (`git status`), start your tool in the project (for example `claude`) and ask for something.
 
-The plugin is Claude Code only and provides the agents, skills and hooks (not `scripts/factory-check.sh`). A plugin cannot ship `CLAUDE.md`, so it carries the contract as the `open-factory:contract` skill, which Claude loads for engineering tasks; plugin skills and agents are namespaced (`open-factory:pr-reviewer`). For path rules and the `.env` deny rules, use the installer or copy those files. With either method the hooks need `jq`.
+The plugin is Claude Code only and provides the agents, skills and hooks (not `scripts/factory-check.sh`; its `pr-reviewer` has no shell, because Claude Code ignores hooks in a plugin agent). A plugin cannot ship `CLAUDE.md`, so it carries the contract as the `open-factory:contract` skill, which Claude loads for engineering tasks; plugin skills and agents are namespaced (`open-factory:pr-reviewer`). For path rules and the `.env` deny rules, use the installer or copy those files. With either method the hooks need `jq`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

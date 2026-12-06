@@ -2,21 +2,24 @@
 # Merge a PR only when it is safe: the head contains current base, CI ran on that exact head and is green,
 # and the merge is pinned to that head SHA. Squash merge, no attribution footer in the commit message.
 #
-# usage: scripts/safe-merge.sh PR [--repo OWNER/REPO] [--title TITLE] [--wait SECONDS] [--ignore REGEX] [--dry-run]
+# usage: scripts/safe-merge.sh PR [--repo OWNER/REPO] [--title TITLE] [--wait SECONDS] [--ignore REGEX] [--allow-review-bypass] [--dry-run]
 # exit:  0 merged (or dry-run ok) | 3 CI red | 4 head behind base | 5 CI still running at timeout
-#        6 PR not open | 7 no checks ran on the head | 1 usage or API error
+#        6 PR not open | 7 no checks ran on the head | 9 required approvals missing | 1 usage or API error
+# Required review: an admin or bypass-actor token is allowed to merge a PR that lacks the approvals the base branch
+# requires, and GitHub does it without a word. So this script counts the approvals itself and refuses (exit 9) unless you
+# pass --allow-review-bypass, which says "I know review is being skipped".
 # Needs `gh` (REST only) and `jq`. It never edits the PR body and never merges a stale head.
 set -u
-PR=""; REPO=""; TITLE=""; WAIT=600; IGNORE='Socket Security'; DRY=0
+PR=""; REPO=""; TITLE=""; WAIT=600; IGNORE='Socket Security'; DRY=0; BYPASS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) REPO=${2:-}; shift 2;; --title) TITLE=${2:-}; shift 2;; --wait) WAIT=${2:-}; shift 2;;
-    --ignore) IGNORE=${2:-}; shift 2;; --dry-run) DRY=1; shift;;
-    -h|--help) sed -n 2,8p "$0"; exit 0;;
+    --ignore) IGNORE=${2:-}; shift 2;; --dry-run) DRY=1; shift;; --allow-review-bypass) BYPASS=1; shift;;
+    -h|--help) sed -n 2,12p "$0"; exit 0;;
     -*) echo "unknown option $1" >&2; exit 1;; *) PR=$1; shift;;
   esac
 done
-case "$PR" in ''|*[!0-9]*) echo "usage: safe-merge.sh PR [--repo OWNER/REPO] [--title T] [--wait S] [--ignore RE] [--dry-run]" >&2; exit 1;; esac
+case "$PR" in ''|*[!0-9]*) echo "usage: safe-merge.sh PR [--repo OWNER/REPO] [--title T] [--wait S] [--ignore RE] [--allow-review-bypass] [--dry-run]" >&2; exit 1;; esac
 case "$WAIT" in ''|*[!0-9]*) echo "--wait needs a number of seconds" >&2; exit 1;; esac
 if [ -z "$REPO" ]; then
   url=$(git remote get-url origin 2>/dev/null) || { echo "no origin remote; pass --repo" >&2; exit 1; }
@@ -57,6 +60,30 @@ info=$(api "repos/$REPO/pulls/$PR") || exit 1
 [ "$(printf '%s' "$info" | jq -r .head.sha)" = "$SHA" ] || { echo "branch moved while waiting; re-run" >&2; exit 4; }
 b=$(behind "$SHA") || exit 1
 [ "$b" = 0 ] || { echo "$BASE moved while waiting (head now $b behind); refresh the branch and re-run" >&2; exit 4; }
+
+# Required review: count what the base branch demands and what this head has, so an admin token cannot skip it silently.
+need=0; known=0
+r=$(api "repos/$REPO/rules/branches/$BASE" 2>/dev/null) && known=1 \
+  && need=$(printf '%s' "$r" | jq -r '[.[]? | select(.type=="pull_request") | .parameters.required_approving_review_count // 0] | max // 0')
+p=$(api "repos/$REPO/branches/$BASE/protection" 2>/dev/null) && known=1 \
+  && pn=$(printf '%s' "$p" | jq -r '.required_pull_request_reviews.required_approving_review_count // 0') \
+  && [ "$pn" -gt "$need" ] && need=$pn
+if [ "$known" = 0 ]; then
+  echo "warning: could not read the review rules for $BASE (the token may lack access); required review is not checked here" >&2
+elif [ "$need" -gt 0 ]; then
+  author=$(printf '%s' "$info" | jq -r .user.login)
+  rv=$(api "repos/$REPO/pulls/$PR/reviews?per_page=100") || exit 1
+  have=$(printf '%s' "$rv" | jq -r --arg sha "$SHA" --arg a "$author" '
+    [.[] | select(.user.login != $a and .commit_id == $sha and (.state|IN("APPROVED","CHANGES_REQUESTED","DISMISSED")))]
+    | group_by(.user.login) | map(last | select(.state=="APPROVED")) | length')
+  if [ "$have" -lt "$need" ]; then
+    if [ "$BYPASS" = 1 ]; then echo "warning: $BASE requires $need approval(s), this head has $have; merging with --allow-review-bypass" >&2
+    else
+      echo "$BASE requires $need approval(s) and this head has $have. A token with admin or bypass rights would merge it anyway and skip review without saying so; refusing. Get an approval on $SHA, or pass --allow-review-bypass if skipping review is intended." >&2
+      exit 9
+    fi
+  fi
+fi
 
 if [ "$DRY" = 1 ]; then echo "dry-run ok: would squash-merge PR $PR at $SHA as \"$TITLE\""; exit 0; fi
 if [ "$(printf '%s' "$info" | jq -r .draft)" = true ]; then

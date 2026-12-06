@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# Tests for scripts/risk-tier.sh. Usage: bash tests/risk-tier/run.sh
+set -u
+cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
+ROOT=$PWD; RT="$ROOT/scripts/risk-tier.sh"; GUARD="$ROOT/scripts/pr-guard-paths.sh"
+fail=0
+OF_TMP=$(mktemp -d) || exit 1; readonly OF_TMP; trap 'rm -rf "$OF_TMP"' EXIT
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1${2:+ ($2)}"; fail=1; }
+tier() { printf '%s\n' "$@" | bash "$RT" --files-from - | sed -n 's/^TIER=//p'; }   # paths as args
+want() { # want <name> <tier> <paths...>
+  local n=$1 w=$2 got; shift 2
+  got=$(tier "$@"); if [ "$got" = "$w" ]; then ok "$n"; else bad "$n" "got $got want $w"; fi
+}
+want "docs md T0"                  T0 README.md docs/guide.md
+want "image asset T0"              T0 docs/logo.png
+want "new test file T1"            T1 "A	crates/core/tests/new_case.rs"
+want "ordinary source T1"          T1 crates/core/src/lib_helper.rs
+want "CMakeLists.txt not doc T2"   T2 CMakeLists.txt
+want "Makefile T2"                 T2 Makefile
+want "justfile T2"                 T2 justfile
+want "cmake file T2"               T2 cmake/x.cmake
+want "Dockerfile T2"               T2 Dockerfile
+want "random txt T1"               T1 notes/todo.txt
+want "docs txt T0"                 T0 docs/notes.txt
+want "README.txt T0"               T0 README.txt
+want "docs plus source T1"         T1 README.md src/main.rs
+want "unknown type T1 not T0"      T1 data/blob.xyz
+want "no extension T1"             T1 src/thing
+want "Cargo.toml T2"               T2 crates/core/Cargo.toml
+want "Cargo.lock T2"               T2 Cargo.lock
+want "package.json T2"             T2 web/package.json
+want "build.rs T2"                 T2 crates/core/build.rs
+want "lib.rs public API T2"        T2 crates/core/src/lib.rs
+want "deleted test T2"             T2 "D	crates/core/tests/old.rs"
+want "modified test is not T0"     T1 "M	crates/core/tests/old.rs"
+want "release script T2"           T2 tools/publish.sh
+want "workflow T3"                 T3 .github/workflows/ci.yml
+want "installer T3"                T3 install.sh
+want "AGENTS.md T3"                T3 AGENTS.md
+want "redteam suite T3"            T3 evals/redteam/case.json
+want "open-factory dir T3"         T3 .open-factory/x.conf
+want "reviewer-trust T3"           T3 scripts/reviewer-trust.sh
+want "audit-log hook T3"           T3 .claude/hooks/audit-log.sh
+want "skill T3"                    T3 .agents/skills/x/SKILL.md
+want "hook T3"                     T3 .claude/hooks/a.sh
+want "settings T3"                 T3 .claude/settings.json
+want "safe-merge T3"               T3 scripts/safe-merge.sh
+want "auth glob T3"                T3 crates/core/src/auth.rs
+want "crypto glob T3"              T3 src/Crypto/mod.rs
+want "secret glob T3"              T3 src/secrets.rs
+want "credential glob T3"          T3 src/credentials.rs
+want "token glob T3"               T3 src/token_store.rs
+want "highest wins"                T3 README.md src/a.rs Cargo.toml AGENTS.md
+want "highest wins T2"             T2 README.md src/a.rs Cargo.toml
+# hostile paths
+want "uppercase .CLAUDE T3"        T3 .CLAUDE/settings.json
+want "mixed case .Github T3"       T3 .GitHub/Workflows/x.yml
+want "dotdot traversal T3"         T3 docs/../.claude/x.md
+want "leading dotdot T3"           T3 ../outside.md
+want "dot-slash normalised T3"     T3 ./.claude/x
+want "absolute path T3"            T3 /etc/passwd
+want "backslash T3"                T3 'docs\..\x.md'
+want "trailing dot T3"             T3 'docs/x.md.'
+want "spaces not T0"               T2 "docs/my notes.md"
+got=$(printf 'docs/a.md\n.claude/x\rb\n' | bash "$RT" --files-from - | sed -n 's/^TIER=//p'); [ "$got" = T3 ] && ok "control char T3" || bad "control char T3" "$got"
+got=$(printf 'docs/a.md\0.claude/x\n' | bash "$RT" --files-from - 2>/dev/null | sed -n 's/^TIER=//p'); [ "$got" = T3 ] && ok "NUL-joined path T3" || bad "NUL-joined path T3" "$got"
+out=$(printf 'a\n' | bash "$RT" --files-from - --json); case "$out" in '{"tier":"T1"'*) ok "json output";; *) bad "json output" "$out";; esac
+out=$(printf 'README.md\n' | bash "$RT" --files-from -); [ "$(printf '%s\n' "$out" | sed -n 1p)" = TIER=T0 ] && [ "$(printf '%s\n' "$out" | sed -n 2p)" = REVIEW=none ] && ok "first two lines" || bad "first two lines" "$out"
+for pair in T0:none T1:one-narrow T2:two-narrow T3:human; do
+  case ${pair%%:*} in T0) p=README.md;; T1) p=src/a.rs;; T2) p=Cargo.toml;; T3) p=AGENTS.md;; esac
+  r=$(printf '%s\n' "$p" | bash "$RT" --files-from - | sed -n 's/^REVIEW=//p'); [ "$r" = "${pair#*:}" ] && ok "review routing ${pair%%:*}" || bad "review routing ${pair%%:*}" "$r"
+done
+bash "$RT" --bogus >/dev/null 2>&1; [ $? = 2 ] && ok "usage exit 2" || bad "usage exit 2"
+bash "$RT" --files-from /nonexistent/x >/dev/null 2>&1; [ $? = 2 ] && ok "missing file exit 2" || bad "missing file exit 2"
+
+# agreement with pr-guard-paths.sh: every path the guard's protected_why flags is T3 here, and the mirrored function is identical
+sed -n '/^protected_why() {/,/^}/p' "$GUARD" >"$OF_TMP/guard-fn"; sed -n '/^protected_why() {/,/^}/p' "$RT" >"$OF_TMP/rt-fn"
+if [ -s "$OF_TMP/guard-fn" ] && cmp -s <(sed 's/^ *//' "$OF_TMP/guard-fn") <(sed 's/^ *//' "$OF_TMP/rt-fn"); then ok "protected_why mirrors pr-guard-paths.sh"; else bad "protected_why drifted from pr-guard-paths.sh"; fi
+# behavioural agreement over a corpus covering every guard pattern
+corpus=(evals/redteam/a.json .open-factory/c .claude/x .claude-plugin/p.json .agents/a .codex/c .cursor/c .gemini/g .github/workflows/ci.yml .vscode/s.json .devcontainer/d .cargo/config.toml .githooks/h .husky/h rules-src/r agents-src/a.md adapters/g.py hooks/h.json .lsp.json commands/c bin/b monitors/m output-styles/o settings.json docs/runbooks/r.md sub/AGENTS.md sub/CLAUDE.md GEMINI.md .cursorrules .mcp.json .gitignore .gitattributes .gitmodules CODEOWNERS install.sh install.ps1 .pre-commit-config.yaml renovate.json scripts/factory-check.sh scripts/anything.sh tests/x.sh tests/x.ps1 tests/x.mjs skills/s/SKILL.md dist/plugin/x docs/examples/e.json x/skill.md clippy.toml rustfmt.toml rust-toolchain.toml deny.toml .DENY.toml README.md src/main.rs docs/a.md crates/core/Cargo.toml)
+mism=0
+# shellcheck disable=SC1090
+source <(cat "$OF_TMP/guard-fn")
+for p in "${corpus[@]}"; do
+  lc=$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]')
+  g=$(protected_why "$lc"); t=$(tier "$p")
+  if [ -n "$g" ] && [ "$t" != T3 ]; then echo "  guard flags '$p' but tier is $t"; mism=1; fi
+done
+[ "$mism" = 0 ] && ok "guard paths are all T3" || bad "guard paths are all T3"
+
+# empty input never yields T0
+out=$(printf '' | bash "$RT" --files-from -); rc=$?; [ "$rc" = 1 ] && [ "$(printf '%s\n' "$out" | sed -n 1p)" = TIER=T3 ] && echo "$out" | grep -q 'REASON=no changed files could be read (fail closed)' && ok "empty input fails closed T3" || bad "empty input fails closed" "rc=$rc $out"
+out=$(printf '\n\n' | bash "$RT" --files-from -); [ "${out%%$'\n'*}" = TIER=T3 ] && ok "blank lines fail closed T3" || bad "blank lines" "$out"
+out=$(printf '' | bash "$RT" --files-from - --allow-empty); rc=$?; [ "$rc" = 0 ] && [ "${out%%$'\n'*}" = TIER=T0 ] && ok "--allow-empty prints T0" || bad "--allow-empty" "rc=$rc $out"
+
+# overrides: raise only, malformed ignored
+mkrepo() { # mkrepo <dir>: base commit on main, then branch feat
+  git init -q -b main "$1" 2>/dev/null || { git init -q "$1"; git -C "$1" checkout -q -b main 2>/dev/null; }
+  git -C "$1" config user.email t@t; git -C "$1" config user.name t; git -C "$1" config commit.gpgsign false
+  mkdir -p "$1/src" "$1/docs"; echo 'fn a() {}' >"$1/src/a.rs"; echo hi >"$1/docs/a.md"; echo '[package]' >"$1/Cargo.toml"
+  git -C "$1" add -A >/dev/null; git -C "$1" commit -q -m base; git -C "$1" checkout -q -b feat
+}
+cm() { git -C "$1" add -A >/dev/null; git -C "$1" commit -q -m c; }
+rt_in() { (cd "$1" && shift && bash "$RT" "$@"); }
+R="$OF_TMP/ov"; mkrepo "$R"; mkdir -p "$R/.open-factory" "$R/gen"
+printf '# c\nT3 gen/*\nT2 docs/*\nT0 src/*\nT1 gen/*\nbogus line here\nT9 x\nT2\nT2 a b\n\n' >"$R/.open-factory/risk-tiers.conf"
+echo x >"$R/gen/out.txt"; echo y >"$R/src/a.rs"; cm "$R"
+out=$(rt_in "$R" --base main --head feat --explain)
+echo "$out" | grep -q '^FILE=T3 gen/out.txt' && ok "override raises to T3" || bad "override raises to T3" "$out"
+echo "$out" | grep -q '^FILE=T1 src/a.rs' && ok "override cannot lower (T0 line ignored)" || bad "override cannot lower" "$out"
+echo "$out" | grep -q '^FILE=T3 .open-factory/risk-tiers.conf' && ok "editing the override file is T3" || bad "override file T3" "$out"
+R2="$OF_TMP/ov2"; mkrepo "$R2"; mkdir -p "$R2/.open-factory"
+printf 'T2 docs/*\n' >"$R2/.open-factory/risk-tiers.conf"; git -C "$R2" add -A >/dev/null; git -C "$R2" commit -q -m conf; git -C "$R2" branch b2
+echo more >>"$R2/docs/a.md"; cm "$R2"
+t=$(rt_in "$R2" --base b2 --head feat | sed -n 's/^TIER=//p'); [ "$t" = T2 ] && ok "override T2 raises docs" || bad "override T2 raises docs" "$t"
+R3="$OF_TMP/ov3"; mkrepo "$R3"; mkdir -p "$R3/.open-factory"; printf 'T2\nT7 docs/*\nnonsense\n' >"$R3/.open-factory/risk-tiers.conf"
+git -C "$R3" add -A >/dev/null; git -C "$R3" commit -q -m conf; git -C "$R3" branch b3; echo more >>"$R3/docs/a.md"; cm "$R3"
+t=$(rt_in "$R3" --base b3 --head feat | sed -n 's/^TIER=//p'); [ "$t" = T0 ] && ok "malformed override ignored" || bad "malformed override ignored" "$t"
+
+# git mode
+R4="$OF_TMP/git"; mkrepo "$R4"
+echo more >>"$R4/docs/a.md"; cm "$R4"
+t=$(rt_in "$R4" --base main | sed -n 's/^TIER=//p'); [ "$t" = T0 ] && ok "git docs-only T0" || bad "git docs-only T0" "$t"
+printf 'fn b() { unsafe { x() } }\n' >>"$R4/src/a.rs"; cm "$R4"
+out=$(rt_in "$R4" --base main); echo "$out" | grep -q '^TIER=T2' && echo "$out" | grep -q 'unsafe' && ok "git unsafe T2" || bad "git unsafe T2" "$out"
+git -C "$R4" mv src/a.rs .claude_x_tmp 2>/dev/null; mkdir -p "$R4/.claude"; git -C "$R4" mv .claude_x_tmp .claude/a.rs; cm "$R4"
+t=$(rt_in "$R4" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "git rename into guard path T3" || bad "git rename into guard path T3" "$t"
+R5="$OF_TMP/ren"; mkrepo "$R5"; mkdir -p "$R5/.claude"; git -C "$R5" mv docs/a.md .claude/a.md; cm "$R5"
+t=$(rt_in "$R5" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "git doc renamed into .claude T3" || bad "git doc renamed into .claude" "$t"
+R6="$OF_TMP/sym"; mkrepo "$R6"; ln -s a.md "$R6/docs/link.md"; cm "$R6"
+t=$(rt_in "$R6" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "git symlink T3" || bad "git symlink T3" "$t"
+R7="$OF_TMP/mode"; mkrepo "$R7"; chmod +x "$R7/docs/a.md"; cm "$R7"
+t=$(rt_in "$R7" --base main | sed -n 's/^TIER=//p'); [ "$t" = T2 ] && ok "git mode change T2" || bad "git mode change T2" "$t"
+R8="$OF_TMP/sm"; mkrepo "$R8"; printf 'Self-merge: on\n' >>"$R8/docs/a.md"; cm "$R8"
+t=$(rt_in "$R8" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "git Self-merge line T3" || bad "git Self-merge line T3" "$t"
+R9="$OF_TMP/nl"; mkrepo "$R9"; nlp=$'docs/a\nb.md'; echo x >"$R9/$nlp"; cm "$R9"
+t=$(rt_in "$R9" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "git newline in path T3" || bad "git newline in path T3" "$t"
+R10="$OF_TMP/up"; mkrepo "$R10"; echo x >"$R10/docs/My Notes.md"; echo y >"$R10/docs/.CLAUDE.md"; mkdir -p "$R10/.CLAUDE"; echo z >"$R10/.CLAUDE/x"; cm "$R10"
+t=$(rt_in "$R10" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "git uppercase .CLAUDE/ T3" || bad "git uppercase .CLAUDE" "$t"
+t=$(rt_in "$R10" --base nonexistent 2>/dev/null | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "bad base fails closed" || bad "bad base fails closed" "$t"
+# working tree: uncommitted work is classified, never T0 by omission
+W="$OF_TMP/wt"; mkrepo "$W"
+t=$(rt_in "$W" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "clean tree, no changes fails closed" || bad "clean tree no changes" "$t"
+echo more >>"$W/docs/a.md"; t=$(rt_in "$W" --base main | sed -n 's/^TIER=//p'); [ "$t" = T0 ] && ok "unstaged doc edit T0" || bad "unstaged doc edit" "$t"
+echo '[x]' >>"$W/Cargo.toml"; git -C "$W" add Cargo.toml; t=$(rt_in "$W" --base main | sed -n 's/^TIER=//p'); [ "$t" = T2 ] && ok "staged Cargo.toml T2" || bad "staged Cargo.toml" "$t"
+mkdir -p "$W/.claude"; echo x >"$W/.claude/a"; t=$(rt_in "$W" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "untracked .claude file T3" || bad "untracked .claude" "$t"
+t=$(rt_in "$W" --base main --head HEAD 2>/dev/null | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "--head ignores the working tree (empty => T3)" || bad "--head ignores wt" "$t"
+W2="$OF_TMP/wt2"; mkrepo "$W2"; printf 'fn b() { unsafe { x() } }\n' >"$W2/src/new.rs"
+out=$(rt_in "$W2" --base main); echo "$out" | grep -q '^TIER=T2' && ok "untracked rs with unsafe T2" || bad "untracked unsafe" "$out"
+W3="$OF_TMP/wt3"; mkrepo "$W3"; printf '#![forbid(unsafe_code)]\n' >"$W3/src/a.rs"
+t=$(rt_in "$W3" --base main | sed -n 's/^TIER=//p'); [ "$t" = T2 ] && ok "lint attribute change T2" || bad "lint attribute" "$t"
+W4="$OF_TMP/wt4"; mkrepo "$W4"; echo 'fn t(){}' >"$W4/src/a_test.rs"; cm "$W4"
+t=$(rt_in "$W4" --base main | sed -n 's/^TIER=//p'); [ "$t" = T1 ] && ok "git new test file T1" || bad "git new test file" "$t"
+W5="$OF_TMP/wt5"; mkrepo "$W5"; ln -s ../.claude/x "$W5/docs/l" 2>/dev/null; mkdir -p "$W5/.claude"; echo 1 >"$W5/.claude/x"; git -C "$W5" add -A; git -C "$W5" commit -q -m b; git -C "$W5" branch -f main
+mkdir -p "$W5/tools"; echo t >"$W5/tools/real.md"; ln -s ../tools/real.md "$W5/CLAUDE.md"; git -C "$W5" add -A; git -C "$W5" commit -q -m sym; git -C "$W5" branch -f main
+echo edit >>"$W5/tools/real.md"; t=$(rt_in "$W5" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "target of CLAUDE.md symlink T3" || bad "symlink alias" "$t"
+out=$(cd "$OF_TMP" && bash "$RT" --base x 2>/dev/null); case "$out" in TIER=T3*) ok "not a repo fails closed";; *) bad "not a repo fails closed" "$out";; esac
+
+[ "$fail" = 0 ] && echo "all risk-tier tests passed" || echo "risk-tier tests FAILED"
+exit "$fail"

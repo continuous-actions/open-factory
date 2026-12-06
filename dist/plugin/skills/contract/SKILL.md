@@ -41,3 +41,4 @@ Runbooks for common situations (prompting, troubleshooting, reviewing a PR, over
 - Never read or write `.env` files; if one is needed, ask the user to handle it.
 - Do not change permission settings, hooks or safety configuration to get past a block.
 - Where installed, hooks are guardrails for zero-exception rules (`.claude/hooks/` for Claude Code; `.codex/hooks.json`, `.cursor/hooks.json`, `.gemini/settings.json` or `.github/hooks/` for the other tools, all running the scripts in `.agents/hooks/`); fix the cause when one fires. `scripts/factory-check.sh` runs the same checks from the shell, CI or pre-commit.
+- Security layers (sandbox, risk tiers, reviewer trust, audit log): `docs/security.md`. Run `scripts/risk-tier.sh` before review; T3 means a human reviews.

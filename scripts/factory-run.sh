@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tool-neutral headless runner: caps, plan approval, wall-clock timeout and a run record.
 # Usage: scripts/factory-run.sh (TASK_TEXT | - | --task-file FILE) --tool claude|codex|gemini [--max-turns N] [--max-budget-usd N]
-#          [--timeout-min N] [--plan-first] [--approve ID [--plan-sha SHA]] [--dry-run] [--allow-high]
+#          [--timeout-min N] [--plan-first] [--approve ID [--plan-sha SHA]] [--dry-run] [--allow-high] [--allow-cmd 'EXACT COMMAND']...
 # See docs/factory-run.md. Task text is data: it goes to the tool on stdin from a file, never into a command line,
 # a shell string or an eval. Needs bash, git and jq (Bash 3.2 compatible). Never merges, never pushes to main.
 set -u
@@ -12,13 +12,13 @@ MAX_TURNS=200; MAX_USD=50; MAX_MIN=480        # hard maxima, refused unless --al
 
 die() { echo "factory-run: $*" >&2; exit 2; }
 have() { command -v "$1" >/dev/null 2>&1; }
-usage() { sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; }
 sha() { if have sha256sum; then sha256sum | cut -d' ' -f1; elif have shasum; then shasum -a 256 | cut -d' ' -f1; else echo unavailable; fi; }
 isint() { case "$1" in ''|*[!0-9]*) return 1;; *) [ "$1" -gt 0 ] 2>/dev/null;; esac; }
 isnum() { case "$1" in ''|.|*[!0-9.]*|*.*.*) return 1;; esac; awk -v n="$1" 'BEGIN{exit !(n+0>0)}'; }
 num_gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>b+0)}'; }
 
-TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""
+TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""; ALLOW_CMDS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0;;
@@ -29,6 +29,9 @@ while [ $# -gt 0 ]; do
     --approve) [ $# -ge 2 ] || die "--approve needs a run id"; APPROVE=$2; shift 2;;
     --task-file) [ $# -ge 2 ] || die "--task-file needs a path"; [ "$HAVE_TASK" = 0 ] || die "more than one task given"; TASK_FILE=$2; HAVE_TASK=1; shift 2;;
     --plan-sha) [ $# -ge 2 ] || die "--plan-sha needs a value"; PLAN_SHA=$2; shift 2;;
+    --allow-cmd) [ $# -ge 2 ] || die "--allow-cmd needs a value"
+      case "$2" in ''|*[!A-Za-z0-9_./:=@%+,\ -]*) die "--allow-cmd value must be one plain command: letters, digits and _ . / : = @ % + , - and spaces only (no * ; & | \$ \` < > ( ) quotes or newlines)";; esac
+      ALLOW_CMDS[${#ALLOW_CMDS[@]}]=$2; shift 2;;
     --plan-first) PLAN_FIRST=1; shift;;
     --dry-run) DRY=1; shift;;
     --allow-high) HIGH=1; shift;;
@@ -58,8 +61,12 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/factory-run.XXXXXX") || die "mktemp failed"
 chmod 700 "$TMP" || die "cannot chmod scratch dir"
 TMP=$(cd "$TMP" && pwd -P)
 case "$TMP/" in "$ROOT"/*) rm -rf "$TMP"; die "TMPDIR is inside the repository; set TMPDIR outside it";; esac
-GRP_PID=""; WD=""
-cleanup() { rm -rf "$TMP"; }
+GRP_PID=""; WD=""; LOCK_HELD=0; LOCKD=""
+cleanup() {
+  # remove the tree lock only if this process owns it (a refused run must never delete the holder's lock)
+  if [ "$LOCK_HELD" = 1 ] && [ -n "$LOCKD" ] && [ "$(head -n1 "$LOCKD/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$LOCKD"; fi
+  rm -rf "$TMP"
+}
 trap cleanup EXIT
 
 # ---- task text -> private file, resolved BEFORE we change directory. A positional argument is always literal text.
@@ -102,9 +109,10 @@ is_protected() {
   [ -n "$DEFBR" ] && [ "$1" = "$DEFBR" ]
 }
 
-# Dirty check: ignore ONLY untracked files under .factory/runs/ (the runner's own records) and .open-factory/audit* (the audit marker).
+# Dirty check: ignore ONLY untracked files under .factory/runs/ (the runner's own records), the file .open-factory/audit.enabled
+# and files under .open-factory/audit/ (the audit marker and log). Exact paths, not a prefix glob.
 dirty=$(git status --porcelain --untracked-files=all 2>/dev/null) || die "git status failed"
-dirty=$(printf '%s\n' "$dirty" | awk 'NF && index($0, "?? .factory/runs/") != 1 && index($0, "?? .open-factory/audit") != 1')
+dirty=$(printf '%s\n' "$dirty" | awk 'NF && index($0, "?? .factory/runs/") != 1 && $0 != "?? .open-factory/audit.enabled" && index($0, "?? .open-factory/audit/") != 1')
 if [ -n "$dirty" ]; then
   nd=$(printf '%s\n' "$dirty" | wc -l | tr -d ' ')
   die "working tree is not clean; commit or stash these paths first ($nd):
@@ -186,38 +194,59 @@ if [ "$PLAN_FIRST" = 1 ]; then PHASE=plan; else PHASE=run; fi
 # Push is allowed to exactly this branch and nothing else (no * so no flags, no extra refspecs). Real enforcement is
 # branch protection on the remote plus the main-sha check below, not this list and not the prompt.
 CLAUDE_GIT="Bash(git add -A),Bash(git add .),Bash(git commit -m *),Bash(git push origin HEAD:refs/heads/$BRANCH),Bash(gh pr create *),Bash(gh pr view *),Bash(gh pr checks *)"
-CLAUDE_CARGO="Bash(cargo fmt *),Bash(cargo clippy *),Bash(cargo test *),Bash(cargo check *),Bash(cargo build *)"
-# Extra, per-stack entries: only for the claude run pass, from the COMMITTED copy of scripts/factory-stack.sh (never the working
-# tree the agent can edit). A listed command becomes `Bash(<command> *)` only when it is exactly one of the known check commands below;
-# anything else (installs, curl, shell pipelines, unknown tools) is dropped, so no wildcard ever opens another subcommand.
-STACK_ALLOW=()
-stack_allowed() {
-  local c=$1 e
-  case "$c" in
-    "npm run lint"|"npm run typecheck"|"npm run test"|"npm run format:check"|\
-    "pnpm run lint"|"pnpm run typecheck"|"pnpm run test"|"pnpm run format:check"|\
-    "yarn run lint"|"yarn run typecheck"|"yarn run test"|"yarn run format:check"|\
-    "bun run lint"|"bun run typecheck"|"bun run test"|"bun run format:check"|\
-    "ruff check ."|"mypy ."|"pytest"|"go vet ./..."|"go test ./..."|"mvn -q verify"|"./gradlew check"|"gradle check") e="Bash($c *)";;
-    *) return 1;;
+# exact cargo commands (the ones factory-check.sh runs); no wildcard, so no extra flags such as --manifest-path or --target-dir
+CLAUDE_CARGO="Bash(cargo fmt --all -- --check),Bash(cargo clippy --workspace --all-targets -- -D warnings),Bash(cargo test --workspace),Bash(cargo check --workspace)"
+# Per-stack entries (claude run pass only). The check list comes from scripts/factory-stack.sh and .factory/stack.conf as they are on the
+# DEFAULT branch (origin/HEAD, else main/master), never HEAD or the working tree: the agent can commit to a reused feature branch, and this
+# script runs outside the agent's sandbox. The default branch's tree is extracted with `git archive` into the private scratch dir and its
+# script is run there, `--list` only, with a minimal environment. Entries are chosen by check NAME from a fixed table of exact base commands;
+# the command text the list prints (flags, `cd dir &&`) is never copied. Every entry is exact: no trailing `*`.
+STACK_ALLOW=(); STACK_NOTE=""; SUBPROJ=0
+stack_add() { local e="Bash($1)"; case " ${STACK_ALLOW[*]-} " in *" $e "*) ;; *) STACK_ALLOW[${#STACK_ALLOW[@]}]=$e;; esac; }
+stack_entry() { # name, listed command -> exact entry, or nothing
+  local nm=$1 cmd=$2 pm s
+  case "$nm" in
+    *:*) SUBPROJ=$((SUBPROJ + 1)); return 0;;
+    node-lint|node-typecheck|node-test|node-format-check)
+      s=${nm#node-}; [ "$s" != format-check ] || s=format:check
+      for pm in npm pnpm yarn bun; do [ "$cmd" = "$pm run $s" ] && stack_add "$cmd"; done;;
+    python-ruff) case "$cmd" in "ruff check ."|"ruff check . "*) stack_add "ruff check .";; esac;;
+    python-mypy) case "$cmd" in "mypy ."|"mypy . "*) stack_add "mypy .";; esac;;
+    python-pytest) case "$cmd" in "pytest"|"pytest "*) stack_add "pytest";; esac;;
+    go-fmt) stack_add "gofmt -l .";;
+    go-vet) [ "$cmd" != "go vet ./..." ] || stack_add "go vet ./...";;
+    go-test) [ "$cmd" != "go test ./..." ] || stack_add "go test ./...";;
+    java-maven) [ "$cmd" != "mvn -q verify" ] || stack_add "mvn -q verify";;
+    java-gradle) case "$cmd" in "./gradlew check"|"gradle check") stack_add "$cmd";; esac;;
   esac
-  case " ${STACK_ALLOW[*]-} " in *" $e "*) ;; *) STACK_ALLOW[${#STACK_ALLOW[@]}]=$e;; esac
+  return 0
 }
-if [ "$TOOL" = claude ] && [ "$PHASE" = run ] && git cat-file -e HEAD:scripts/factory-stack.sh 2>/dev/null \
-   && git show HEAD:scripts/factory-stack.sh > "$TMP/stack.sh" 2>/dev/null && [ -s "$TMP/stack.sh" ]; then
-  if { if have timeout; then timeout 30 bash "$TMP/stack.sh" --list --no-rust; else bash "$TMP/stack.sh" --list --no-rust; fi; } < /dev/null > "$TMP/stack.list" 2>/dev/null; then
-    while IFS="$(printf '\t')" read -r _st nm cmd || [ -n "${nm:-}" ]; do
-      [ -n "${cmd:-}" ] || continue
-      if [ "${nm:-}" = go-fmt ]; then stack_allowed_go=1; continue; fi
-      stack_allowed "$cmd" || true
-    done < "$TMP/stack.list"
+STACKREF=""
+if [ "$TOOL" = claude ] && [ "$PHASE" = run ]; then
+  if git rev-parse -q --verify "refs/remotes/origin/HEAD^{commit}" >/dev/null 2>&1; then STACKREF=refs/remotes/origin/HEAD
+  else for c in main master; do git rev-parse -q --verify "refs/heads/$c^{commit}" >/dev/null 2>&1 && { STACKREF=refs/heads/$c; break; }; done; fi
+  if [ -z "$STACKREF" ]; then STACK_NOTE="no default branch found (origin/HEAD, main, master): no stack commands are allowed"
+  elif ! git cat-file -e "$STACKREF:scripts/factory-stack.sh" 2>/dev/null; then
+    STACK_NOTE="no scripts/factory-stack.sh on the default branch (${STACKREF#refs/*/}): no stack commands are allowed (HEAD's copy is never used)"
   else
-    echo "factory-run: warning: scripts/factory-stack.sh --list failed; only the built-in commands are allowed" >&2
+    mkdir -m 700 "$TMP/stk" && git archive --format=tar "$STACKREF" 2>/dev/null | tar -x -C "$TMP/stk" 2>/dev/null
+    if [ -s "$TMP/stk/scripts/factory-stack.sh" ] \
+       && { cd "$TMP/stk" && { if have timeout; then timeout 30 env -i PATH="$PATH" LC_ALL=C bash scripts/factory-stack.sh --list --no-rust; else env -i PATH="$PATH" LC_ALL=C bash scripts/factory-stack.sh --list --no-rust; fi; } < /dev/null > "$TMP/stack.list" 2>/dev/null; rc_s=$?; cd "$ROOT"; [ "$rc_s" = 0 ]; }; then
+      while IFS="$(printf '\t')" read -r _st nm cmd || [ -n "${nm:-}" ]; do
+        [ -n "${cmd:-}" ] || continue
+        stack_entry "$nm" "$cmd"
+      done < "$TMP/stack.list"
+      [ "$SUBPROJ" = 0 ] || STACK_NOTE="$SUBPROJ sub-project check(s) not allowed; pass --allow-cmd 'EXACT COMMAND' for each one you want an unattended run to use"
+    else
+      cd "$ROOT" || exit 2
+      STACK_NOTE="scripts/factory-stack.sh --list failed on the default branch: no stack commands are allowed"
+    fi
   fi
+  [ -z "$STACK_NOTE" ] || echo "factory-run: stack: $STACK_NOTE" >&2
+  for _c in ${ALLOW_CMDS[@]+"${ALLOW_CMDS[@]}"}; do stack_add "$_c"; done
 fi
 CLAUDE_TOOLS="Read,Edit,Write,Glob,Grep"
 git cat-file -e HEAD:Cargo.toml 2>/dev/null && CLAUDE_TOOLS="$CLAUDE_TOOLS,$CLAUDE_CARGO"
-[ "${stack_allowed_go:-0}" = 0 ] || STACK_ALLOW[${#STACK_ALLOW[@]}]="Bash(gofmt -l .)"
 for _e in ${STACK_ALLOW[@]+"${STACK_ALLOW[@]}"}; do CLAUDE_TOOLS="$CLAUDE_TOOLS,$_e"; done
 CLAUDE_TOOLS="$CLAUDE_TOOLS,$CLAUDE_GIT"
 CLAUDE_RO='Read,Glob,Grep'
@@ -317,16 +346,38 @@ mkdir -p "$ROOT/.factory" || die "cannot create .factory"
 check_dirs
 mkdir -p "$RUNS" || die "cannot create $RUNS"
 check_dirs
-# one run per working tree: another record still `running` whose runner is alive means a shared tree; use a lane worktree instead
-for _r in "$RUNS"/*.json; do
-  [ -f "$_r" ] && [ ! -L "$_r" ] || continue
-  [ "$(jq -r '.outcome // ""' "$_r" 2>/dev/null)" = running ] || continue
-  _p=$(jq -r '.runner_pid // empty' "$_r" 2>/dev/null)
-  case "$_p" in ''|*[!0-9]*) continue;; esac
-  if kill -0 "$_p" 2>/dev/null; then
-    die "another factory run is still running in this working tree ($(basename "$_r" .json), pid $_p); two runs would share one checkout. Run in a separate git worktree (scripts/factory-lanes.sh) or wait"
+# one run per working tree: an atomic `mkdir .factory/runs/.tree.lock` holding pid, start epoch, host and the process start time.
+# The lock dir is the only authority; run records (which an agent can write) never block. Stale = same host and the pid is dead
+# or its start time differs (pid reuse). A lock from another host cannot be checked and blocks. Removed in the exit trap.
+proc_start() { # best effort, same function for writer and checker
+  local v; v=$(ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//')
+  if [ -z "$v" ] && [ -r "/proc/$1/stat" ]; then v=$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'); fi
+  printf '%s' "$v"
+}
+lock_field() { [ -f "$LOCKD/$1" ] && [ ! -L "$LOCKD/$1" ] && head -n1 "$LOCKD/$1" 2>/dev/null; return 0; }
+LOCKD="$RUNS/.tree.lock"; HOSTN=$(hostname 2>/dev/null || echo unknown); _try=0; _loops=0
+while ! mkdir -m 700 "$LOCKD" 2>/dev/null; do
+  _loops=$((_loops + 1)); [ "$_loops" -le 12 ] || die "cannot take the working-tree lock $LOCKD"
+  [ ! -L "$LOCKD" ] || die "$LOCKD is a symlink; refusing"
+  lp=$(lock_field pid); lh=$(lock_field host); lst=$(lock_field proc_start); stale=0
+  if [ -z "$lp" ]; then   # another runner is between mkdir and writing its pid
+    _try=$((_try + 1)); [ "$_try" -le 3 ] || { [ -d "$LOCKD" ] || continue; die "working-tree lock $LOCKD is unreadable; remove it if no run is active"; }
+    sleep 1; continue
   fi
+  if [ "$lh" = "$HOSTN" ]; then
+    case "$lp" in *[!0-9]*) stale=1;; *)
+      if ! kill -0 "$lp" 2>/dev/null; then stale=1
+      else cur=$(proc_start "$lp"); [ -z "$lst" ] || [ -z "$cur" ] || [ "$cur" = "$lst" ] || stale=1; fi;; esac
+  fi
+  if [ "$stale" = 1 ]; then
+    # claim the stale lock by renaming it (atomic: only one runner wins), then delete it
+    if mv "$LOCKD" "$RUNS/.tree.lock.stale.$$" 2>/dev/null; then rm -rf "$RUNS/.tree.lock.stale.$$"; fi
+    continue
+  fi
+  die "another factory run holds this working tree (pid $lp on ${lh:-unknown host}, lock $LOCKD); two runs would share one checkout. Run in a separate git worktree (scripts/factory-lanes.sh) or wait"
 done
+LOCK_HELD=1
+{ printf '%s\n' "$$" > "$LOCKD/pid"; date +%s > "$LOCKD/start"; printf '%s\n' "$HOSTN" > "$LOCKD/host"; printf '%s\n' "$(proc_start "$$")" > "$LOCKD/proc_start"; } || die "cannot write the lock record"
 if [ -L "$RUNS/.gitignore" ] || [ ! -e "$RUNS/.gitignore" ]; then printf '*\n' | safe_write "$RUNS/.gitignore" || die "cannot write $RUNS/.gitignore"; fi
 
 if [ "$CREATE" = 1 ]; then
@@ -341,7 +392,8 @@ OUTCOME=running; STATUS=blocked; BLOCKED="run in progress, or the runner was kil
 USAGE=$USAGE_NONE; USAGES=$PRIOR_USAGES; PLAN_JSON=$PLAN_OLD
 MAINJSON='{"unchanged":null,"default_branch":null,"remote":"not checked"}'
 emit_record() {
-  jq -n --arg goal "$GOAL" --arg status "$STATUS" --arg blocked "$BLOCKED" --arg outcome "$OUTCOME" --arg id "$ID" --arg tool "$TOOL" \
+  local rec
+  rec=$(jq -n --arg goal "$GOAL" --arg status "$STATUS" --arg blocked "$BLOCKED" --arg outcome "$OUTCOME" --arg id "$ID" --arg tool "$TOOL" \
     --arg branch "$BRANCH" --arg head "$HEAD_SHA" --arg start "$START" --arg end "$END" --argjson rc "$RC" --argjson turns "$TURNS" --arg usd "$USD" --argjson min "$MIN" \
     --argjson secs "$SECS" --argjson usage "$USAGE" --argjson usages "$USAGES" --arg docs "$DOCS" --arg phase "$PHASE" --argjson plan "$PLAN_JSON" \
     --argjson timed "$TIMED" --argjson enforced "$ENFORCED" --argjson main "$MAINJSON" --argjson pid "$$" \
@@ -350,7 +402,9 @@ emit_record() {
       caps:{max_turns:$turns, max_budget_usd:($usd|tonumber), timeout_min:$min, timeout_seconds:$secs, enforced:$enforced, timeout_enforced:true},
       main_sha_unchanged:$main.unchanged, main_check:$main,
       acceptance:[], checks:[], reviews:[], plan:$plan, usage:$usage, usage_passes:$usages, docs:$docs}
-     + (if $blocked != "" then {blocked_on:$blocked} else {} end)' | safe_write "$RUNS/$ID.json" || die "cannot write the run record"
+     + (if $blocked != "" then {blocked_on:$blocked} else {} end)') || die "jq failed building the run record; not writing it (an earlier running marker, if any, is left as is)"
+  [ -n "$rec" ] && printf '%s' "$rec" | jq -e 'type=="object" and has("id")' >/dev/null 2>&1 || die "run record came out empty or invalid; not writing it"
+  printf '%s\n' "$rec" | safe_write "$RUNS/$ID.json" || die "cannot write the run record"
 }
 
 # approval is one-shot: claim an atomic lock, then mark the record running before the tool starts
@@ -427,11 +481,12 @@ MAINJSON=$(jq -nc --argjson u "$MAIN_UNCH" --arg d "$DEFBR" --arg w "${WATCH# }"
 # ---- usage: whatever the tool reports, else null with a note; a second pass appends, never replaces
 RESULT_TXT=$(cat "$TMP/out")
 if [ "$TOOL" = claude ] && jq -e 'type=="object" and has("result")' "$TMP/out" >/dev/null 2>&1; then
-  USAGE=$(jq -c '{tokens: (if (.usage|type)=="object" then ((.usage.input_tokens // 0) + (.usage.output_tokens // 0)) else null end), cost_usd: (.total_cost_usd // null), turns: (.num_turns // null), note: "reported by claude -p --output-format json"}' "$TMP/out")
+  USAGE=$(jq -c '{tokens: (if (.usage|type)=="object" then ((.usage.input_tokens // 0) + (.usage.output_tokens // 0) + (.usage.cache_creation_input_tokens // 0) + (.usage.cache_read_input_tokens // 0)) else null end), cost_usd: (.total_cost_usd // null), turns: (.num_turns // null), note: "reported by claude -p --output-format json; tokens = input + output + cache creation + cache read"}' "$TMP/out") || USAGE=$USAGE_NONE
   RESULT_TXT=$(jq -r '.result // ""' "$TMP/out")
-  # a failed run whose counters are all zero measured nothing: null, never 0 tokens / 0 cost / 1 turn
-  if [ "$RC" != 0 ] && jq -e '((.usage.input_tokens // 0) + (.usage.output_tokens // 0)) == 0 and (.total_cost_usd // 0) == 0' "$TMP/out" >/dev/null 2>&1; then
-    USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool failed before reporting usage (non-zero exit, all counters zero); usage unknown"}'
+  # all-zero counters measured nothing, whatever the exit code: null, never 0 tokens / 0 cost / 1 turn
+  if jq -e '((.usage.input_tokens // 0) + (.usage.output_tokens // 0) + (.usage.cache_creation_input_tokens // 0) + (.usage.cache_read_input_tokens // 0)) == 0 and (.total_cost_usd // 0) == 0' "$TMP/out" >/dev/null 2>&1; then
+    if [ "$RC" != 0 ]; then USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool failed before reporting usage (non-zero exit, all counters zero); usage unknown"}'
+    else USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool exited 0 but reported all-zero counters (zero tokens, zero cost); usage unknown"}'; fi
   fi
 elif [ "$RC" != 0 ]; then
   USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool failed before producing usage output; usage unknown"}'

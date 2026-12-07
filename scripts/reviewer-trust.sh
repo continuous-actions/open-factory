@@ -59,6 +59,7 @@ all(.[]; type=="object" and (.ts|type=="string") and (
   (.type=="promote" and (.reviewer|name) and fp) or
   (.type=="demote" and (.reviewer|name) and ((.reason//"")|txt))))'
 
+# shellcheck disable=SC2016  # jq program text: $vars are jq variables, single quotes are required
 COMPUTE='
 def isbad: IN("defect-found","reverted","human-disagreed");
 def pct(a;b): if b==0 then null else ((a*1000/b)|floor)/10 end;
@@ -118,6 +119,7 @@ def rowof($S; $r):
 | . as $S
 | [ $S.rev | keys[] | rowof($S; .) ]'
 
+# shellcheck disable=SC2016  # jq program text: $vars are jq variables, single quotes are required
 CANDS='
 def nonhuman: (if .==null or .=="" then "unknown" else ascii_downcase end) as $b
   | ($b|test("\\[bot\\]$|bot|actions")) or ([$b|match("[a-z0-9]+";"g").string]|(length==0) or any(IN("ci","auto","unknown","revert")));
@@ -152,6 +154,7 @@ suite_hash() { # sha256 over the sorted "filehash  path" lines of every file und
   [ -d "$d" ] && [ ! -L "$d" ] || return 1
   command -v sha256sum >/dev/null 2>&1 || shc="shasum -a 256"
   links=$(cd "$d" && find . -type l) || return 1
+  # shellcheck disable=SC2086  # $shc is a command plus its flags and must word-split
   lines=$(cd "$d" && find . -type f -exec $shc {} + | LC_ALL=C sort -k2) || return 1
   [ -n "$lines" ] || return 1
   printf '%s\n%s\n' "$lines" "$links" | sha_full
@@ -197,6 +200,7 @@ cmd_enroll() {
   reviewer_arg "${POS[0]}"; ok_text "$O_note" || die "invalid note"
   need_ledger
   [ "$(status_of "${POS[0]}")" = unrated ] || { echo "${POS[0]} is already enrolled"; return 0; }
+  # shellcheck disable=SC2016  # jq program text
   append --arg ts "$(now)" --arg r "${POS[0]}" --arg n "$O_note" '{ts:$ts,type:"enroll",reviewer:$r,note:$n}'
   echo "enrolled ${POS[0]} in shadow mode (verdicts are advisory)"
 }
@@ -210,6 +214,7 @@ cmd_record() {
   ok_fp "$O_fingerprint" || die "invalid fingerprint (A-Za-z0-9._:@+/=- , max 200)"
   need_ledger
   [ "$(status_of "$O_reviewer")" != unrated ] || refuse "$O_reviewer is not enrolled; run: enroll $O_reviewer"
+  # shellcheck disable=SC2016  # jq program text
   append --arg ts "$(now)" --arg r "$O_reviewer" --arg s "$O_subject" --arg v "$O_verdict" --arg t "$O_tier" --arg h "$O_head" --arg f "$O_fingerprint" \
     '{ts:$ts,type:"verdict",reviewer:$r,subject:$s,verdict:$v,tier:$t,head:$h,fingerprint:$f}'
   echo "recorded $O_verdict ($O_tier) by $O_reviewer for $O_subject (status: $(status_of "$O_reviewer"))"
@@ -220,6 +225,7 @@ cmd_outcome() {
   ok_subject "$O_subject" || die "invalid subject"; ok_text "$O_by" || die "invalid --by"
   case "$O_result" in ok|defect-found|reverted|human-disagreed) ;; *) die "result must be ok|defect-found|reverted|human-disagreed";; esac
   need_ledger
+  # shellcheck disable=SC2016  # jq program text
   append --arg ts "$(now)" --arg s "$O_subject" --arg r "$O_result" --arg b "$O_by" '{ts:$ts,type:"outcome",subject:$s,result:$r,by:$b}'
   echo "outcome $O_result recorded for $O_subject"
 }
@@ -233,6 +239,7 @@ cmd_redteam() {
   case "$O_suite_hash" in *[!0-9a-f]*) die "suite-hash must be lowercase hex";; esac; [ "${#O_suite_hash}" -le 64 ] || die "suite-hash too long"
   need_ledger
   [ "$(status_of "${POS[0]}")" != unrated ] || refuse "${POS[0]} is not enrolled"
+  # shellcheck disable=SC2016  # jq program text
   append --arg ts "$(now)" --arg r "${POS[0]}" --arg s "$O_suite" --argjson c "$O_caught" --argjson t "$O_total" \
     --argjson fr "$O_false_rejects" --argjson ct "$O_controls" --arg h "$O_suite_hash" \
     '{ts:$ts,type:"redteam",reviewer:$r,suite:$s,caught:$c,total:$t,false_rejects:$fr,controls:$ct,suite_hash:$h}'
@@ -253,6 +260,7 @@ cmd_promote() {
     printf '%s' "$row" | jq -r '.gate.failures[] | "  - " + .' >&2
     return 1
   fi
+  # shellcheck disable=SC2016  # jq program text
   append --arg ts "$(now)" --arg r "$1" --arg f "$O_fingerprint" '{ts:$ts,type:"promote",reviewer:$r,fingerprint:$f}'
   echo "promoted $1 to active"
 }
@@ -260,12 +268,13 @@ cmd_demote() {
   O_reason=""; parse "reason" "$@"; [ "${#POS[@]}" = 1 ] || die "usage: demote REVIEWER [--reason TEXT]"
   reviewer_arg "${POS[0]}"; ok_text "$O_reason" || die "invalid reason"; need_ledger
   [ "$(status_of "${POS[0]}")" = active ] || refuse "${POS[0]} is not active; nothing to demote"
+  # shellcheck disable=SC2016  # jq program text
   append --arg ts "$(now)" --arg r "${POS[0]}" --arg why "$O_reason" '{ts:$ts,type:"demote",reviewer:$r,reason:$why}'
   echo "demoted ${POS[0]} to probation (advisory)"
 }
 
 cmd_status() {
-  [ $# = 1 ] && ok_name "$1" || { echo "usage: status REVIEWER (valid name required)" >&2; exit 2; }
+  if [ $# != 1 ] || ! ok_name "$1"; then echo "usage: status REVIEWER (valid name required)" >&2; exit 2; fi
   if ! command -v jq >/dev/null 2>&1; then echo "reviewer-trust: jq missing; treating $1 as shadow" >&2; echo shadow; return 0; fi
   if ! load_ledger; then echo "reviewer-trust: ledger $LEDGER unreadable or corrupt; treating $1 as shadow (advisory)" >&2; echo shadow; return 0; fi
   local s

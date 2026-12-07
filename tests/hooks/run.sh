@@ -706,6 +706,14 @@ mkdir -p "$pgr/.agent$(printf '\xc5\xbf')"; echo o > "$pgr/.agent$(printf '\xc5\
 printf 'x\n' > "$pgr/src/new.rs"; echo "plain" > "$pgr/"$'src/trail\n'; pgit add -A; pgit commit -qm nl; pgcase "path with a trailing newline is caught" 1 'PROTECTED unusual'
 git -C "$pgr" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,.claude/skills/evil; printf '[submodule "e"]\n\tpath = .claude/skills/evil\n\turl = ../x\n\tignore = all\n' > "$pgr/.gitmodules"; pgit add .gitmodules; pgit commit -qm sm; pgcase "submodule with ignore=all is caught" 1 'PROTECTED submodule'
 mkdir -p "$pgr/evals/redteam" "$pgr/.open-factory"; echo r > "$pgr/evals/redteam/case.json"; pgit add -A; pgit commit -qm redteam; pgcase "evals/redteam tree is caught" 1 'PROTECTED.*evals/redteam'
+for ev in compare.py baselines/hooks.json lib/grade.py tasks/t1/split tasks/t1/hidden/h.rs run_models.py; do
+  pgit checkout -q --detach base; mkdir -p "$pgr/evals/$(dirname "$ev")"; echo e > "$pgr/evals/$ev"; pgit add -A; pgit commit -qm evalgate; pgcase "evals/$ev is caught" 1 'PROTECTED.*evals/'
+done
+for ev in docs/evals/x.md crates/evals/src/lib.rs tests/eval-compare-old/x.md; do
+  pgit checkout -q --detach base; mkdir -p "$pgr/$(dirname "$ev")"; echo e > "$pgr/$ev"; pgit add -A; pgit commit -qm evalneg; pgcase "unrelated $ev is not caught" 0 ''
+done
+pgit checkout -q --detach base; mkdir -p "$pgr/Evals"; echo e > "$pgr/Evals/Compare.py"; pgit add -A; pgit commit -qm evalcase; pgcase "Evals/ case variant is caught" 1 'PROTECTED'
+pgit checkout -q --detach base; mkdir -p "$pgr/tests/eval-compare/fixtures"; echo e > "$pgr/tests/eval-compare/fixtures/x.json"; pgit add -A; pgit commit -qm evaltests; pgcase "tests/eval-compare is caught" 1 'PROTECTED.*tests/eval-compare'
 pgit checkout -q --detach base; mkdir -p "$pgr/.open-factory"; echo t > "$pgr/.open-factory/x.conf"; pgit add -A; pgit commit -qm of; pgcase ".open-factory tree is caught" 1 'PROTECTED.*\.open-factory'
 pgit checkout -q --detach base; echo sub >> "$pgr/AGENTS.md"; pgit commit -qam subdir
 out=$(cd "$pgr/src" && bash "$PG" base HEAD 2>&1); rc=$?

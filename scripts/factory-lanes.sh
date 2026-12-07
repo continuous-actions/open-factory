@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # factory-lanes.sh: parallel lanes via git worktrees, tool-neutral.
-#   plan [--tasks DIR] FILE | start [--tasks DIR] FILE | run --tool T [caps] [--dry-run] | check | merge | clean [--force]
+#   plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] FILE | run --tool T [caps] [--dry-run]
+#   | rerun LANE [--yes] [run options] | check [LANE...] | merge [gate options] [LANE...]
+#   | publish [--dry-run] [--no-checks] [--base BRANCH] [LANE...] | drop LANE --yes | clean [--force]
+# merge gates every lane: scripts/factory-check.sh --require-checks inside the lane worktree (the main
+# checkout's copy) and scripts/risk-tier.sh from the main checkout. A lane that fails checks is refused;
+# a T3 lane is refused unless --accept-t3 LANE. Lanes merge into the integration branch lanes/<plan>,
+# never into the checked-out branch unless --into-default.
 # Manifest line: `lane-name: glob glob ...` (# comments and blank lines ok).
 # Optional task line: `lane-name.task: path/to/task.md` (relative to the manifest's directory),
 # or `--tasks DIR` holding <lane>.md. Task text is data: it is copied, never run or interpolated.
@@ -130,13 +136,15 @@ resolve_tasks() {
 }
 
 # start/plan arguments: [--tasks DIR] FILE in either order
-ARG_FILE=""; ARG_TASKS=""
+ARG_FILE=""; ARG_TASKS=""; ARG_NAME=""
 parse_file_args() {
   local usage=$1; shift
-  ARG_FILE=""; ARG_TASKS=""
+  ARG_FILE=""; ARG_TASKS=""; ARG_NAME=""
   while [ $# -gt 0 ]; do
     case $1 in
       --tasks) [ $# -ge 2 ] || die "usage: $usage"; ARG_TASKS=$2; shift 2 ;;
+      --name) case $usage in start*) ;; *) die "usage: $usage" ;; esac
+        [ $# -ge 2 ] || die "usage: $usage"; ARG_NAME=$2; shift 2 ;;
       -*) die "usage: $usage" ;;
       *) [ -z "$ARG_FILE" ] || die "usage: $usage"; ARG_FILE=$1; shift ;;
     esac
@@ -195,9 +203,11 @@ need_main_worktree() {
 }
 
 state_get() { sed -n "s/^$1=//p" "$SD/run" 2>/dev/null | head -n 1; }
-state_put() { # state_put run base mainhead
-  { echo "run=$1"; echo "base=$2"; echo "mainhead=$3"; } > "$SD/run.new" && mv "$SD/run.new" "$SD/run" || die "cannot write run state"
+state_put() { # state_put run base mainhead; other keys (plan, branch) are kept
+  { echo "run=$1"; echo "base=$2"; echo "mainhead=$3"; grep -vE '^(run|base|mainhead)=' "$SD/run" 2>/dev/null || true; } > "$SD/run.new" \
+    && mv "$SD/run.new" "$SD/run" || die "cannot write run state"
 }
+state_add() { printf '%s=%s\n' "$1" "$2" >> "$SD/run" || die "cannot write run state"; }
 load_order() { # fills LANES from the stored order
   LANES=()
   [ -f "$SD/run" ] && [ -f "$SD/order" ] || die "no active run (use start first)"
@@ -263,9 +273,26 @@ start_rollback() { # remove what this start created
   state_remove
 }
 
+# The plan name names the integration branch lanes/<plan>: --name, else the manifest's file name
+# without its extension, lower-cased, other characters turned into '-'.
+plan_name() {
+  local n
+  if [ -n "$ARG_NAME" ]; then
+    case $ARG_NAME in -*|*[!a-z0-9-]*) die "--name must be [a-z0-9-]+, not starting with -" ;; esac
+    n=$ARG_NAME
+  else
+    n=${1##*/}; case $n in ?*.*) n=${n%.*} ;; esac
+    n=$(printf '%s' "$n" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9-' '-' | tr -s '-' | cut -c1-40)
+    while :; do case $n in -*) n=${n#-} ;; *-) n=${n%-} ;; *) break ;; esac; done
+    [ -n "$n" ] || n="run-$RUN"
+  fi
+  g check-ref-format --branch "lanes/$n" >/dev/null 2>&1 || die "lanes/$n is not a valid branch name; pass --name NAME"
+  printf '%s' "$n"
+}
+
 cmd_start() {
-  parse_file_args "start [--tasks DIR] FILE" "$@"
-  local manifest=$ARG_FILE i base br ex st
+  parse_file_args "start [--tasks DIR] [--name NAME] FILE" "$@"
+  local manifest=$ARG_FILE i base br ex st n plan startbr
   case $manifest in /*) ;; *) manifest="$PWD/$manifest" ;; esac
   case $ARG_TASKS in ''|/*) ;; *) ARG_TASKS="$PWD/$ARG_TASKS" ;; esac
   need_main_worktree
@@ -273,9 +300,21 @@ cmd_start() {
   resolve_tasks "$ARG_TASKS"
   [ ! -e "$SD/run" ] || die "a run is already active; merge and clean it first"
   st=$(g status --porcelain) || die "cannot read main worktree status"
-  [ -z "$st" ] || die "main worktree has uncommitted changes (a manifest inside the repo counts; keep it outside); commit or stash first"
+  if [ -n "$st" ]; then
+    # status already leaves out ignored paths; untracked directories show as one line
+    n=$(printf '%s\n' "$st" | wc -l | tr -d ' ')
+    {
+      echo "factory-lanes: main worktree has $n uncommitted or untracked path(s); commit, stash or ignore them first:"
+      printf '%s\n' "$st" | head -n 20 | sed 's/^/  /'
+      [ "$n" -le 20 ] || echo "  ... and $((n - 20)) more"
+      echo "A manifest inside the repo counts; keep it outside. Build outputs (build/, .gradle/, dist/, target/) belong in .gitignore; ignored paths never block start."
+    } >&2
+    exit 1
+  fi
   base=$(g rev-parse --verify 'HEAD^{commit}') || die "no commits yet"
   RUN="$(date +%Y%m%d%H%M%S)-$$"; CREATED=()
+  plan=$(plan_name "$manifest") || exit 1
+  startbr=$(g symbolic-ref -q --short HEAD) || startbr=""
   for i in "${!LANES[@]}"; do
     [ ! -e "$LDIR/${LANES[$i]}" ] || die "$LDIR/${LANES[$i]} already exists"
     ! g show-ref --verify --quiet "refs/heads/factory/$RUN/${LANES[$i]}" || die "branch exists"
@@ -291,6 +330,7 @@ cmd_start() {
     fi
   done
   state_put "$RUN" "$base" "$base"
+  state_add plan "$plan"; state_add branch "$startbr"
   ex="$GC/info/exclude"
   mkdir -p "$(dirname "$ex")"
   grep -qxF '/.factory/lanes/' "$ex" 2>/dev/null || echo '/.factory/lanes/' >> "$ex"
@@ -304,7 +344,7 @@ cmd_start() {
     fi
     echo "lane ${LANES[$i]}: $LDIR/${LANES[$i]} (branch $br)"
   done
-  echo "started run $RUN from $base"
+  echo "started run $RUN from $base (plan $plan; merge goes to branch lanes/$plan)"
 }
 
 # Prints problems for one lane; returns 1 if any. The lane BRANCH is what merge takes,
@@ -333,9 +373,23 @@ lane_violations() {
   return $bad
 }
 
-cmd_check() {
-  [ $# -eq 0 ] || die "usage: check"
-  need_main_worktree; load_order
+# SEL = the named lanes (each must be in the run), or every lane when none is named.
+SEL=()
+select_lanes() {
+  local a l hit
+  SEL=()
+  if [ $# -eq 0 ]; then SEL=("${LANES[@]}"); return 0; fi
+  for a in "$@"; do
+    hit=0
+    for l in "${LANES[@]}"; do [ "$l" = "$a" ] && hit=1; done
+    [ "$hit" -eq 1 ] || die "unknown lane '$a' (lanes: ${LANES[*]})"
+    for l in ${SEL[@]+"${SEL[@]}"}; do [ "$l" = "$a" ] && die "lane '$a' is named twice"; done
+    SEL+=("$a")
+  done
+}
+
+# check_lanes LANE...: the main checkout's state, then each lane. Prints a report; returns 1 on any FAIL.
+check_lanes() {
   local base run lane fail=0 out rc st head want
   base=$(state_get base); run=$(state_get run); want=$(state_get mainhead)
   head=$(g rev-parse --verify 'HEAD^{commit}') || die "cannot read main HEAD"
@@ -346,7 +400,7 @@ cmd_check() {
   if [ -n "$st" ]; then
     echo "FAIL main checkout has uncommitted changes:"; printf '%s\n' "$st" | sed 's/^/  /'; fail=1
   fi
-  for lane in "${LANES[@]}"; do
+  for lane in "$@"; do
     out=$(lane_violations "$lane" "$base" "$run"); rc=$?
     if [ "$rc" -ne 0 ] || [ -n "$out" ]; then
       echo "FAIL lane $lane (outside owned globs, protected, or not verifiable):"; echo "$out"; fail=1
@@ -354,29 +408,176 @@ cmd_check() {
       echo "ok   lane $lane"
     fi
   done
-  [ "$fail" -eq 0 ] || exit 1
+  return "$fail"
+}
+
+# Two lanes that each add a migration almost always produce two heads (alembic), two files with the
+# same number (Django) or an order that depends on merge order (Rails, Prisma). Path heuristic only.
+is_migration_path() {
+  case /$(printf '%s' "$1" | tr 'A-Z' 'a-z') in */alembic/versions/*|*/migrations/*|*/db/migrate/*) return 0 ;; esac
+  return 1
+}
+migration_warning() { # lanes...: prints a WARN block when two or more add a migration file
+  local lane base run tip f found hits="" n=0
+  base=$(state_get base); run=$(state_get run)
+  for lane in "$@"; do
+    tip=$(g rev-parse --verify -q "refs/heads/factory/$run/$lane^{commit}") || continue
+    { g diff --name-only -z --no-renames --diff-filter=A "$base" "$tip" -- 2>/dev/null
+      [ ! -d "$LDIR/$lane" ] || g -C "$LDIR/$lane" ls-files --others --exclude-standard -z 2>/dev/null; } > "$TMPF"
+    found=""
+    while IFS= read -r -d '' f; do
+      if is_migration_path "$f"; then found=$f; break; fi
+    done < "$TMPF"
+    [ -z "$found" ] || { hits="$hits  $lane adds $found"$'\n'; n=$((n + 1)); }
+  done
+  [ "$n" -ge 2 ] || return 0
+  echo "WARN $n lanes each add a new migration; their migration heads likely conflict (alembic multiple heads, duplicate numbers):"
+  printf '%s' "$hits"
+  echo "  merge them one at a time and re-link or regenerate the later migration after the first lands;"
+  echo "  next time put every schema change in one lane (see docs/parallel-lanes.md)"
+}
+
+cmd_check() {
+  local a
+  for a in "$@"; do case $a in -*) die "usage: check [LANE...]" ;; esac; done
+  need_main_worktree; load_order
+  select_lanes "$@"
+  check_lanes "${SEL[@]}" || { migration_warning "${LANES[@]}"; exit 1; }
+  migration_warning "${LANES[@]}"
   echo "check OK"
 }
 
+# ---- merge gate: factory-check.sh in the lane, risk-tier.sh in the main checkout ----
+# Both scripts run from the main checkout (its HEAD, clean by check), never the lane's copy, with
+# hooks and fsmonitor off. The lane's own tests still run: a gate is not a sandbox.
+NOCHECKS=0; GATE_CHECK=""; GATE_TIER=""; GATE_REVIEW=""; GATE_LOG=""
+hard_env() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+    GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null \
+    GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1= "$@"
+}
+gate_checks() { # lane base -> GATE_CHECK pass|fail|skipped|missing; returns 1 unless pass or skipped
+  local lane=$1 base=$2
+  GATE_LOG=""
+  if [ "$NOCHECKS" -eq 1 ]; then GATE_CHECK=skipped; return 0; fi
+  if [ ! -f "$TOP/scripts/factory-check.sh" ]; then GATE_CHECK=missing; return 1; fi
+  mkdir -p "$SD/logs" || die "cannot create $SD/logs"
+  GATE_LOG="$SD/logs/$lane.check.log"
+  if (cd "$LDIR/$lane" && hard_env bash "$TOP/scripts/factory-check.sh" --require-checks --changed "$base") < /dev/null > "$GATE_LOG" 2>&1; then
+    GATE_CHECK=pass; return 0
+  fi
+  GATE_CHECK=fail; return 1
+}
+gate_tier() { # base headref -> GATE_TIER, GATE_REVIEW; anything unreadable is T3
+  local out t r
+  GATE_TIER=T3; GATE_REVIEW=human
+  if [ ! -f "$TOP/scripts/risk-tier.sh" ]; then GATE_REVIEW="human (scripts/risk-tier.sh not found, so T3)"; return 0; fi
+  out=$(cd "$TOP" && hard_env bash "$TOP/scripts/risk-tier.sh" --base "$1" --head "$2" < /dev/null 2>/dev/null)
+  t=$(printf '%s\n' "$out" | sed -n 's/^TIER=\(T[0-3]\)$/\1/p' | head -n 1)
+  r=$(printf '%s\n' "$out" | sed -n 's/^REVIEW=\([a-z-]*\)$/\1/p' | head -n 1)
+  [ -z "$t" ] || { GATE_TIER=$t; GATE_REVIEW=${r:-unknown}; }
+}
+gate_check_desc() {
+  case $GATE_CHECK in
+    pass) echo "pass (scripts/factory-check.sh --require-checks)" ;;
+    fail) echo "FAILED (scripts/factory-check.sh --require-checks)" ;;
+    skipped) echo "SKIPPED (--no-checks)" ;;
+    missing) echo "NOT RUN (scripts/factory-check.sh not found in the main checkout)" ;;
+    *) echo "$GATE_CHECK" ;;
+  esac
+}
+nochecks_warning() {
+  {
+    echo "factory-lanes: WARNING --no-checks: scripts/factory-check.sh is NOT run on any lane."
+    echo "factory-lanes: WARNING tests, lint and build of these lanes are UNVERIFIED; run the full suite yourself."
+  } >&2
+}
+is_default_branch() {
+  local d
+  case $1 in main|master) return 0 ;; esac
+  d=$(g symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) || d=""
+  [ -n "$d" ] && [ "$1" = "${d#origin/}" ]
+}
+
 cmd_merge() {
-  [ $# -eq 0 ] || die "usage: merge"
+  local into=0 a args=() accept=() ready=() run lane br chk mo files base cur target tref plan refused="" hit
+  NOCHECKS=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --no-checks) NOCHECKS=1; shift ;;
+      --into-default) into=1; shift ;;
+      --accept-t3) [ $# -ge 2 ] || die "--accept-t3 needs a lane name"; accept+=("$2"); shift 2 ;;
+      -*) die "usage: merge [--no-checks] [--accept-t3 LANE]... [--into-default] [LANE...]" ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
   need_main_worktree; load_order
-  local run lane br chk mo files base
+  for a in ${accept[@]+"${accept[@]}"}; do select_lanes "$a"; done
+  select_lanes ${args[@]+"${args[@]}"}
   run=$(state_get run); base=$(state_get base)
-  if ! chk=$(cmd_check 2>&1); then
+  if ! chk=$(check_lanes "${SEL[@]}" 2>&1); then
     printf '%s\n' "$chk" >&2
     die "refusing to merge: check failed (see above)"
   fi
-  for lane in "${LANES[@]}"; do
+  migration_warning "${LANES[@]}"
+  for lane in "${SEL[@]}"; do
     if lane_dirty "$lane"; then die "refusing to merge: lane $lane has uncommitted or untracked changes; commit them in the lane first"; fi
   done
-  for lane in "${LANES[@]}"; do
+  [ "$NOCHECKS" -eq 0 ] || nochecks_warning
+  cur=$(g symbolic-ref -q --short HEAD) || die "main checkout HEAD is detached; check out a branch first"
+  plan=$(state_get plan); [ -n "$plan" ] || plan="run-$run"
+  if [ "$into" -eq 1 ]; then target=$cur; else target="lanes/$plan"; fi
+  tref=HEAD
+  if [ "$target" != "$cur" ] && g show-ref --verify --quiet "refs/heads/$target"; then
+    is_ancestor "$base" "refs/heads/$target" || die "branch $target exists but does not contain this run's base; delete or rename it, or start the run with --name"
+    tref="refs/heads/$target"
+  fi
+  # Gate every lane first (lane worktrees and git objects only); the main checkout moves only if one passes.
+  for lane in "${SEL[@]}"; do
     br="factory/$run/$lane"
-    if is_ancestor "refs/heads/$br" HEAD; then
+    if is_ancestor "refs/heads/$br" "$tref"; then
       echo "skip $lane (nothing to merge)"; continue
     fi
+    gate_checks "$lane" "$base"
+    gate_tier "$base" "refs/heads/$br"
+    echo "lane $lane: checks $(gate_check_desc), tier $GATE_TIER (review: $GATE_REVIEW)"
+    case $GATE_CHECK in
+      fail)
+        echo "refuse $lane: checks failed in the lane worktree (full log: $GATE_LOG):"
+        tail -n 15 "$GATE_LOG" | sed 's/^/  | /'
+        refused="$refused $lane"; continue ;;
+      missing)
+        echo "refuse $lane: scripts/factory-check.sh is not in the main checkout; install the kit, or pass --no-checks"
+        refused="$refused $lane"; continue ;;
+    esac
+    if [ "$GATE_TIER" = T3 ]; then
+      hit=0; for a in ${accept[@]+"${accept[@]}"}; do [ "$a" = "$lane" ] && hit=1; done
+      if [ "$hit" -eq 0 ]; then
+        echo "refuse $lane: tier T3 needs a human review; once a human has reviewed it, merge with --accept-t3 $lane"
+        refused="$refused $lane"; continue
+      fi
+      echo "accept $lane: T3 accepted with --accept-t3"
+    fi
+    ready+=("$lane")
+  done
+  if [ "${#ready[@]}" -gt 0 ]; then
+    if [ "$into" -eq 1 ]; then
+      if is_default_branch "$cur"; then echo "merging into the default branch $cur (--into-default)"; else echo "merging into the current branch $cur (--into-default)"; fi
+    elif [ "$cur" != "$target" ]; then
+      if [ "$tref" != HEAD ]; then
+        g checkout -q "$target" || die "cannot check out $target"
+        echo "switched the main checkout from $cur to the existing integration branch $target"
+      else
+        g checkout -q -b "$target" || die "cannot create $target"
+        echo "created integration branch $target from $cur and checked it out (pass --into-default to merge into $cur instead)"
+      fi
+      state_put "$run" "$base" "$(g rev-parse --verify 'HEAD^{commit}')"
+    fi
+  fi
+  for lane in ${ready[@]+"${ready[@]}"}; do
+    br="factory/$run/$lane"
     if mo=$(g merge --no-ff -q -m "Merge lane $lane ($br)" "refs/heads/$br" 2>&1); then
-      echo "merged $lane"
+      echo "merged $lane into $target"
       state_put "$run" "$base" "$(g rev-parse --verify 'HEAD^{commit}')"
     else
       files=$(g diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ')
@@ -384,7 +585,120 @@ cmd_merge() {
       die "conflict merging lane $lane (${files:-see git output}); merge aborted, earlier lanes stay merged. Resolve by hand, then re-run merge. git said: $mo"
     fi
   done
-  echo "merge OK"
+  if [ -n "$refused" ]; then
+    echo "merge incomplete on $target; refused:$refused (fix, or rerun/drop those lanes, then merge again)"
+    exit 1
+  fi
+  echo "merge OK on $target"
+  [ "$into" -eq 1 ] || echo "next: run the full suite and an independent review on $target, then open a PR from it (nothing was pushed)"
+}
+
+# ---- drop / publish ---------------------------------------------------------
+cmd_drop() {
+  local yes=0 lane="" run br wt tip l
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --yes) yes=1; shift ;;
+      -*) die "usage: drop LANE --yes" ;;
+      *) [ -z "$lane" ] || die "usage: drop LANE --yes (one lane at a time)"; lane=$1; shift ;;
+    esac
+  done
+  [ -n "$lane" ] || die "usage: drop LANE --yes"
+  need_main_worktree; load_order; select_lanes "$lane"
+  [ ! -d "$SD/run.lock" ] || die "a 'run' holds $SD/run.lock; wait for it to finish before dropping a lane"
+  run=$(state_get run); br="factory/$run/$lane"; wt="$LDIR/$lane"
+  if [ "$yes" -eq 0 ]; then
+    echo "drop $lane would remove worktree $wt and delete branch $br; commits not merged into HEAD are lost"
+    tip=$(g rev-parse --verify -q "refs/heads/$br^{commit}") && ! is_ancestor "$tip" HEAD && echo "branch $br has commits not merged into HEAD"
+    die "pass --yes to drop lane $lane"
+  fi
+  if [ -d "$wt" ]; then g worktree remove --force "$wt" || die "cannot remove $wt"; fi
+  if g show-ref --verify --quiet "refs/heads/$br"; then g branch -q -D "$br" || die "cannot delete $br"; fi
+  rm -f "${SD:?}/$lane.owned" "${SD:?}/$lane.task.md" "${SD:?}/logs/$lane".*.log
+  : > "$SD/order.new" || die "cannot write run state"
+  for l in "${LANES[@]}"; do [ "$l" = "$lane" ] || printf '%s\n' "$l" >> "$SD/order.new"; done
+  mv "$SD/order.new" "$SD/order" || die "cannot write run state"
+  echo "dropped $lane"
+  if [ ! -s "$SD/order" ]; then state_remove; g worktree prune; echo "no lanes left; run state removed"; fi
+}
+
+lane_title() { # first non-blank line of the lane's task, without leading #, control characters or trailing space
+  local t
+  t=$(grep -m 1 '[^[:space:]]' "$SD/$1.task.md" 2>/dev/null | tr -d '\000-\037\177' | sed 's/^[[:space:]#]*//; s/[[:space:]]*$//')
+  if [ "${#t}" -gt 200 ]; then
+    t=$(printf '%s' "$t" | cut -c1-200)
+    if command -v iconv >/dev/null 2>&1; then t=$(printf '%s' "$t" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null); fi
+  fi
+  [ -n "$t" ] || t="Lane $1"
+  printf '%s' "$t"
+}
+
+cmd_publish() {
+  local dry=0 basebr="" args=() run base plan lane br tip chk body title out ghok=0 failed=0
+  NOCHECKS=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --dry-run) dry=1; shift ;;
+      --no-checks) NOCHECKS=1; shift ;;
+      --base) [ $# -ge 2 ] || die "--base needs a branch"; basebr=$2; shift 2 ;;
+      -*) die "usage: publish [--dry-run] [--no-checks] [--base BRANCH] [LANE...]" ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  need_main_worktree; load_order
+  select_lanes ${args[@]+"${args[@]}"}
+  run=$(state_get run); base=$(state_get base); plan=$(state_get plan)
+  [ -n "$basebr" ] || basebr=$(state_get branch)
+  [ -n "$basebr" ] || die "the run started on a detached HEAD; pass --base BRANCH (the branch the PRs target)"
+  case $basebr in -*) die "invalid --base '$basebr'" ;; esac
+  g check-ref-format --branch "$basebr" >/dev/null 2>&1 || die "invalid --base '$basebr'"
+  g remote get-url origin >/dev/null 2>&1 || die "no git remote named origin; add one first"
+  if ! chk=$(check_lanes "${SEL[@]}" 2>&1); then
+    printf '%s\n' "$chk" >&2
+    die "refusing to publish: check failed (see above)"
+  fi
+  for lane in "${SEL[@]}"; do
+    if lane_dirty "$lane"; then die "refusing to publish: lane $lane has uncommitted or untracked changes; commit them in the lane first"; fi
+  done
+  [ "$NOCHECKS" -eq 0 ] || nochecks_warning
+  if command -v gh >/dev/null 2>&1 && (cd "$TOP" && gh auth status) >/dev/null 2>&1; then ghok=1; fi
+  [ "$dry" -eq 0 ] || echo "dry run: nothing is pushed or opened, and checks are not run"
+  for lane in "${SEL[@]}"; do
+    br="factory/$run/$lane"
+    tip=$(g rev-parse --verify "refs/heads/$br^{commit}") || die "cannot read $br"
+    if [ "$tip" = "$base" ]; then echo "skip $lane (no commits beyond the base)"; continue; fi
+    if [ "$dry" -eq 1 ]; then GATE_CHECK="not run (dry run)"; else gate_checks "$lane" "$base" || true; fi
+    gate_tier "$base" "refs/heads/$br"
+    title=$(lane_title "$lane")
+    body="Lane \`$lane\` of factory-lanes run $run (plan \`${plan:-?}\`), opened as a draft by scripts/factory-lanes.sh publish.
+
+- Checks: $(gate_check_desc)
+- Risk tier: $GATE_TIER (review: $GATE_REVIEW)
+- Base: \`$basebr\` at ${base:0:12}
+
+Review before merging. A T3 lane needs a human reviewer."
+    echo "lane $lane: checks $(gate_check_desc), tier $GATE_TIER (review: $GATE_REVIEW)"
+    if [ "$dry" -eq 1 ]; then
+      echo "  would push: git push -u origin $br"
+      if [ "$ghok" -eq 1 ]; then echo "  would open a draft PR $br -> $basebr titled: $title"
+      else echo "  gh is not installed or not signed in: would push only"; fi
+      continue
+    fi
+    if out=$(g push -u origin "refs/heads/$br:refs/heads/$br" < /dev/null 2>&1); then
+      echo "  pushed $br to origin"
+    else
+      echo "  push failed for $br (never forced):"; printf '%s\n' "$out" | sed 's/^/  | /'; failed=1; continue
+    fi
+    if [ "$ghok" -eq 0 ]; then echo "  gh is not installed or not signed in: open a draft PR for $br by hand"; continue; fi
+    # -f sends title and body as plain strings (never read as @file); only draft is typed
+    if out=$(cd "$TOP" && gh api "repos/{owner}/{repo}/pulls" -X POST -F draft=true -f "title=$title" -f "head=$br" -f "base=$basebr" -f "body=$body" --jq .html_url < /dev/null 2>&1); then
+      echo "  opened draft PR: $out"
+    else
+      echo "  gh could not open the PR for $br:"; printf '%s\n' "$out" | sed 's/^/  | /'; failed=1
+    fi
+  done
+  [ "$failed" -eq 0 ] || exit 1
+  [ "$dry" -eq 1 ] || echo "publish OK"
 }
 
 cmd_clean() {
@@ -477,7 +791,7 @@ take_run_lock() {
 # Runs as a background job under set -m, so it leads its own process group. Setup first, then
 # the runner, both with cwd = the lane worktree and stdin from /dev/null. Writes "phase rc" to
 # $RES/<lane>.rc (via rename, so the file is the lane's done marker).
-SETUP_ARGV=(); RUN_ARGS=(); RES=""; LOGS=""
+SETUPS=(); RUN_ARGS=(); RES=""; LOGS=""
 lane_job() { # lane worktree taskfile
   local lane=$1 wt=$2 task=$3 rc
   set +m
@@ -485,11 +799,15 @@ lane_job() { # lane worktree taskfile
   # a caller's GIT_DIR or GIT_WORK_TREE would point every lane at one checkout
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
   cd "$wt" || { lane_mark "$lane" setup 1; exit 1; }
-  if [ "${#SETUP_ARGV[@]}" -gt 0 ]; then
+  local s argv
+  for s in ${SETUPS[@]+"${SETUPS[@]}"}; do
+    # validated plain command; set -f is on and it holds no tabs or newlines
+    # shellcheck disable=SC2206
+    argv=($s)
     # env: always an executable from PATH, never a shell function or builtin
-    env -- "${SETUP_ARGV[@]}" < /dev/null > "$LOGS/$lane.setup.log" 2>&1; rc=$?
+    env -- "${argv[@]}" < /dev/null >> "$LOGS/$lane.setup.log" 2>&1; rc=$?
     if [ "$rc" -ne 0 ]; then lane_mark "$lane" setup "$rc"; exit "$rc"; fi
-  fi
+  done
   bash "$RSNAP" "${RUN_ARGS[@]}" --task-file "$task" < /dev/null > "$LOGS/$lane.run.log" 2>&1; rc=$?
   lane_mark "$lane" run "$rc"
   exit "$rc"
@@ -521,14 +839,26 @@ stage_task() {
   fi
 }
 
-PIDS=(); STATE=(); TASKSHA=(); INTR=0; SIG=""
+# Same rule as factory-run --allow-cmd: one plain command, split on spaces, run as argv (never eval).
+plain_cmd() { # option value
+  local o=$1 v=$2
+  case $v in *[!A-Za-z0-9_./:=@%+\ -]*) die "$o must be one plain command: letters, digits, spaces and _ . / : = @ % + - only (no * ; & | \$ \` < > ( ) quotes, commas or newlines)" ;; esac
+  # shellcheck disable=SC2086 # set -f is on (no globbing) and the value holds no tabs or newlines
+  set -- $v
+  [ $# -gt 0 ] || die "$o is blank"
+  case $1 in *=*) die "a $o command cannot start with VAR=value (environment assignments are not supported)" ;; esac
+}
+
+PIDS=(); STATE=(); TASKSHA=(); INTR=0; SIG=""; RERUN_LANE=""; RERUN_YES=0
 cmd_run() {
-  local tool="" par=4 setup="" turns="" usd="" min="" high=0 dry=0 grace=${OPEN_FACTORY_LANES_GRACE:-75}
+  local tool="" par=4 turns="" usd="" min="" high=0 dry=0 grace=${OPEN_FACTORY_LANES_GRACE:-75} allow=() c
+  SETUPS=()
   while [ $# -gt 0 ]; do
     case $1 in
       --tool) [ $# -ge 2 ] || die "--tool needs a value"; tool=$2; shift 2 ;;
       --max-parallel) [ $# -ge 2 ] || die "--max-parallel needs a value"; par=$2; shift 2 ;;
-      --setup) [ $# -ge 2 ] || die "--setup needs a value"; setup=$2; shift 2 ;;
+      --setup) [ $# -ge 2 ] || die "--setup needs a value"; SETUPS+=("$2"); shift 2 ;;
+      --allow-cmd) [ $# -ge 2 ] || die "--allow-cmd needs a value"; allow+=("$2"); shift 2 ;;
       --max-turns) [ $# -ge 2 ] || die "--max-turns needs a value"; turns=$2; shift 2 ;;
       --max-budget-usd) [ $# -ge 2 ] || die "--max-budget-usd needs a value"; usd=$2; shift 2 ;;
       --timeout-min) [ $# -ge 2 ] || die "--timeout-min needs a value"; min=$2; shift 2 ;;
@@ -540,17 +870,11 @@ cmd_run() {
   case $tool in claude|codex|gemini) ;; '') die "run: --tool claude|codex|gemini is required" ;; *) die "run: unknown tool '$tool'" ;; esac
   isint "$par" && [ "$par" -le "$MAXLANES" ] || die "--max-parallel must be 1 to $MAXLANES"
   case $grace in ''|*[!0-9]*) die "OPEN_FACTORY_LANES_GRACE must be a whole number of seconds" ;; esac
-  # same rule as factory-run --allow-cmd: one plain command, split on spaces, run as argv (never eval)
-  SETUP_ARGV=()
-  if [ -n "$setup" ]; then
-    case $setup in *[!A-Za-z0-9_./:=@%+\ -]*) die "--setup must be one plain command: letters, digits, spaces and _ . / : = @ % + - only (no * ; & | \$ \` < > ( ) quotes or newlines)" ;; esac
-    # shellcheck disable=SC2206 # set -f is on (no globbing) and the value holds no tabs or newlines
-    SETUP_ARGV=($setup)
-    [ "${#SETUP_ARGV[@]}" -gt 0 ] || die "--setup is blank"
-    case ${SETUP_ARGV[0]} in *=*) die "--setup cannot start with VAR=value (environment assignments are not supported)" ;; esac
-  fi
+  for c in ${SETUPS[@]+"${SETUPS[@]}"}; do plain_cmd --setup "$c"; done
+  for c in ${allow[@]+"${allow[@]}"}; do plain_cmd --allow-cmd "$c"; done
 
   need_main_worktree; load_order
+  if [ -n "$RERUN_LANE" ]; then select_lanes "$RERUN_LANE"; LANES=("${SEL[@]}"); fi
   # private dir outside the repo: runner snapshot, per-lane task copies (tasks/), lane results (res/)
   PRIV=$(mktemp -d "${TMPDIR:-/tmp}/factory-lanes-run.XXXXXX") || die "mktemp failed"
   chmod 700 "$PRIV" || die "cannot chmod $PRIV"
@@ -575,6 +899,17 @@ cmd_run() {
     head=$(g -C "$wt" symbolic-ref -q HEAD) || die "lane $lane: worktree HEAD is detached; it must be on $br"
     [ "$head" = "$br" ] || die "lane $lane: worktree is on $head, not on $br"
   done
+  local rbase rtip rwork=0
+  if [ -n "$RERUN_LANE" ]; then
+    rbase=$(state_get base); rtip=$(g rev-parse --verify "refs/heads/factory/$run/$RERUN_LANE^{commit}") || die "cannot read lane $RERUN_LANE's branch"
+    if [ "$rtip" != "$rbase" ] && is_ancestor "$rtip" HEAD; then
+      die "lane $RERUN_LANE is already merged into HEAD; rerunning it would fork its history. Start a new run for more work"
+    fi
+    { [ "$rtip" != "$rbase" ] || lane_dirty "$RERUN_LANE"; } && rwork=1
+    if [ "$rwork" -eq 1 ] && [ "$RERUN_YES" -eq 0 ] && [ "$dry" -eq 0 ]; then
+      die "rerun resets lane $RERUN_LANE to the run's base, discarding its commits and uncommitted changes; pass --yes"
+    fi
+  fi
   # the product is compared raw; %.2f is only for display
   total=$(awk -v u="$usd" -v n="$n" 'BEGIN{printf "%.2f", u*n}')
   over=$(awk -v u="$usd" -v n="$n" -v m="$max_usd" 'BEGIN{print ((u*n > m+0) ? 1 : 0)}')
@@ -596,18 +931,28 @@ cmd_run() {
   fi
   RUN_ARGS=(--tool "$tool" --max-turns "$turns" --max-budget-usd "$usd" --timeout-min "$min")
   [ "$high" -eq 0 ] || RUN_ARGS+=(--allow-high)
+  for c in ${allow[@]+"${allow[@]}"}; do RUN_ARGS+=(--allow-cmd "$c"); done
 
   if [ "$dry" -eq 1 ]; then
     echo "dry run: nothing is executed"
+    [ -z "$RERUN_LANE" ] || echo "rerun: would reset lane $RERUN_LANE to the run's base $(state_get base)$([ "$rwork" -eq 0 ] || echo ', discarding its work (needs --yes)')"
     for lane in "${LANES[@]}"; do
       printf 'lane %s (cwd %s):\n' "$lane" "$LDIR/$lane"
-      [ "${#SETUP_ARGV[@]}" -eq 0 ] || echo "  setup: $(qcmd "${SETUP_ARGV[@]}")"
+      for c in ${SETUPS[@]+"${SETUPS[@]}"}; do
+        # shellcheck disable=SC2086
+        echo "  setup: $(qcmd $c)"
+      done
       echo "  run:   bash factory-run.sh $(qcmd "${RUN_ARGS[@]}") --task-file <private copy of $SD/$lane.task.md>"
     done
     return 0
   fi
   command -v jq >/dev/null 2>&1 || die "jq not found (factory-run needs it too)"
   take_run_lock
+  if [ -n "$RERUN_LANE" ]; then
+    g -C "$LDIR/$RERUN_LANE" reset -q --hard "$rbase" || die "cannot reset lane $RERUN_LANE"
+    g -C "$LDIR/$RERUN_LANE" clean -fdq || die "cannot clean lane $RERUN_LANE"
+    echo "rerun: reset lane $RERUN_LANE to $rbase"
+  fi
 
   # each task's sha256 now; each lane gets a fresh copy, checked against it, just before it starts
   TASKSHA=()
@@ -675,7 +1020,7 @@ cmd_run() {
   local rc=$SUMMARY_RC
   if [ "$INTR" -eq 1 ]; then case $SIG in INT) rc=130 ;; HUP) rc=129 ;; *) rc=143 ;; esac; fi
   echo "logs: $LOGS"
-  echo "run never merges. Next: review each lane, then bash scripts/factory-lanes.sh check, then merge"
+  echo "run never merges. Next: review each lane, then bash scripts/factory-lanes.sh check, then merge (or publish)"
   return "$rc"
 }
 
@@ -713,13 +1058,27 @@ lanes_summary() {
   done
 }
 
+cmd_rerun() {
+  local lane=${1-} a args=()
+  case $lane in ''|-*) die "usage: rerun LANE [--yes] --tool T [run options]" ;; esac
+  shift
+  for a in "$@"; do
+    if [ "$a" = --yes ]; then RERUN_YES=1; else args+=("$a"); fi
+  done
+  RERUN_LANE=$lane
+  cmd_run ${args[@]+"${args[@]}"}
+}
+
 cmd=${1-}; [ $# -gt 0 ] && shift
 case $cmd in
   plan) cmd_plan "$@" ;;
   start) cmd_start "$@" ;;
   run) cmd_run "$@" ;;
+  rerun) cmd_rerun "$@" ;;
+  publish) cmd_publish "$@" ;;
+  drop) cmd_drop "$@" ;;
   check) cmd_check "$@" ;;
   merge) cmd_merge "$@" ;;
   clean) cmd_clean "$@" ;;
-  *) echo "usage: factory-lanes.sh plan [--tasks DIR] FILE | start [--tasks DIR] FILE | run --tool claude|codex|gemini [--max-parallel N] [--setup 'CMD'] [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--dry-run] | check | merge | clean [--force]" >&2; exit 2 ;;
+  *) echo "usage: factory-lanes.sh plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] FILE | run --tool claude|codex|gemini [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--accept-t3 LANE]... [--into-default] [LANE...] | publish [--dry-run] [--no-checks] [--base BRANCH] [LANE...] | drop LANE --yes | clean [--force]" >&2; exit 2 ;;
 esac

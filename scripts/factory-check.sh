@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 # Tool-neutral Open Factory gate: works from any shell, CI or git hook, with or without an agent tool.
-# Usage: scripts/factory-check.sh [--staged|--all|--changed [BASE]] [--quick] [--max-allow N] [--install-hook]
+# Usage: scripts/factory-check.sh [--staged|--all|--changed [BASE]] [--quick] [--max-allow N] [--require-checks] [--install-hook]
 #   --all (default)  check every line of every tracked and untracked Rust file
 #   --staged         check only files staged for commit (for a pre-commit hook)
 #   --changed [BASE] check only lines changed since the merge-base with BASE (default origin/main, main or master), plus
 #                    uncommitted and untracked files: for repos with old panics you have not cleaned up yet (use in CI)
-#   --quick          skip clippy (fmt and the panic scan still run)
+#   --quick          skip clippy and the slow stack checks (tests, mvn verify, gradle check); the skipped checks are printed
 #   --max-allow N    fail if the project holds more than N `factory:allow-panic` markers
+#   --require-checks exit 1 when no check actually ran, stack checks were skipped, or stack detection was incomplete (cap, skipped dirs, symlinked manifests) (default: print NOTHING CHECKED / WARNING and exit 0)
 #   --install-hook   write .git/hooks/pre-commit that runs `--staged --quick` (never overwrites an existing hook)
 # --changed and --staged scope only the panic scan; fmt and clippy always cover the whole workspace (use --quick to skip clippy).
 #   In CI, --changed needs history back to the base (fetch-depth: 0); on pushes to main use --changed HEAD^.
 # Checks: production panics in Rust (same scanner the agent hooks use; markers need a reason),
 # `cargo fmt --check` and `cargo clippy -D warnings` (the workspace `[workspace.lints.clippy]` table is the real gate).
 set -u
-mode=all; quick=0; maxallow=""; base=""
+mode=all; quick=0; maxallow=""; base=""; reqchecks=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --staged) mode=staged;; --all) mode=all;; --quick) quick=1;;
+    --staged) mode=staged;; --all) mode=all;; --quick) quick=1;; --require-checks) reqchecks=1;;
     --changed) mode=changed; case "${2:-}" in ''|-*) ;; *) base="$2"; shift;; esac;;
     --max-allow) maxallow="${2:-}"; case "$maxallow" in ''|*[!0-9]*) echo "--max-allow needs a number" >&2; exit 1;; esac; shift;;
     --install-hook)
@@ -29,7 +30,7 @@ while [ $# -gt 0 ]; do
       # shellcheck disable=SC2016  # the $(...) is meant to be literal in the generated hook
       printf '#!/usr/bin/env bash\ncd "$(git rev-parse --show-toplevel)"/%q && exec bash scripts/factory-check.sh --staged --quick\n' "${prefix:-.}" > "$hook"
       chmod +x "$hook"; echo "installed $hook"; exit 0;;
-    -h|--help) sed -n 2,10p "$0"; exit 0;;
+    -h|--help) sed -n 2,12p "$0"; exit 0;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac; shift
 done
@@ -40,7 +41,7 @@ for d in "$here/../.claude/hooks" "$here/../.agents/hooks" "$PWD/.claude/hooks" 
 [ -n "$hd" ] || { echo "factory-check: rust-panic-check.sh not found (install the kit first)" >&2; exit 1; }
 root=$PWD   # the project is the directory you run from (a subdirectory of a repo works)
 export CLAUDE_PROJECT_DIR="$root"
-fail=0
+fail=0; ran=0; stkmissing=0
 unset OPEN_FACTORY_FULL_SCAN OPEN_FACTORY_DIFF_BASE   # never inherit scan scope from the caller
 # The agent hook only flags changed lines (so old code never blocks an agent). As a gate, --all means everything,
 # --changed means lines changed since the base, --staged means lines changed since HEAD.
@@ -71,18 +72,65 @@ while IFS= read -r f; do
   n=$((n+1))
 done <<< "$rs"
 echo "scanned $n Rust file(s)"
+[ "$n" -gt 0 ] && ran=1
 markers=$(printf '%s\n' "$rs" | while IFS= read -r f; do [ -f "$f" ] && grep -H 'factory:allow-panic' "$f"; done 2>/dev/null | wc -l | tr -d ' ')
 echo "allow-panic markers: $markers"
 if [ -n "$maxallow" ] && [ "$markers" -gt "$maxallow" ]; then echo "FAIL: $markers allow-panic markers exceed --max-allow $maxallow" >&2; fail=1; fi
 
 if [ -f Cargo.toml ] && command -v cargo >/dev/null && [ -n "$rs" ]; then
-  echo "== cargo fmt"; cargo fmt --all -- --check >&2 || fail=1
-  if [ "$quick" = 0 ]; then echo "== cargo clippy"; cargo clippy --workspace --all-targets -- -D warnings >&2 || fail=1; fi
+  ran=1; echo "== cargo fmt"; cargo fmt --all -- --check >&2 || fail=1
+  if [ "$quick" = 0 ]; then echo "== cargo clippy"; cargo clippy --workspace --all-targets -- -D warnings >&2 || fail=1; else qskip="rust-clippy"; fi
 elif [ -f Cargo.toml ] && [ -n "$rs" ]; then echo "FAIL: Cargo.toml present but cargo is not installed, so fmt and clippy did not run" >&2; fail=1
 else echo "== cargo checks skipped (no Cargo.toml or no Rust files)"; fi
+# The Rust gate is root-only; say loudly when a nested Cargo.toml is therefore not covered.
+if [ ! -f Cargo.toml ]; then
+  find . -maxdepth 3 \( -name node_modules -o -name .git -o -name target -o -name vendor -o -name dist -o -name build -o -name .venv -o -name .factory \) -prune -o -type f -name Cargo.toml -print 2>/dev/null | sed 's#^\./##; s#/[^/]*$##' | LC_ALL=C sort -u | head -12 |
+    while IFS= read -r cd_; do echo "factory-check: WARNING found Cargo.toml in $cd_, not checked by the Rust gate" >&2; done
+fi
+nstack=0; qskip=${qskip:-}
+stk="$here/factory-stack.sh"
+if [ -f "$stk" ]; then
+  stkargs="--no-rust"; [ "$quick" = 1 ] && stkargs="--no-rust --quick"
+  # shellcheck disable=SC2086  # fixed flags, word splitting intended
+  rcflag=""; [ "$reqchecks" = 1 ] && rcflag="--require-complete"
+  rows=$(bash "$stk" --list $stkargs $rcflag); src=$?
+  if [ "$src" = 3 ]; then echo "FAIL: stack detection incomplete (--require-checks): projects were skipped or dropped, see warnings" >&2; fail=1
+  elif [ "$src" != 0 ]; then echo "FAIL: factory-stack.sh could not read its configuration" >&2; fail=1; rows=""; fi
+  if [ "$quick" = 1 ]; then
+    allrows=$(bash "$stk" --list --no-rust 2>/dev/null | cut -f2) || allrows=""
+    keptrows=$(printf '%s\n' "$rows" | cut -f2)
+    for nmx in $allrows; do case " $(printf '%s ' $keptrows)" in *" $nmx "*) ;; *) qskip="${qskip:+$qskip, }$nmx";; esac; done
+  fi
+  if [ -n "$rows" ]; then
+    nstack=$(printf '%s\n' "$rows" | wc -l | tr -d ' ')
+    echo "== stacks ($nstack check(s))"
+    ran=1
+    # shellcheck disable=SC2086
+    bash "$stk" --run $stkargs || fail=1
+  fi
+else
+  stkmissing=1
+  echo "factory-check: WARNING stack checks skipped (scripts/factory-stack.sh not installed)" >&2
+  [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks: stack checks did not run)" >&2; fail=1; }
+fi
+[ -n "$qskip" ] && echo "factory-check: --quick skipped: $qskip"
 if [ -f scripts/factory-memory.py ] && [ -d .factory/memory ]; then
   echo "== project memory"
   if command -v python3 >/dev/null; then python3 -I scripts/factory-memory.py check >&2 || fail=1; else echo "FAIL: python3 missing, lessons were not checked" >&2; fail=1; fi
 fi
-[ "$fail" = 0 ] && echo "factory-check: ok" || echo "factory-check: FAILED" >&2
+if [ "$ran" = 0 ]; then
+  if [ -n "$qskip" ]; then echo "factory-check: NOTHING CHECKED (--quick skipped every detected check: $qskip)"
+  elif [ ! -f Cargo.toml ] && [ "$nstack" = 0 ]; then echo "factory-check: NOTHING CHECKED (no supported stack detected)"
+  else echo "factory-check: NOTHING CHECKED (no check ran: no Rust files in scope and no stack checks)"; fi
+  if [ ! -f Cargo.toml ] && [ "$nstack" = 0 ] && [ -z "$qskip" ]; then
+    srcn=$(find . -maxdepth 4 \( -name node_modules -o -name .git -o -name target -o -name vendor -o -name dist -o -name build -o -name .venv -o -name .factory -o -name .claude -o -name .agents \) -prune -o -type f \( -name '*.py' -o -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.go' -o -name '*.java' -o -name '*.rb' -o -name '*.php' -o -name '*.c' -o -name '*.cpp' -o -name '*.cs' \) -print 2>/dev/null | head -1)
+    if [ -n "$srcn" ]; then
+      echo "factory-check: HINT source files were found but no checks are configured. To add your own, run:"
+      echo "  bash scripts/factory-stack.sh --init     # writes a commented .factory/stack.conf"
+      echo "then add lines like:   test=npm test    or    lint=ruff check .    or    web-test=cd web && npm test"
+    fi
+  fi
+  [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks)" >&2; fail=1; }
+elif [ "$fail" = 0 ] && [ "$stkmissing" = 0 ]; then echo "factory-check: ok"; fi
+[ "$fail" = 0 ] || echo "factory-check: FAILED" >&2
 exit "$fail"

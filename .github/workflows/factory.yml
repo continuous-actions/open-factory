@@ -178,7 +178,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: postgres
         ports:
-          - 5432:5432
+          - 127.0.0.1:5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
@@ -210,6 +210,10 @@ jobs:
           echo "/factory-out" >> .git/info/exclude
           echo "BASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # Taken right after checkout, before any install runs: installs and the agent could rewrite .git/config (filters,
+      # includes, fsmonitor, hooksPath); the install step and the post-agent step restore this copy.
+      - name: Snapshot git config right after checkout
+        run: cp .git/config "${RUNNER_TEMP}/git-config"
       - name: Snapshot the issue
         env:
           TITLE: ${{ github.event.issue.title }}
@@ -220,7 +224,7 @@ jobs:
           echo "ISSUE_FILE=${RUNNER_TEMP}/in/issue.md" >> "$GITHUB_ENV"
       # Trusted setup, before the agent starts (Codex's sandbox has no network, so this is the only time installs can
       # run): toolchains only for the stacks the allowlist job found on the base commit, then installs from that commit's
-      # lockfiles. vars.OPEN_FACTORY_SETUP: auto (default) | ignore-scripts | off. No cache is saved from this job (the
+      # lockfiles. vars.OPEN_FACTORY_SETUP: ignore-scripts (default) | auto | off. No cache is saved from this job (the
       # agent runs later in it and could poison a saved cache); setup-java restores a Gradle or Maven cache read-only.
       - name: Set up Node.js
         if: needs.allowlist.outputs.node == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
@@ -260,10 +264,11 @@ jobs:
           java-version-file: ${{ needs.allowlist.outputs.java_version_file }}
           cache: ${{ needs.allowlist.outputs.gradle == 'true' && 'gradle' || 'maven' }}
           cache-read-only: true
-      # Runs the base commit's package lifecycle scripts (postinstall, build backends, Gradle build files): code that is
-      # already on the default branch, not agent output. No secret and no token is in this step's environment, and the
-      # checkout did not persist the read-only token. Each install is best effort: a failure is a warning and is listed
-      # in setup.txt for the agent's PR description.
+      # Installs from the base commit's lockfiles. With OPEN_FACTORY_SETUP=auto this runs package lifecycle scripts, build
+      # backends and Gradle build files, i.e. every dependency's install-time code, on the runner with passwordless sudo
+      # (Codex drops sudo only when its action starts). No secret or token is passed in and the runner's command files
+      # are unset for each install, but such code can still tamper with the runner for the rest of the job: see
+      # docs/issue-to-pr.md. Each install is best effort: a failure is a warning, listed in setup.txt for the agent.
       - name: Install dependencies from the base commit's lockfiles
         if: vars.OPEN_FACTORY_SETUP != 'off'
         env:
@@ -271,24 +276,71 @@ jobs:
           MODE: ${{ vars.OPEN_FACTORY_SETUP }}
         run: |
           set -u
-          mode=${MODE:-auto}
+          mode=${MODE:-ignore-scripts}
           case "$mode" in auto|ignore-scripts) ;; *) echo "::warning::OPEN_FACTORY_SETUP='${mode}' is not auto, ignore-scripts or off: using ignore-scripts"; mode=ignore-scripts;; esac
           case "$PLAN" in *[!A-Za-z0-9\ .:/_-]*) echo "::error::unexpected character in the setup plan"; exit 1;; esac
           mkdir -p "${RUNNER_TEMP}/in"; rep="${RUNNER_TEMP}/in/setup.txt"; echo "dependency setup (${mode}) from the default branch:" > "$rep"
-          # installed dependencies are never part of the agent's commit
-          printf '%s\n' 'node_modules/' '.venv/' '.yarn/install-state.gz' >> .git/info/exclude
+          gx() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+          # installed dependencies are never part of the agent's commit: excluded in .git and in the Codex job's copy of it
+          add="${RUNNER_TEMP}/exclude.add"
+          excl() { for x in .git/info "${RUNNER_TEMP}/gitdir/info"; do if [ -d "$x" ] && [ ! -L "$x" ]; then cat -- "$add" >> "$x/exclude"; fi; done; }
+          printf '%s\n' 'node_modules/' '.venv/' '.yarn/install-state.gz' > "$add"; excl
           ign=""; if [ "$mode" = ignore-scripts ]; then ign=--ignore-scripts; fi
           export CI=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-          clean() { env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL "$@"; }
+          # no token reaches an install, and nothing an install runs can write the runner's env, path, output or state files
+          clean() { env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY "$@"; }
+          # No install may leave a process running alongside the agent. Each runs in a session of its own (setsid) with a
+          # marker in its environment; afterwards every process carrying the marker, and every process in those sessions,
+          # is killed, and the step fails if any survive. A process that clears its environment AND leaves the session
+          # escapes this check (see docs/issue-to-pr.md).
+          me=$(ps -o sid= -p $$ | tr -d ' '); left=0; n=0
+          marked() { grep -lzx -- "OPEN_FACTORY_SETUP_RUN=$1" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 | tr '\n' ' ' || true; }
+          reap() { # marker label
+            r=0; killed=0
+            while [ "$r" -lt 3 ]; do
+              pids=$(marked "$1"); [ -n "${pids// /}" ] || break
+              for p in $pids; do
+                s=$(ps -o sid= -p "$p" 2>/dev/null | tr -d ' ') || s=""
+                if [ -n "$s" ] && [ "$s" != "$me" ]; then pkill -KILL -s "$s" 2>/dev/null || true; fi
+                kill -KILL "$p" 2>/dev/null || true; killed=$((killed + 1))
+              done
+              sleep 1; r=$((r + 1))
+            done
+            if [ "$killed" -gt 0 ]; then echo "::warning::${2} left processes running; killed"; echo "killed  processes left running by ${2}" >> "$rep"; fi
+            if [ -n "$(marked "$1" | tr -d ' ')" ]; then echo "::error::${2} left processes running that could not be killed"; left=1; fi
+          }
           inst() { # kind dir command...
-            k=$1; dd=$2; shift 2
-            if (cd -- "./$dd" && clean timeout 600 "$@") < /dev/null; then echo "ok      ${k} in ${dd}: $*" >> "$rep"
-            else echo "::warning::${k} install in ${dd} failed: $*"; echo "FAILED  ${k} in ${dd}: $* (checks that need these dependencies cannot pass)" >> "$rep"; fi
+            k=$1; dd=$2; shift 2; n=$((n + 1)); mark="$$-$n"
+            if (cd -- "./$dd" && clean OPEN_FACTORY_SETUP_RUN="$mark" setsid -w timeout 600 "$@") < /dev/null; then ok=1; echo "ok      ${k} in ${dd}: $*" >> "$rep"
+            else ok=0; echo "::warning::${k} install in ${dd} failed: $*"; echo "FAILED  ${k} in ${dd}: $* (checks that need these dependencies cannot pass)" >> "$rep"; fi
+            reap "$mark" "${k} in ${dd}"
           }
           skip() { echo "skipped ${1} in ${2}: ${3}" >> "$rep"; }
+          # requirements.txt is not a lockfile: it is installed only in pip's hash-checking mode, when every requirement
+          # carries --hash and there is no option line (another index, find-links, an include or an editable install)
+          reqok() { # file; sets why
+            why=""; acc=""; nh=0
+            while IFS= read -r l || [ -n "$l" ]; do
+              l=${l%$'\r'}; l=${l//$'\t'/ }
+              case "$l" in *\\) acc="$acc${l%\\} "; continue;; esac
+              l="$acc$l"; acc=""
+              case "$l" in '#'*) l="";; esac
+              l=${l%% #*}; l="${l#"${l%%[! ]*}"}"
+              case "$l" in
+                '') ;;
+                -*) why="it has an option line (--index-url, --extra-index-url, --trusted-host, -f, -r, -c, -e and others are not followed)"; return 1;;
+                *--hash=*) t=${l// --hash=/ }; case "$t" in *" -"*) why="a requirement has options other than --hash"; return 1;; esac; nh=$((nh + 1));;
+                *) why="a requirement has no --hash (generate them with pip-compile --generate-hashes or uv pip compile --generate-hashes)"; return 1;;
+              esac
+            done < "$1"
+            if [ "$nh" -eq 0 ]; then why="it lists no requirement"; return 1; fi
+          }
           cp_on=0
           corepack_on() { [ "$cp_on" = 1 ] || { cp_on=1; command -v corepack > /dev/null && clean corepack enable; } || echo "::warning::corepack is not available: pnpm and yarn come from the runner image"; }
-          venvs=""; rootvenv=""
+          # Python environments live under RUNNER_TEMP, one per project, never in the checkout the agent can write
+          vn=0; venvs=""; rootvenv=""
+          venv() { vn=$((vn + 1)); v="${RUNNER_TEMP}/factory-venv/${vn}"; if [ "$1" = . ]; then rootvenv="$v/bin"; else venvs="$venvs $v/bin"; fi; }
+          pob=""; if [ -n "$ign" ]; then pob=--only-binary=:all:; fi
           for item in $PLAN; do
             k=${item%%:*}; dd=${item#*:}
             case "$dd" in ''|-*|/*|*..*) echo "::warning::setup plan entry ${item} skipped"; continue;; esac
@@ -299,9 +351,13 @@ jobs:
               yarn) corepack_on; inst yarn "$dd" yarn install --frozen-lockfile ${ign:+"$ign"};;
               yarn-berry) corepack_on
                 if [ -n "$ign" ]; then inst yarn "$dd" env YARN_ENABLE_SCRIPTS=false yarn install --immutable; else inst yarn "$dd" yarn install --immutable; fi;;
-              uv) if [ -n "$ign" ]; then inst uv "$dd" uv sync --frozen --no-build --no-install-project; else inst uv "$dd" uv sync --frozen; fi
-                if [ -d "$dd/.venv/bin" ]; then if [ "$dd" = . ]; then rootvenv="$PWD/.venv/bin"; else venvs="$venvs $PWD/$dd/.venv/bin"; fi; fi;;
-              pip) if [ -n "$ign" ]; then inst pip "$dd" python -m pip install --only-binary=:all: -r requirements.txt; else inst pip "$dd" python -m pip install -r requirements.txt; fi;;
+              uv) venv "$dd"
+                if [ -n "$ign" ]; then inst uv "$dd" env UV_PROJECT_ENVIRONMENT="$v" uv sync --frozen --no-build --no-install-project; else inst uv "$dd" env UV_PROJECT_ENVIRONMENT="$v" uv sync --frozen; fi;;
+              pip) if [ ! -f "$dd/requirements.txt" ] || [ -L "$dd/requirements.txt" ]; then skip pip "$dd" "requirements.txt is not a regular file"
+                elif ! reqok "$dd/requirements.txt"; then skip pip "$dd" "requirements.txt is not a lockfile and is installed only when fully hash-pinned: ${why}"
+                else venv "$dd"; inst pip "$dd" python -m venv "$v"
+                  if [ "$ok" = 1 ]; then inst pip "$dd" "$v/bin/python" -m pip install --require-hashes ${pob:+"$pob"} -r requirements.txt; fi
+                fi;;
               go) inst go "$dd" go mod download;;
               maven) if [ -n "$ign" ]; then skip maven "$dd" "ignore-scripts"; else inst maven "$dd" mvn -B -q dependency:go-offline; fi;;
               gradle) if [ -n "$ign" ]; then skip gradle "$dd" "ignore-scripts"
@@ -310,16 +366,26 @@ jobs:
               *) echo "::warning::unknown setup plan entry ${item}";;
             esac
           done
-          # uv environments go on PATH for later steps (GITHUB_PATH prepends, so the root one, added last, wins)
-          for v in $venvs $rootvenv; do echo "$v" >> "$GITHUB_PATH"; done
-          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then echo "::warning::installs changed tracked files; they will be part of the agent's diff"; fi
+          # Python environments go on PATH for later steps (GITHUB_PATH prepends, so the root one, added last, wins).
+          # Nothing under the checkout ever goes on PATH: the agent could plant a `bash` there for later trusted steps.
+          for p in $venvs $rootvenv; do
+            case "$p/" in "${GITHUB_WORKSPACE:-$PWD}"/*|"$PWD"/*) echo "::error::refusing to put ${p} (inside the checkout) on PATH"; exit 1;; esac
+            if [ -d "$p" ]; then echo "$p" >> "$GITHUB_PATH"; fi
+          done
+          # an install could have written .git/config (core.hooksPath, core.fsmonitor): restore the copy taken after checkout
+          for s in "${RUNNER_TEMP}/git-config" "${RUNNER_TEMP}/gitdir/config"; do if [ -f "$s" ]; then cp -- "$s" .git/config; fi; done
+          if [ -n "$(gx status --porcelain --untracked-files=no)" ]; then echo "::warning::installs changed tracked files; they will be part of the agent's diff"; fi
+          # files the installs left in the checkout are not the agent's work: listed (NUL-separated) for the Codex commit
+          # step, and excluded from `git add -A` as escaped literal patterns (a name with a newline is only in the list)
+          u="${RUNNER_TEMP}/setup-untracked.z"; gx ls-files -z --others --exclude-standard > "$u"; nl=$'\n'
+          while IFS= read -r -d '' f; do case "$f" in *"$nl"*) ;; *) printf '/%s\n' "$f";; esac; done < "$u" | sed 's/[][\\*?!# ]/\\&/g' > "$add"; excl
+          if [ -s "$u" ]; then echo "excluded from the commit: $(tr -cd '\000' < "$u" | wc -c | tr -d ' ') untracked file(s) the installs created" >> "$rep"; fi
           [ -n "$PLAN" ] || echo "nothing to install (no lockfile found on the default branch)" >> "$rep"
           cat "$rep"
+          if [ "$left" = 1 ]; then exit 1; fi
       - name: Expose the Postgres service
         if: vars.OPEN_FACTORY_POSTGRES == 'true'
         run: echo "DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres" >> "$GITHUB_ENV"
-      - name: Snapshot git config before the agent runs
-        run: cp .git/config "${RUNNER_TEMP}/git-config"
       - name: Run the factory on the issue
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1 (v1.0.296)
         with:
@@ -346,9 +412,11 @@ jobs:
             --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Task,${{ needs.allowlist.outputs.tools }}Bash(bash scripts/factory-check.sh *),Bash(python3 -I scripts/factory-memory.py brief *),Bash(python3 -I scripts/factory-memory.py check),Bash(git status*),Bash(git diff*),Bash(git log*),Bash(git add *),Bash(git commit *)"
       - name: Bundle and collect the result
         if: always()
+        shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
         run: |
           set -u
-          # uv environments put on PATH by the setup step live in the checkout the agent could write: system tools only
+          # system tools only: the agent could have written into directories that are on PATH (the setup step never adds the
+          # checkout, but the Claude agent runs unsandboxed), and the shell above is an absolute path for the same reason
           PATH=/usr/local/bin:/usr/bin:/bin
           # Hardened git for every command after the agent: no fsmonitor, no hooks, no submodule recursion. A nested
           # repository (sub/.git) carries its own config (core.fsmonitor) that git could run outside the agent's sandbox,
@@ -407,7 +475,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: postgres
         ports:
-          - 5432:5432
+          - 127.0.0.1:5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
@@ -439,6 +507,10 @@ jobs:
           echo "/factory-out" >> .git/info/exclude
           echo "BASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # Taken right after checkout, before any install runs. Codex is told not to commit, so later git commands use this
+      # copy of .git and ignore whatever an install or Codex wrote under .git (the install step adds its exclude lines).
+      - name: Snapshot .git right after checkout
+        run: cp -a .git "${RUNNER_TEMP}/gitdir"
       - name: Snapshot the issue
         env:
           TITLE: ${{ github.event.issue.title }}
@@ -473,7 +545,7 @@ jobs:
           PROMPT
       # Trusted setup, before the agent starts (Codex's sandbox has no network, so this is the only time installs can
       # run): toolchains only for the stacks the allowlist job found on the base commit, then installs from that commit's
-      # lockfiles. vars.OPEN_FACTORY_SETUP: auto (default) | ignore-scripts | off. No cache is saved from this job (the
+      # lockfiles. vars.OPEN_FACTORY_SETUP: ignore-scripts (default) | auto | off. No cache is saved from this job (the
       # agent runs later in it and could poison a saved cache); setup-java restores a Gradle or Maven cache read-only.
       - name: Set up Node.js
         if: needs.allowlist.outputs.node == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
@@ -513,10 +585,11 @@ jobs:
           java-version-file: ${{ needs.allowlist.outputs.java_version_file }}
           cache: ${{ needs.allowlist.outputs.gradle == 'true' && 'gradle' || 'maven' }}
           cache-read-only: true
-      # Runs the base commit's package lifecycle scripts (postinstall, build backends, Gradle build files): code that is
-      # already on the default branch, not agent output. No secret and no token is in this step's environment, and the
-      # checkout did not persist the read-only token. Each install is best effort: a failure is a warning and is listed
-      # in setup.txt for the agent's PR description.
+      # Installs from the base commit's lockfiles. With OPEN_FACTORY_SETUP=auto this runs package lifecycle scripts, build
+      # backends and Gradle build files, i.e. every dependency's install-time code, on the runner with passwordless sudo
+      # (Codex drops sudo only when its action starts). No secret or token is passed in and the runner's command files
+      # are unset for each install, but such code can still tamper with the runner for the rest of the job: see
+      # docs/issue-to-pr.md. Each install is best effort: a failure is a warning, listed in setup.txt for the agent.
       - name: Install dependencies from the base commit's lockfiles
         if: vars.OPEN_FACTORY_SETUP != 'off'
         env:
@@ -524,24 +597,71 @@ jobs:
           MODE: ${{ vars.OPEN_FACTORY_SETUP }}
         run: |
           set -u
-          mode=${MODE:-auto}
+          mode=${MODE:-ignore-scripts}
           case "$mode" in auto|ignore-scripts) ;; *) echo "::warning::OPEN_FACTORY_SETUP='${mode}' is not auto, ignore-scripts or off: using ignore-scripts"; mode=ignore-scripts;; esac
           case "$PLAN" in *[!A-Za-z0-9\ .:/_-]*) echo "::error::unexpected character in the setup plan"; exit 1;; esac
           mkdir -p "${RUNNER_TEMP}/in"; rep="${RUNNER_TEMP}/in/setup.txt"; echo "dependency setup (${mode}) from the default branch:" > "$rep"
-          # installed dependencies are never part of the agent's commit
-          printf '%s\n' 'node_modules/' '.venv/' '.yarn/install-state.gz' >> .git/info/exclude
+          gx() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+          # installed dependencies are never part of the agent's commit: excluded in .git and in the Codex job's copy of it
+          add="${RUNNER_TEMP}/exclude.add"
+          excl() { for x in .git/info "${RUNNER_TEMP}/gitdir/info"; do if [ -d "$x" ] && [ ! -L "$x" ]; then cat -- "$add" >> "$x/exclude"; fi; done; }
+          printf '%s\n' 'node_modules/' '.venv/' '.yarn/install-state.gz' > "$add"; excl
           ign=""; if [ "$mode" = ignore-scripts ]; then ign=--ignore-scripts; fi
           export CI=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-          clean() { env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL "$@"; }
+          # no token reaches an install, and nothing an install runs can write the runner's env, path, output or state files
+          clean() { env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY "$@"; }
+          # No install may leave a process running alongside the agent. Each runs in a session of its own (setsid) with a
+          # marker in its environment; afterwards every process carrying the marker, and every process in those sessions,
+          # is killed, and the step fails if any survive. A process that clears its environment AND leaves the session
+          # escapes this check (see docs/issue-to-pr.md).
+          me=$(ps -o sid= -p $$ | tr -d ' '); left=0; n=0
+          marked() { grep -lzx -- "OPEN_FACTORY_SETUP_RUN=$1" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 | tr '\n' ' ' || true; }
+          reap() { # marker label
+            r=0; killed=0
+            while [ "$r" -lt 3 ]; do
+              pids=$(marked "$1"); [ -n "${pids// /}" ] || break
+              for p in $pids; do
+                s=$(ps -o sid= -p "$p" 2>/dev/null | tr -d ' ') || s=""
+                if [ -n "$s" ] && [ "$s" != "$me" ]; then pkill -KILL -s "$s" 2>/dev/null || true; fi
+                kill -KILL "$p" 2>/dev/null || true; killed=$((killed + 1))
+              done
+              sleep 1; r=$((r + 1))
+            done
+            if [ "$killed" -gt 0 ]; then echo "::warning::${2} left processes running; killed"; echo "killed  processes left running by ${2}" >> "$rep"; fi
+            if [ -n "$(marked "$1" | tr -d ' ')" ]; then echo "::error::${2} left processes running that could not be killed"; left=1; fi
+          }
           inst() { # kind dir command...
-            k=$1; dd=$2; shift 2
-            if (cd -- "./$dd" && clean timeout 600 "$@") < /dev/null; then echo "ok      ${k} in ${dd}: $*" >> "$rep"
-            else echo "::warning::${k} install in ${dd} failed: $*"; echo "FAILED  ${k} in ${dd}: $* (checks that need these dependencies cannot pass)" >> "$rep"; fi
+            k=$1; dd=$2; shift 2; n=$((n + 1)); mark="$$-$n"
+            if (cd -- "./$dd" && clean OPEN_FACTORY_SETUP_RUN="$mark" setsid -w timeout 600 "$@") < /dev/null; then ok=1; echo "ok      ${k} in ${dd}: $*" >> "$rep"
+            else ok=0; echo "::warning::${k} install in ${dd} failed: $*"; echo "FAILED  ${k} in ${dd}: $* (checks that need these dependencies cannot pass)" >> "$rep"; fi
+            reap "$mark" "${k} in ${dd}"
           }
           skip() { echo "skipped ${1} in ${2}: ${3}" >> "$rep"; }
+          # requirements.txt is not a lockfile: it is installed only in pip's hash-checking mode, when every requirement
+          # carries --hash and there is no option line (another index, find-links, an include or an editable install)
+          reqok() { # file; sets why
+            why=""; acc=""; nh=0
+            while IFS= read -r l || [ -n "$l" ]; do
+              l=${l%$'\r'}; l=${l//$'\t'/ }
+              case "$l" in *\\) acc="$acc${l%\\} "; continue;; esac
+              l="$acc$l"; acc=""
+              case "$l" in '#'*) l="";; esac
+              l=${l%% #*}; l="${l#"${l%%[! ]*}"}"
+              case "$l" in
+                '') ;;
+                -*) why="it has an option line (--index-url, --extra-index-url, --trusted-host, -f, -r, -c, -e and others are not followed)"; return 1;;
+                *--hash=*) t=${l// --hash=/ }; case "$t" in *" -"*) why="a requirement has options other than --hash"; return 1;; esac; nh=$((nh + 1));;
+                *) why="a requirement has no --hash (generate them with pip-compile --generate-hashes or uv pip compile --generate-hashes)"; return 1;;
+              esac
+            done < "$1"
+            if [ "$nh" -eq 0 ]; then why="it lists no requirement"; return 1; fi
+          }
           cp_on=0
           corepack_on() { [ "$cp_on" = 1 ] || { cp_on=1; command -v corepack > /dev/null && clean corepack enable; } || echo "::warning::corepack is not available: pnpm and yarn come from the runner image"; }
-          venvs=""; rootvenv=""
+          # Python environments live under RUNNER_TEMP, one per project, never in the checkout the agent can write
+          vn=0; venvs=""; rootvenv=""
+          venv() { vn=$((vn + 1)); v="${RUNNER_TEMP}/factory-venv/${vn}"; if [ "$1" = . ]; then rootvenv="$v/bin"; else venvs="$venvs $v/bin"; fi; }
+          pob=""; if [ -n "$ign" ]; then pob=--only-binary=:all:; fi
           for item in $PLAN; do
             k=${item%%:*}; dd=${item#*:}
             case "$dd" in ''|-*|/*|*..*) echo "::warning::setup plan entry ${item} skipped"; continue;; esac
@@ -552,9 +672,13 @@ jobs:
               yarn) corepack_on; inst yarn "$dd" yarn install --frozen-lockfile ${ign:+"$ign"};;
               yarn-berry) corepack_on
                 if [ -n "$ign" ]; then inst yarn "$dd" env YARN_ENABLE_SCRIPTS=false yarn install --immutable; else inst yarn "$dd" yarn install --immutable; fi;;
-              uv) if [ -n "$ign" ]; then inst uv "$dd" uv sync --frozen --no-build --no-install-project; else inst uv "$dd" uv sync --frozen; fi
-                if [ -d "$dd/.venv/bin" ]; then if [ "$dd" = . ]; then rootvenv="$PWD/.venv/bin"; else venvs="$venvs $PWD/$dd/.venv/bin"; fi; fi;;
-              pip) if [ -n "$ign" ]; then inst pip "$dd" python -m pip install --only-binary=:all: -r requirements.txt; else inst pip "$dd" python -m pip install -r requirements.txt; fi;;
+              uv) venv "$dd"
+                if [ -n "$ign" ]; then inst uv "$dd" env UV_PROJECT_ENVIRONMENT="$v" uv sync --frozen --no-build --no-install-project; else inst uv "$dd" env UV_PROJECT_ENVIRONMENT="$v" uv sync --frozen; fi;;
+              pip) if [ ! -f "$dd/requirements.txt" ] || [ -L "$dd/requirements.txt" ]; then skip pip "$dd" "requirements.txt is not a regular file"
+                elif ! reqok "$dd/requirements.txt"; then skip pip "$dd" "requirements.txt is not a lockfile and is installed only when fully hash-pinned: ${why}"
+                else venv "$dd"; inst pip "$dd" python -m venv "$v"
+                  if [ "$ok" = 1 ]; then inst pip "$dd" "$v/bin/python" -m pip install --require-hashes ${pob:+"$pob"} -r requirements.txt; fi
+                fi;;
               go) inst go "$dd" go mod download;;
               maven) if [ -n "$ign" ]; then skip maven "$dd" "ignore-scripts"; else inst maven "$dd" mvn -B -q dependency:go-offline; fi;;
               gradle) if [ -n "$ign" ]; then skip gradle "$dd" "ignore-scripts"
@@ -563,17 +687,26 @@ jobs:
               *) echo "::warning::unknown setup plan entry ${item}";;
             esac
           done
-          # uv environments go on PATH for later steps (GITHUB_PATH prepends, so the root one, added last, wins)
-          for v in $venvs $rootvenv; do echo "$v" >> "$GITHUB_PATH"; done
-          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then echo "::warning::installs changed tracked files; they will be part of the agent's diff"; fi
+          # Python environments go on PATH for later steps (GITHUB_PATH prepends, so the root one, added last, wins).
+          # Nothing under the checkout ever goes on PATH: the agent could plant a `bash` there for later trusted steps.
+          for p in $venvs $rootvenv; do
+            case "$p/" in "${GITHUB_WORKSPACE:-$PWD}"/*|"$PWD"/*) echo "::error::refusing to put ${p} (inside the checkout) on PATH"; exit 1;; esac
+            if [ -d "$p" ]; then echo "$p" >> "$GITHUB_PATH"; fi
+          done
+          # an install could have written .git/config (core.hooksPath, core.fsmonitor): restore the copy taken after checkout
+          for s in "${RUNNER_TEMP}/git-config" "${RUNNER_TEMP}/gitdir/config"; do if [ -f "$s" ]; then cp -- "$s" .git/config; fi; done
+          if [ -n "$(gx status --porcelain --untracked-files=no)" ]; then echo "::warning::installs changed tracked files; they will be part of the agent's diff"; fi
+          # files the installs left in the checkout are not the agent's work: listed (NUL-separated) for the Codex commit
+          # step, and excluded from `git add -A` as escaped literal patterns (a name with a newline is only in the list)
+          u="${RUNNER_TEMP}/setup-untracked.z"; gx ls-files -z --others --exclude-standard > "$u"; nl=$'\n'
+          while IFS= read -r -d '' f; do case "$f" in *"$nl"*) ;; *) printf '/%s\n' "$f";; esac; done < "$u" | sed 's/[][\\*?!# ]/\\&/g' > "$add"; excl
+          if [ -s "$u" ]; then echo "excluded from the commit: $(tr -cd '\000' < "$u" | wc -c | tr -d ' ') untracked file(s) the installs created" >> "$rep"; fi
           [ -n "$PLAN" ] || echo "nothing to install (no lockfile found on the default branch)" >> "$rep"
           cat "$rep"
+          if [ "$left" = 1 ]; then exit 1; fi
       - name: Expose the Postgres service
         if: vars.OPEN_FACTORY_POSTGRES == 'true'
         run: echo "DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres" >> "$GITHUB_ENV"
-      # Codex is told not to commit, so later git commands use this copy of .git and ignore whatever it wrote under .git
-      - name: Snapshot .git before the agent runs
-        run: cp -a .git "${RUNNER_TEMP}/gitdir"
       - name: Run the factory on the issue (Codex)
         # openai/codex-action v1.14; full commit SHA checked with `git ls-remote --tags` on 2026-12-07.
         uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec
@@ -587,13 +720,15 @@ jobs:
       # so no config, hook or object Codex wrote under .git is used.
       - name: Commit, bundle and collect the result
         if: always()
+        shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
         env:
           N: ${{ github.event.issue.number }}
           GIT_DIR: ${{ runner.temp }}/gitdir
           GIT_WORK_TREE: ${{ github.workspace }}
         run: |
           set -u
-          # uv environments put on PATH by the setup step live in the checkout the agent could write: system tools only
+          # system tools only: the agent could have written into directories that are on PATH (the setup step never adds the
+          # checkout, but the Claude agent runs unsandboxed), and the shell above is an absolute path for the same reason
           PATH=/usr/local/bin:/usr/bin:/bin
           # Hardened git for every command after the agent: no fsmonitor, no hooks, no submodule recursion. A nested
           # repository (sub/.git) carries its own config (core.fsmonitor) that git could run outside the agent's sandbox,
@@ -602,6 +737,9 @@ jobs:
           nested=$(find . -mindepth 2 -name .git -not -path './.git/*' -print -quit)
           if [ -n "$nested" ]; then echo "::error::nested git repository at ${nested}; not bundled"; exit 1; fi
           gs add -A
+          # files the installs left in the checkout (recorded right after setup) are not Codex's work
+          u="${RUNNER_TEMP}/setup-untracked.z"
+          if [ -f "$u" ] && [ ! -L "$u" ] && [ -s "$u" ]; then gs --literal-pathspecs reset -q --pathspec-from-file="$u" --pathspec-file-nul; fi
           if ! gs diff --cached --quiet --ignore-submodules=all; then gs commit -q -m "factory: work on issue #${N}"; fi
           # upload-artifact follows symlinks, so only verified regular files, size-capped, go into a fresh directory
           # outside the checkout, created after the agent ran; only that directory is uploaded.

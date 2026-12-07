@@ -25,9 +25,9 @@ setup() { # job: a checkout at BASE_SHA plus the job's own pre-agent snapshot st
 }
 post() { # job -> runs the post-agent step as the runner would (bash -e), returns its status
   if [ "$1" = codex ]; then
-    (cd "$d/ws" && RUNNER_TEMP="$d/rt" BASE_SHA="$BASE_SHA" N=7 GIT_DIR="$d/rt/gitdir" GIT_WORK_TREE="$d/ws" bash -e "$d/codex.sh") > "$d/out" 2>&1
+    (cd "$d/ws" && RUNNER_TEMP="$d/rt" BASE_SHA="$BASE_SHA" N=7 GIT_DIR="$d/rt/gitdir" GIT_WORK_TREE="$d/ws" bash --noprofile --norc -e -o pipefail "$d/codex.sh") > "$d/out" 2>&1
   else
-    (cd "$d/ws" && RUNNER_TEMP="$d/rt" BASE_SHA="$BASE_SHA" bash -e "$d/claude.sh") > "$d/out" 2>&1
+    (cd "$d/ws" && RUNNER_TEMP="$d/rt" BASE_SHA="$BASE_SHA" bash --noprofile --norc -e -o pipefail "$d/claude.sh") > "$d/out" 2>&1
   fi
 }
 plant_nested() { # sub/.git with an fsmonitor hook, committed as a gitlink (Claude) or left in the tree (Codex)
@@ -63,6 +63,15 @@ for job in claude codex; do
   if post "$job" && [ -z "$(up)" ]; then ok "$job: a symlinked factory-out is ignored"; else bad "$job: symlinked factory-out (upload: $(up))"; fi
   rm -rf "$d/elsewhere"
 done
+
+# Codex: files the install step recorded as untracked right after setup are not committed, whatever their names
+setup codex; printf 'x\n' > "$d/ws/gen [1]*.txt"; printf 'x\n' > "$d/ws/keep.txt"; echo b >> "$d/ws/a"
+printf 'gen [1]*.txt\0' > "$d/rt/setup-untracked.z"
+if post codex && files=$(git --git-dir="$d/rt/gitdir" ls-tree -r --name-only HEAD | tr '\n' ' ') && [ "$files" = "a keep.txt " ]; then
+  ok "codex: files left by the installs are not committed; the agent's new files are"; else bad "codex: setup-untracked (tree: ${files:-?}; $(tr '\n' '|' < "$d/out"))"; fi
+setup codex; echo b >> "$d/ws/a"; : > "$d/rt/setup-untracked.z"
+if post codex && [ "$(git --git-dir="$d/rt/gitdir" diff --name-only HEAD~1 HEAD)" = a ]; then
+  ok "codex: an empty untracked list unstages nothing"; else bad "codex: empty setup-untracked list ($(tr '\n' '|' < "$d/out"))"; fi
 
 # the fixture must be able to tell: the same nested repo DOES run its fsmonitor under a plain `git status`
 setup claude; plant_nested agent; rm -f "$d/PWNED"; git -C "$d/ws" status --porcelain >/dev/null 2>&1

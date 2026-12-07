@@ -92,6 +92,7 @@ for name, j, agent_prefix in (("agent", a, "anthropics/claude-code-action"), ("c
     need('mkdir "$out"' in post and 'rm -rf "$out"' in post, f"{name}: the upload dir must be created fresh after the agent")
     need('[ ! -L "$src" ]' in post and "cp -P" in post and '[ -L "$out/$f" ]' in post and "65536" in post, f"{name}: outputs must be regular, non-symlink, size-capped files")
     need("factory-out/result.bundle" not in post, f"{name}: the bundle must be written outside the checkout")
+need("--literal-pathspecs reset -q --pathspec-from-file=\"$u\" --pathspec-file-nul" in "\n".join(str(st.get("run", "")) for st in cx.get("steps", [])), "codex: files the installs left must be unstaged after gs add -A")
 need(any("GIT_DIR" in (st.get("env") or {}) and "runner.temp" in str((st.get("env") or {}).get("GIT_DIR")) for st in cx.get("steps", [])), "codex post-agent git must use the .git snapshot from before Codex ran")
 need("git-config" in str(a.get("steps", [])), "claude job must restore .git/config from before the agent ran")
 need(p.get("needs") == ["allowlist", "agent", "codex"], "publish must need allowlist, agent and codex")
@@ -144,7 +145,7 @@ for name, j, agent_prefix in (("agent", a, "anthropics/claude-code-action"), ("c
     steps = j.get("steps", [])
     ai = [i for i, st in enumerate(steps) if str(st.get("uses", "")).startswith(agent_prefix)]
     ai = ai[0] if ai else -1
-    snap = [i for i, st in enumerate(steps) if str(st.get("name", "")).startswith("Snapshot") and ".git" in str(st.get("name", ""))]
+    snap = [i for i, st in enumerate(steps) if str(st.get("name", "")).startswith("Snapshot") and "git" in str(st.get("name", ""))]
     seen = set()
     for i, st in enumerate(steps):
         u = str(st.get("uses", "")).split("@")[0]
@@ -165,7 +166,8 @@ for name, j, agent_prefix in (("agent", a, "anthropics/claude-code-action"), ("c
     need(len(ins) == 1, f"{name}: exactly one install step")
     if ins:
         st = steps[ins[0]]
-        need(0 <= ins[0] < ai and (not snap or ins[0] < snap[0]), f"{name}: installs must run before the .git snapshot and the agent (Codex has no network)")
+        need(0 <= ins[0] < ai, f"{name}: installs must run before the agent (Codex has no network)")
+        need(bool(snap) and snap[0] < ins[0], f"{name}: the .git snapshot must be taken before any install runs")
         need(" ".join(str(st.get("if", "")).split()) == "vars.OPEN_FACTORY_SETUP != 'off'", f"{name}: install step must be skipped when OPEN_FACTORY_SETUP is off")
         env = st.get("env") or {}
         need(set(env) == {"PLAN", "MODE"} and env.get("PLAN") == "${{ needs.allowlist.outputs.setup }}" and env.get("MODE") == "${{ vars.OPEN_FACTORY_SETUP }}", f"{name}: install step env must be only PLAN and MODE (no secrets, no token)")
@@ -173,9 +175,33 @@ for name, j, agent_prefix in (("agent", a, "anthropics/claude-code-action"), ("c
         need(not re.search(r"\$\{\{", r), f"{name}: no expressions inline in the install script")
         for cmd in ("npm ci", "pnpm install --frozen-lockfile", "yarn install --immutable", "uv sync --frozen", "-r requirements.txt", "go mod download", "--ignore-scripts", "env -u GITHUB_TOKEN"):
             need(cmd in r, f"{name}: install step lacks {cmd!r}")
-        need("node_modules/" in r and ".git/info/exclude" in r, f"{name}: installed dependencies must be excluded from the agent's commit")
+        need("node_modules/" in r and ".git/info" in r and '"${RUNNER_TEMP}/gitdir/info"' in r and '>> "$x/exclude"' in r, f"{name}: installed dependencies must be excluded from the agent's commit (live .git and the Codex snapshot)")
+        need(re.search(r"^\s*mode=\$\{MODE:-ignore-scripts\}$", r, re.M) is not None, f"{name}: OPEN_FACTORY_SETUP must default to ignore-scripts (auto is opt-in)")
+        m_cl = re.search(r"clean\(\) \{ env ([^\n]*)\"\$@\"; \}", r)
+        for v in ("GITHUB_TOKEN", "GH_TOKEN", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE"):
+            need(m_cl is not None and f"-u {v} " in m_cl.group(1) + " ", f"{name}: clean() must unset {v} for install commands")
+        need(re.search(r'clean OPEN_FACTORY_SETUP_RUN="\$mark" setsid -w timeout 600 "\$@"', r) is not None and 'reap "$mark"' in r, f"{name}: installs must run under setsid with a marker and be reaped")
+        need("--require-hashes" in r and "reqok" in r, f"{name}: requirements.txt must be installed only in hash-checking mode")
+        # GITHUB_PATH: only Python environments under RUNNER_TEMP, never a path in the checkout
+        gp = [l for l in r.splitlines() if "GITHUB_PATH" in l and ">>" in l]
+        need(len(gp) == 1 and gp[0].strip() == 'if [ -d "$p" ]; then echo "$p" >> "$GITHUB_PATH"; fi', f"{name}: exactly one guarded GITHUB_PATH write")
+        need(re.search(r'v="\$\{RUNNER_TEMP\}/factory-venv/\$\{vn\}"', r) is not None and ".venv/bin" not in r and "$PWD/" not in r.split("GITHUB_PATH")[0].split("for p in")[-1], f"{name}: environments on PATH must live under RUNNER_TEMP, not in the checkout")
+        need('"${GITHUB_WORKSPACE:-$PWD}"/*' in r, f"{name}: a PATH entry inside the checkout must fail the step")
+        need("UV_PROJECT_ENVIRONMENT=\"$v\"" in r, f"{name}: uv must sync into the environment under RUNNER_TEMP")
+        need("setup-untracked.z" in r and "ls-files -z --others" in r, f"{name}: untracked files left by installs must be recorded")
         inst_runs.append(r)
+    co = [i for i, st in enumerate(steps) if st.get("name") == "Checkout"]
+    need(bool(co) and bool(snap) and snap[0] == co[0] + 1, f"{name}: the .git snapshot must be taken right after checkout")
+    # no GITHUB_PATH write anywhere in the job except the guarded one in the install step
+    for st in steps:
+        if "Install dependencies" not in str(st.get("name", "")):
+            need("GITHUB_PATH" not in str(st.get("run", "")), f"{name}: step {st.get('name')!r} must not write GITHUB_PATH")
+    # every run: step after the agent uses an absolute shell, so a `bash` planted on PATH never runs
+    for st in steps[ai + 1:] if ai >= 0 else []:
+        if "run" in st:
+            need(st.get("shell") == "/usr/bin/bash --noprofile --norc -e -o pipefail {0}", f"{name}: post-agent step {st.get('name')!r} must use shell: /usr/bin/bash --noprofile --norc -e -o pipefail {{0}}")
     svc = (j.get("services") or {}).get("postgres") or {}
+    need(svc.get("ports") == ["127.0.0.1:5432:5432"], f"{name}: postgres must listen on 127.0.0.1 only")
     img = str(svc.get("image", ""))
     need(re.fullmatch(r"\$\{\{ vars\.OPEN_FACTORY_POSTGRES == 'true' && 'postgres:[\w.-]+@sha256:[0-9a-f]{64}' \|\| '' \}\}", img) is not None, f"{name}: postgres service must be opt-in and pinned by digest")
     need(not re.search(r"secrets\.", str(j.get("services", ""))), f"{name}: services get no secrets")

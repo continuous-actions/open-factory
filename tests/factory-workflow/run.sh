@@ -55,6 +55,16 @@ mutant "install jobs differ"         '0,/npm\) inst npm "\$dd" npm ci/s//npm) in
 mutant "postgres unpinned"           's/postgres:17@sha256:[0-9a-f]{64}/postgres:17/'
 mutant "postgres always on"          '0,/vars.OPEN_FACTORY_POSTGRES == .true. && .postgres/s//true \&\& '"'postgres"'/'
 mutant "allowlist script unchecked"  '/^          addscript\(\) \{$/{n;d}'
+mutant "post-agent shell from PATH"  '0,/^        shell: \/usr\/bin\/bash --noprofile/s//        shell: bash --noprofile/'
+mutant "post-agent shell removed"    '0,/^        shell: \/usr\/bin\/bash.*$/{/^        shell: \/usr\/bin\/bash.*$/d}'
+mutant "checkout path on GITHUB_PATH" '0,/echo "\$p" >> "\$GITHUB_PATH"/s//echo "$PWD\/.venv\/bin" >> "$GITHUB_PATH"/'
+mutant "venv in the checkout"        '0,/v="\$\{RUNNER_TEMP\}\/factory-venv\/\$\{vn\}"/s//v="$PWD\/$1\/.venv"/'
+mutant "setup defaults to auto"      '0,/mode=\$\{MODE:-ignore-scripts\}/s//mode=${MODE:-auto}/'
+mutant "installs keep GITHUB_ENV"    '0,/ -u GITHUB_ENV -u GITHUB_PATH/s// -u GITHUB_PATH/'
+mutant "installs not under setsid"   '0,/ setsid -w timeout 600/s// timeout 600/'
+mutant "pip without hashes"          '0,/ --require-hashes \$\{pob/s// ${pob/'
+mutant "postgres on all interfaces"  '0,/- 127\.0\.0\.1:5432:5432/s//- 5432:5432/'
+mutant "codex keeps setup files"     's/^          if \[ -f "\$u" \] && \[ ! -L "\$u" \] && \[ -s "\$u" \]; then gs --literal-pathspecs reset.*$/          :/'
 # ordering mutant: Codex has no network, so installs moved after the agent must be caught
 python3 -I -c 'import sys, yaml
 w = yaml.safe_load(open(sys.argv[1])); st = w["jobs"]["codex"]["steps"]
@@ -62,6 +72,13 @@ i = [k for k, s in enumerate(st) if str(s.get("name", "")).startswith("Install d
 s = st.pop(i); j = [k for k, x in enumerate(st) if str(x.get("uses", "")).startswith("openai/codex-action")][0]; st.insert(j + 1, s)
 yaml.safe_dump(w, open(sys.argv[2], "w"), sort_keys=False)' "$f" "$d/o.yml"
 if python3 -I "$c" "$d/o.yml" 2>&1 | grep -q 'installs must run before'; then echo "ok   caught: install after the Codex agent"; else echo "FAIL install after the agent was not caught"; fail=1; fi
+# ordering mutant: the .git snapshot moved after the installs (an install could then rewrite the restored config)
+python3 -I -c 'import sys, yaml
+w = yaml.safe_load(open(sys.argv[1])); st = w["jobs"]["agent"]["steps"]
+i = [k for k, s in enumerate(st) if str(s.get("name", "")).startswith("Snapshot git")][0]
+s = st.pop(i); j = [k for k, x in enumerate(st) if str(x.get("name", "")).startswith("Install dependencies")][0]; st.insert(j + 1, s)
+yaml.safe_dump(w, open(sys.argv[2], "w"), sort_keys=False)' "$f" "$d/s.yml"
+if python3 -I "$c" "$d/s.yml" 2>&1 | grep -q 'snapshot must be taken'; then echo "ok   caught: .git snapshot after the installs"; else echo "FAIL snapshot after installs was not caught"; fail=1; fi
 # behavior mutants: the fixture tests must fail when the guards are removed from the real step text
 bmutant() { # name sed-expr [test script]
   sed -E "$2" "$f" > "$d/b.yml"
@@ -77,6 +94,15 @@ bmutant "install plan dir unchecked" 's/case "\$dd" in .*\) echo "::warning::set
 bmutant "ignore-scripts not applied" 's/ign=--ignore-scripts; fi/ign=""; fi/' setup.sh
 bmutant "allowlist script unchecked" '/^          addscript\(\) \{$/{n;d}' allowlist.sh
 bmutant "plan dir names unchecked"   "s/case \"\\\$dd\" in ''\|-\*\|\/\*\|\*\.\.\*\|\*\[!A-Za-z0-9._\/-\]\*\) continue;; esac/:/" allowlist.sh
+bmutant "PATH guard removed, venv in checkout" 's/^            case "\$p\/" in .*refusing to put.*$/            :/; s/v="\$\{RUNNER_TEMP\}\/factory-venv\/\$\{vn\}"/v="$PWD\/$1\/.venv"/' setup.sh
+bmutant "setup defaults to auto"     's/mode=\$\{MODE:-ignore-scripts\}/mode=${MODE:-auto}/' setup.sh
+bmutant "installs see GITHUB_ENV"    's/ -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE//' setup.sh
+bmutant "leftover processes kept"    's/^            reap "\$mark" .*$/            :/' setup.sh
+bmutant "unhashed requirements"      's/elif ! reqok "/elif ! true "/' setup.sh
+bmutant "option lines accepted"      's/-\*\) why="it has an option line/-*) ;; x) why="it has an option line/' setup.sh
+bmutant "git config not restored"    's/^          for s in "\$\{RUNNER_TEMP\}\/git-config".*$/          :/' setup.sh
+bmutant "setup files not excluded"   "s/^(          while IFS= read -r -d '' f;.*); excl\$/\\1/" setup.sh
+bmutant "codex keeps setup files"    's/^          if \[ -f "\$u" \] && \[ ! -L "\$u" \] && \[ -s "\$u" \]; then gs --literal-pathspecs reset.*$/          :/'
 bash tests/factory-workflow/collect.sh || fail=1
 bash tests/factory-workflow/setup.sh || fail=1
 bash tests/factory-workflow/allowlist.sh || fail=1

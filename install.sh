@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Install the Open Factory kit into a target project.
-# Usage: ./install.sh [--tool claude,codex,cursor,gemini,copilot|all|auto] [--workflow] [--uninstall] [target-dir]
+# Usage: ./install.sh [--tool claude,codex,cursor,gemini,copilot|all|auto] [--workflow] [--with-rust] [--uninstall] [target-dir]
 # Never overwrites your edits: a file that differs from the kit is kept and the kit's version is written beside it as *.factory-new.
 # A manifest (.open-factory/manifest.json) records what was installed, so re-running updates files you have not touched
 # and --uninstall removes only unmodified kit files. --workflow also installs the opt-in issue-to-PR workflow (needs secrets).
 set -euo pipefail
 src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-tools=auto; dst=.; uninstall=0; workflow=0
+tools=auto; dst=.; uninstall=0; workflow=0; with_rust=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tool) tools="${2:?--tool needs a value}"; shift 2;;
     --tool=*) tools="${1#--tool=}"; shift;;
     --uninstall) uninstall=1; shift;;
     --workflow) workflow=1; shift;;
+    --with-rust) with_rust=1; shift;;
     -h|--help) sed -n 2,6p "$0"; exit 0;;
     -*) echo "unknown option: $1" >&2; exit 1;;
     *) dst="$1"; shift;;
@@ -56,7 +57,7 @@ valid_rel() {
   case "$1" in
     AGENTS.md|CLAUDE.md|GEMINI.md|.agents/*|.claude/*|.codex/*|.cursor/*|.gemini/*|rules-src/*) ;;
     .github/instructions/*|.github/agents/*|.github/hooks/*|.github/workflows/factory.yml) ;;
-    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/reviewer-trust.sh|scripts/factory-stack.sh|scripts/factory-lanes.sh|scripts/factory-run.sh) ;;
+    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/reviewer-trust.sh|scripts/factory-stack.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/safe-merge.sh) ;;
     *) return 1;;
   esac
   return 0
@@ -112,7 +113,7 @@ if [ "$uninstall" = 1 ]; then
     cp "$tmp" "$f"; rm -f "$tmp"; echo "unlinked $lf from the kit contract"
   done < <(manifest_links)
   if case "$old_gitignore" in created|appended|true) true;; *) false;; esac && [ -f "$dst/.gitignore" ] && [ ! -L "$dst/.gitignore" ] && safe_write .gitignore; then
-    tmp="$(mktemp)"; awk '{l=$0; sub(/\r$/,"",l)} l!=".claude/settings.local.json" && l!=".open-factory/audit/" && l!=".open-factory/trust/"' "$dst/.gitignore" > "$tmp"; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp"
+    tmp="$(mktemp)"; awk '{l=$0; sub(/\r$/,"",l)} l!=".claude/settings.local.json" && l!=".open-factory/audit/" && l!=".open-factory/trust/" && l!=".factory/lanes/" && l!=".factory/runs/"' "$dst/.gitignore" > "$tmp"; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp"
     [ -s "$dst/.gitignore" ] || [ "$old_gitignore" != created ] || { rm -f "$dst/.gitignore"; echo "removed empty .gitignore"; }
   fi
   rm -f "$old_manifest"; rmdir "$dst/.open-factory" 2>/dev/null || true
@@ -141,8 +142,27 @@ new_entries="$(mktemp)"; new_links="$(mktemp)"; sorted_entries="$(mktemp)"; sort
 gi_state=""   # created: the installer made .gitignore; appended: it added a line to yours
 trap 'rm -f "$new_entries" "$new_links" "$sorted_entries" "$sorted_links"' EXIT
 record() { printf '%s %s\n' "$1" "$2" >> "$new_entries"; }
+# Rust-only agents and rules: skipped when the target has no Cargo.toml but another stack is detected (see skip_rust below).
+# Hook configs and settings never name these files, so skipping them leaves nothing dangling.
+rust_only() { # target-relative path
+  case "$1" in
+    .claude/agents/rust-specialist.md|.claude/agents/wasm-specialist.md|.codex/agents/rust-specialist.toml|.codex/agents/wasm-specialist.toml) return 0;;
+    .cursor/agents/rust-specialist.md|.cursor/agents/wasm-specialist.md|.gemini/agents/rust-specialist.md|.gemini/agents/wasm-specialist.md) return 0;;
+    .github/agents/rust-specialist.agent.md|.github/agents/wasm-specialist.agent.md) return 0;;
+    .claude/rules/rust.md|.claude/rules/wasm-core.md|rules-src/rust.md|rules-src/wasm-core.md|.cursor/rules/rust.mdc|.cursor/rules/wasm-core.mdc) return 0;;
+    .github/instructions/rust.instructions.md|.github/instructions/wasm-core.instructions.md) return 0;;
+  esac
+  return 1
+}
+skip_rust=0; skipped_rust=0; other_stacks=""
+if [ "$with_rust" = 0 ] && [ ! -e "$dst/Cargo.toml" ] && [ -f "$src/scripts/factory-stack.sh" ]; then
+  # same detection as `factory-stack.sh --list` (read-only: it only looks at root files); custom rows come from stack.conf, not detection
+  other_stacks="$(cd "$dst" && bash "$src/scripts/factory-stack.sh" --list --no-rust 2>/dev/null | awk -F'\t' '$1!="" && $1!="custom" && $1!="rust"{print $1}' | LC_ALL=C sort -u | tr '\n' ' ')" || other_stacks=""
+  [ -n "${other_stacks// /}" ] && skip_rust=1
+fi
 copy() { # kit-relative source path, target-relative path
   local rel="$1" out="$dst/$2" want old have
+  if [ "$skip_rust" = 1 ] && rust_only "$2"; then skipped_rust=$((skipped_rust+1)); return; fi
   if ! safe_write "$2" || ! safe_write "$2.factory-new"; then refuse "$2"; return; fi
   want="$(sha256 "$src/$rel")"; old="$(old_hash "$2")"
   if [ -e "$out" ] || [ -L "$out" ]; then
@@ -295,9 +315,17 @@ copy scripts/pr-guard-paths.sh scripts/pr-guard-paths.sh   # land-pr / address-r
 safe_exec scripts/pr-guard-paths.sh
 copy scripts/factory-memory.py scripts/factory-memory.py   # lessons store CLI (the learn skill and understand-plan call it)
 for s in factory-insights factory-skills; do copy "scripts/$s.py" "scripts/$s.py"; done   # optional maintenance tools: mine run records, lint skills
-for s in risk-tier audit-report reviewer-trust factory-stack factory-lanes factory-run; do   # risk tiers (land-pr, audit-deliver); opt-in audit report and reviewer trust ledger
+for s in risk-tier audit-report reviewer-trust factory-stack factory-lanes factory-run safe-merge; do   # risk tiers (land-pr, audit-deliver); opt-in audit report and reviewer trust ledger
   copy "scripts/$s.sh" "scripts/$s.sh"; safe_exec "scripts/$s.sh"
 done
+
+if [ "$skip_rust" = 1 ]; then
+  echo "detected non-Rust stack (${other_stacks% }) and no Cargo.toml: skipping the Rust-only agents (rust-specialist, wasm-specialist) and rules (rust, wasm-core); pass --with-rust to install them"
+  # scaffold .factory/stack.conf once, only if the stack script offers --init and you have none
+  if [ ! -e "$dst/.factory/stack.conf" ] && [ ! -L "$dst/.factory/stack.conf" ] && safe_write .factory/stack.conf && grep -q -- '--init' "$src/scripts/factory-stack.sh"; then
+    if (cd "$dst" && bash "$src/scripts/factory-stack.sh" --init >/dev/null 2>&1); then echo "scaffolded .factory/stack.conf (edit it to set your checks)"; fi
+  fi
+fi
 
 if has claude; then
   copy CLAUDE.md CLAUDE.md
@@ -312,7 +340,7 @@ if has claude; then
     if ! has_line "$dst/.gitignore" '.claude/settings.local.json'; then
       append_line "$dst/.gitignore" '.claude/settings.local.json'; if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi
     fi
-    for g in .open-factory/audit/ .open-factory/trust/; do append_line "$dst/.gitignore" "$g"; done   # audit log and trust ledger are local data, never committed
+    for g in .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/; do append_line "$dst/.gitignore" "$g"; done   # audit log and trust ledger are local data, never committed
   fi
 fi
 has codex   && copy_tree dist/codex/.codex ".codex/"
@@ -378,9 +406,11 @@ if [ ${#warnings[@]} -gt 0 ]; then
   echo "" >&2; echo "WARNING: the install is incomplete:" >&2
   for w in "${warnings[@]}"; do echo "  - $w" >&2; done
 fi
+[ "$skipped_rust" -gt 0 ] && echo "Skipped $skipped_rust Rust-only file(s) (no Cargo.toml; stack: ${other_stacks% })."
+echo "Also installed scripts/safe-merge.sh: a guarded PR merge (head contains base, CI green on that exact head, merge pinned to the SHA)."
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
 if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
-  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh scripts/pr-guard-paths.sh scripts/factory-memory.py scripts/factory-insights.py scripts/factory-skills.py scripts/risk-tier.sh scripts/audit-report.sh scripts/reviewer-trust.sh scripts/factory-stack.sh scripts/factory-lanes.sh scripts/factory-run.sh .open-factory .gitignore .github/workflows/factory.yml scripts/factory-publish.sh; do [ -e "$dst/$p" ] && kit+=("$p"); done
+  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh scripts/pr-guard-paths.sh scripts/factory-memory.py scripts/factory-insights.py scripts/factory-skills.py scripts/risk-tier.sh scripts/audit-report.sh scripts/reviewer-trust.sh scripts/factory-stack.sh scripts/factory-lanes.sh scripts/factory-run.sh scripts/safe-merge.sh .factory/stack.conf .open-factory .gitignore .github/workflows/factory.yml scripts/factory-publish.sh; do [ -e "$dst/$p" ] && kit+=("$p"); done
   echo "Next: commit the kit on its own (cd $dst && git add ${kit[*]} && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 else
   echo "Next: start your tool in $dst and describe an outcome."

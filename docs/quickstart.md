@@ -3,12 +3,33 @@
 ## Prerequisites
 - An AI coding tool: Claude Code, Codex, Cursor, Gemini CLI or Copilot.
 - `jq`: the hook guards on every tool and `scripts/factory-check.sh` need it. The installer stops without it for Claude Code and warns for the others (on Copilot, without `jq` every tool call is blocked).
-- A Rust project. `cargo` is needed for the verification commands, plus the `wasm32-unknown-unknown` target if you build for WASM (`rustup target add wasm32-unknown-unknown`).
+- A git repository with a project in it. Any stack works; the toolchain for your stack must be on your PATH because the gate runs your own checks:
+  - Rust: `cargo` (plus the `wasm32-unknown-unknown` target if you build for WASM: `rustup target add wasm32-unknown-unknown`).
+  - Node / TypeScript: `node` and your package manager (npm, pnpm, yarn or bun); the gate runs the `lint`, `typecheck`, `test` and `format:check` scripts your `package.json` defines.
+  - Python: `python3`, plus whichever of `ruff`, `mypy` and `pytest` your project configures.
+  - Go (`go`) and Java (`mvn` or Gradle) are detected too; see [stacks](stacks.md).
+- `bash` for the scripts (Git Bash on Windows). `gh` for the pull-request steps.
 
 ## Install
 ```bash
 git clone https://github.com/continuous-actions/open-factory
-./open-factory/install.sh --tool auto /path/to/your/rust-project
+./open-factory/install.sh --tool auto /path/to/your/project
+```
+
+The installer detects your stack. In a project with no `Cargo.toml` and another stack detected, it skips the Rust-only agents (`rust-specialist`, `wasm-specialist`) and rules (`rust`, `wasm-core`) and says so; `--with-rust` installs them anyway. It also creates `.factory/stack.conf` when the kit supports that, and adds `.factory/lanes/`, `.factory/runs/` and `.open-factory/audit/` to `.gitignore`. `scripts/safe-merge.sh`, a guarded PR merge used by `land-pr`, is installed too.
+
+### Example: Node
+```bash
+./open-factory/install.sh --tool claude ~/code/my-api   # has package.json with "lint" and "test" scripts
+cd ~/code/my-api && bash scripts/factory-stack.sh --list  # shows: node  node-lint  npm run lint ...
+claude   # "Add rate limiting to POST /login; keep the existing tests green"
+```
+
+### Example: Python
+```bash
+./open-factory/install.sh --tool claude ~/code/my-service   # has pyproject.toml with [tool.ruff] and pytest
+cd ~/code/my-service && bash scripts/factory-stack.sh --list  # shows: python  python-ruff  ruff check . ...
+claude   # "Add pagination to GET /items and a test for the last page"
 ```
 `--tool` takes a comma list of `claude,codex,cursor,gemini,copilot`, or `all`, or `auto` (detects `claude`, `codex`, `cursor` and `gemini` on your PATH or as existing folders, and Copilot by an existing `.github/instructions/`; falls back to `claude`).
 
@@ -28,11 +49,11 @@ For every tool except Claude Code the guard scripts and a wrapper are also copie
 
 Hook guards: enforced on Claude Code; hook configs for Codex, Cursor and Gemini CLI, and a secret guard for Copilot, are installed too but have not been seen firing in a live session (see [How it works](how-it-works.md#tool-support)). The hook guards need `jq`.
 
-**Windows (PowerShell):** `git clone https://github.com/continuous-actions/open-factory`, then `powershell -ExecutionPolicy Bypass -File .\open-factory\install.ps1 C:\path\to\your\rust-project [-Tool claude,codex,cursor,gemini,copilot|all|auto]`. It does everything `install.sh` does (same files, contract linking, settings merge, per-tool hook guards, `scripts/factory-check.sh`, and the warning summary), and a parity test in CI diffs the two installers' results. The hooks run through Git Bash and use `jq`, so install Git for Windows and `winget install jqlang.jq` (needed for the Claude tool and for the Codex, Cursor, Gemini and Copilot hook guards).
+**Windows (PowerShell):** `git clone https://github.com/continuous-actions/open-factory`, then `powershell -ExecutionPolicy Bypass -File .\open-factory\install.ps1 C:\path\to\your\project [-Tool claude,codex,cursor,gemini,copilot|all|auto]`. It does everything `install.sh` does (same files, contract linking, settings merge, per-tool hook guards, `scripts/factory-check.sh`, and the warning summary), and a parity test in CI diffs the two installers' results. The hooks run through Git Bash and use `jq`, so install Git for Windows and `winget install jqlang.jq` (needed for the Claude tool and for the Codex, Cursor, Gemini and Copilot hook guards).
 
 ## First run
 ```bash
-cd /path/to/your/rust-project
+cd /path/to/your/project
 claude   # or codex, cursor, gemini, or Copilot in your editor
 ```
 Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in crates/platform. It must not affect crates/core."* The factory will inspect the repo, plan, implement, run the checks, have independent reviewers look at the change and report what it ran and what it could not verify.

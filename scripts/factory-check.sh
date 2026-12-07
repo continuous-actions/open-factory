@@ -82,6 +82,11 @@ if [ -f Cargo.toml ] && command -v cargo >/dev/null && [ -n "$rs" ]; then
   if [ "$quick" = 0 ]; then echo "== cargo clippy"; cargo clippy --workspace --all-targets -- -D warnings >&2 || fail=1; else qskip="rust-clippy"; fi
 elif [ -f Cargo.toml ] && [ -n "$rs" ]; then echo "FAIL: Cargo.toml present but cargo is not installed, so fmt and clippy did not run" >&2; fail=1
 else echo "== cargo checks skipped (no Cargo.toml or no Rust files)"; fi
+# The Rust gate is root-only; say loudly when a nested Cargo.toml is therefore not covered.
+if [ ! -f Cargo.toml ]; then
+  find . -maxdepth 3 \( -name node_modules -o -name .git -o -name target -o -name vendor -o -name dist -o -name build -o -name .venv -o -name .factory \) -prune -o -type f -name Cargo.toml -print 2>/dev/null | sed 's#^\./##; s#/[^/]*$##' | LC_ALL=C sort -u | head -12 |
+    while IFS= read -r cd_; do echo "factory-check: WARNING found Cargo.toml in $cd_, not checked by the Rust gate" >&2; done
+fi
 nstack=0; qskip=${qskip:-}
 stk="$here/factory-stack.sh"
 if [ -f "$stk" ]; then
@@ -114,6 +119,14 @@ if [ "$ran" = 0 ]; then
   if [ -n "$qskip" ]; then echo "factory-check: NOTHING CHECKED (--quick skipped every detected check: $qskip)"
   elif [ ! -f Cargo.toml ] && [ "$nstack" = 0 ]; then echo "factory-check: NOTHING CHECKED (no supported stack detected)"
   else echo "factory-check: NOTHING CHECKED (no check ran: no Rust files in scope and no stack checks)"; fi
+  if [ ! -f Cargo.toml ] && [ "$nstack" = 0 ] && [ -z "$qskip" ]; then
+    srcn=$(find . -maxdepth 4 \( -name node_modules -o -name .git -o -name target -o -name vendor -o -name dist -o -name build -o -name .venv -o -name .factory -o -name .claude -o -name .agents \) -prune -o -type f \( -name '*.py' -o -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.go' -o -name '*.java' -o -name '*.rb' -o -name '*.php' -o -name '*.c' -o -name '*.cpp' -o -name '*.cs' \) -print 2>/dev/null | head -1)
+    if [ -n "$srcn" ]; then
+      echo "factory-check: HINT source files were found but no checks are configured. To add your own, run:"
+      echo "  bash scripts/factory-stack.sh --init     # writes a commented .factory/stack.conf"
+      echo "then add lines like:   test=npm test    or    lint=ruff check .    or    web-test=cd web && npm test"
+    fi
+  fi
   [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks)" >&2; fail=1; }
 elif [ "$fail" = 0 ] && [ "$stkmissing" = 0 ]; then echo "factory-check: ok"; fi
 [ "$fail" = 0 ] || echo "factory-check: FAILED" >&2

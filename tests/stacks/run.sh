@@ -155,5 +155,39 @@ printf 'ci=true\r\n' > "$p/.factory/stack.conf"
 # CRLF: the command must not silently carry a trailing CR into bash -c (it would run `true\r`)
 (cd "$p" && stack --run >/dev/null 2>&1); eq conf-crlf-run $? 0
 
+# monorepo: manifests at depth 1 and 2, noise dirs skipped, dir shown in name and command
+p=$(newproj mono); mkdir -p "$p/web" "$p/services/api" "$p/svc-go" "$p/node_modules/x" "$p/web/node_modules/y" "$p/.venv/z"
+echo '{"scripts":{"lint":"l"}}' > "$p/web/package.json"; printf '[tool.ruff]\n' > "$p/services/api/pyproject.toml"
+echo module > "$p/svc-go/go.mod"; echo '{"scripts":{"lint":"l"}}' > "$p/node_modules/x/package.json"
+echo '{"scripts":{"lint":"l"}}' > "$p/web/node_modules/y/package.json"; echo '[tool.ruff]' > "$p/.venv/z/pyproject.toml"
+out=$(cd "$p" && stack --list)
+has mono-node "$out" "node-lint:web	cd web && npm run lint"; has mono-py "$out" "python-ruff:services/api	cd services/api && ruff check ."
+has mono-go "$out" "go-vet:svc-go	cd svc-go && go vet ./..."
+case "$out" in *node_modules*|*.venv*) bad "mono scanned noise dirs";; *) ok;; esac
+export STUB_LOG="$tmp/log"; : > "$STUB_LOG"; (cd "$p" && stack --run >/dev/null 2>&1); eq mono-run $? 0
+has mono-log "$(cat "$STUB_LOG")" "npm run lint"
+(cd "$p" && FAIL_TOOL=go stack --run >/dev/null 2>&1); eq mono-fail $? 1
+# cap at 12 projects with a warning
+p=$(newproj many); for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do mkdir "$p/s$i"; echo module > "$p/s$i/go.mod"; done
+out=$(cd "$p" && stack --list 2>&1 >/dev/null); has cap-warn "$out" "WARNING more than 12 projects"
+eq cap-count "$(cd "$p" && stack --list 2>/dev/null | grep -c go-fmt)" 12
+# kit files excluded from ruff/mypy/pytest on detection
+p=$(newproj kitex); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n' > "$p/pyproject.toml"
+out=$(cd "$p" && stack --list)
+has kit-ruff "$out" "ruff check . --extend-exclude scripts/factory-memory.py"; has kit-mypy "$out" "mypy . --exclude"; has kit-pytest "$out" "pytest --ignore=scripts"
+(cd "$p" && stack --run >/dev/null 2>&1); eq kit-run $? 0
+# --init writes a template once and never overwrites
+p=$(newproj init); (cd "$p" && stack --init >/dev/null); [ -f "$p/.factory/stack.conf" ] && ok || bad "init no file"
+eq init-empty "$(cd "$p" && stack --list)" ""
+echo 'mine=true' > "$p/.factory/stack.conf"; (cd "$p" && stack --init >/dev/null); eq init-keep "$(cat "$p/.factory/stack.conf")" "mine=true"
+# factory-check: nested Cargo.toml warning, root Rust gate unchanged; hint when sources but nothing checked
+kit "nested rust"; mkdir -p "$p/crates/x"; printf '[package]\nname="x"\nversion="0.1.0"\n' > "$p/crates/x/Cargo.toml"
+out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); eq nested-rc $? 0
+has nested-warn "$out" "factory-check: WARNING found Cargo.toml in crates/x, not checked by the Rust gate"
+kit "hint"; echo 'print(1)' > "$p/app.py"
+out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); eq hint-rc $? 0; has hint "$out" "factory-stack.sh --init"; has hint-nc "$out" "NOTHING CHECKED"
+kit "mono check"; mkdir "$p/web"; echo '{"scripts":{"lint":"l"}}' > "$p/web/package.json"
+out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); eq monochk-rc $? 0; has monochk "$out" "factory-check: ok"
+
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

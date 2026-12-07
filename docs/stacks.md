@@ -1,15 +1,20 @@
 # Stack-aware gate
 
-`scripts/factory-check.sh` always runs the Rust checks (panic scan, fmt, clippy). For every other stack it calls `scripts/factory-stack.sh`, which detects stacks from manifests in the project root and runs their checks.
+`scripts/factory-check.sh` always runs the Rust checks (panic scan, fmt, clippy). For every other stack it calls `scripts/factory-stack.sh`, which detects stacks from manifests in the project root and up to two directories below it, and runs their checks.
 
 ```
 scripts/factory-stack.sh --list [--no-rust] [--quick]   # stack<TAB>name<TAB>command
 scripts/factory-stack.sh --run  [--no-rust] [--quick]   # run them; exit 1 if any fails
+scripts/factory-stack.sh --init                         # write a commented .factory/stack.conf if none exists
 ```
 
 A missing tool or a failing command is a FAIL (a missing tool exits 127 and is reported as such). Nothing is skipped silently. `--quick` drops the slow checks (tests, `mvn verify`, `gradle check`), matching `factory-check.sh --quick`, so the pre-commit hook stays fast.
 
 ## Detection
+
+Manifests are looked for in the root and at depth 1 and 2 (`web/package.json`, `services/api/pyproject.toml`). These directories are skipped: `node_modules`, `.git`, `target`, `vendor`, `dist`, `build`, `.venv`, `.factory`. A sub-project's checks are named `<check>:<dir>` (for example `node-lint:web`), listed as `cd <dir> && <command>` and run inside that directory. At most 12 sub-projects are checked; if more exist a warning names how many were left out (add them to `stack.conf`). Directory names with characters outside `A-Za-z0-9_./@+-` are skipped with a warning. `Cargo.toml` is root-only: the Rust gate never changes, but `factory-check.sh` prints `factory-check: WARNING found Cargo.toml in <dir>, not checked by the Rust gate` for a nested one.
+
+For root Python checks the kit's own files (`scripts/factory-*.py`, `evals`, `.factory`, `.claude`, `.agents`) are excluded from ruff, mypy and pytest by command-line flags; your config files are not touched.
 
 | Manifest | Checks (name: command) |
 | --- | --- |
@@ -44,7 +49,8 @@ If `scripts/factory-stack.sh` is not installed (the installer does not copy it y
 
 ## Limits
 
-- Detection looks at the project root only. Monorepo sub-projects need `stack.conf` entries such as `web-test=cd web && npm test`.
+- Detection looks at the root and two levels down, 12 projects at most; deeper projects need `stack.conf` entries such as `web-test=cd web/app && npm test`.
+- A repo with source files but no detected check prints a `HINT` pointing at `factory-stack.sh --init`; the exit stays 0 unless `--require-checks`.
 - `--changed` and `--staged` scope only the Rust panic scan; stack checks always cover the whole project.
 - Node script names are fixed (`lint`, `typecheck`, `test`, `format:check`); the manifest contents are never interpolated into a shell command. `stack.conf` commands are shell strings by design.
 - There is no panic-scan equivalent for non-Rust code; the gate runs your linters and tests, nothing more.

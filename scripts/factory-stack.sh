@@ -44,6 +44,18 @@ add() { st+=("$1"); nm+=("$2"); cm+=("$3"); sl+=("${4:-0}"); dr+=("$cur"); rw+=(
 # Manifests at depth 1-2 (skipping dependency and build dirs). Cargo.toml is not a stack-script project.
 # NUL-separated so a newline in a name cannot split it; unsupported names and dirs we skip on purpose are reported, never silent.
 start=$PWD; list=""
+fdir=$(mktemp -d "${TMPDIR:-/tmp}/factory-stack.XXXXXX" 2>/dev/null) || fdir=""
+trap '[ -z "$fdir" ] || rm -rf "$fdir"' EXIT
+if [ -z "$fdir" ]; then echo "factory-stack: WARNING no scratch directory (mktemp failed): sub-project detection skipped" >&2; incomplete=1; fi
+# find runs to a file so its exit status and errors are seen: an unreadable directory means detection is incomplete, never silently empty
+if [ -n "$fdir" ]; then
+  find . -maxdepth 3 \( -name node_modules -o -name .git -o -name target -o -name vendor -o -name dist -o -name build \) -prune -o -type f \( -name package.json -o -name pyproject.toml -o -name 'requirements*.txt' -o -name setup.cfg -o -name setup.py -o -name go.mod -o -name pom.xml -o -name build.gradle -o -name build.gradle.kts \) -print0 > "$fdir/found" 2> "$fdir/err"
+  frc=$?
+  if [ "$frc" -ne 0 ] || [ -s "$fdir/err" ]; then
+    echo "factory-stack: WARNING find could not read part of the tree (exit $frc), some projects may not be detected: $(head -n 3 "$fdir/err" | tr '\n' ' ')" >&2; incomplete=1
+  fi
+fi
+foundf=/dev/null; [ -z "$fdir" ] || foundf=$fdir/found
 while IFS= read -r -d '' f; do
   pth=${f#./}
   case "$pth" in */*) ;; *) continue;; esac
@@ -51,7 +63,7 @@ while IFS= read -r -d '' f; do
   case "/$d/" in */.venv/*|*/.factory/*) echo "factory-stack: WARNING manifest under a skipped directory, not checked: $(printf '%q' "$pth")" >&2; incomplete=1; continue;; esac
   case "$d" in *[!A-Za-z0-9_./@+-]*) echo "factory-stack: WARNING skipping directory with unsupported characters: $(printf '%q' "$d")" >&2; incomplete=1; continue;; esac
   list="$list$d"$'\n'
-done < <(find . -maxdepth 3 \( -name node_modules -o -name .git -o -name target -o -name vendor -o -name dist -o -name build \) -prune -o -type f \( -name package.json -o -name pyproject.toml -o -name 'requirements*.txt' -o -name setup.cfg -o -name setup.py -o -name go.mod -o -name pom.xml -o -name build.gradle -o -name build.gradle.kts \) -print0 2>/dev/null)
+done < "$foundf"
 dirs=(.)
 while IFS= read -r d; do [ -n "$d" ] && dirs+=("$d"); done <<EOF2
 $(printf '%s' "$list" | LC_ALL=C sort -u)
@@ -164,7 +176,11 @@ if [ -f "$conf" ]; then
     [ -n "$c" ] || { echo "factory-stack: $conf:$ln: empty command for '$n' (a check cannot be silently disabled)" >&2; exit 2; }
     i=0; found=-1
     while [ "$i" -lt "${#nm[@]}" ]; do [ "${nm[$i]}" = "$n" ] && found=$i; i=$((i+1)); done
-    if [ "$found" -ge 0 ]; then cm[$found]=$c; rw[$found]=$c; dr[$found]=.; else add custom "$n" "$c" 0; fi
+    if [ "$found" -ge 0 ]; then
+      # an override of a sub-project check (name:dir) keeps running in that project directory
+      rw[$found]=$c; cm[$found]=$c
+      if [ "${dr[$found]}" != . ]; then case "${dr[$found]}" in -*) q=$(printf '%q' "./${dr[$found]}");; *) q=$(printf '%q' "${dr[$found]}");; esac; cm[$found]="cd $q && $c"; fi
+    else add custom "$n" "$c" 0; fi
   done < "$conf"
 fi
 

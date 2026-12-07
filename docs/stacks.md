@@ -59,3 +59,8 @@ If `scripts/factory-stack.sh` is not installed (the installer does not copy it y
 ## UNVERIFIED
 
 Tested only with stub tools (`tests/stacks/run.sh`): real npm, pnpm, yarn, bun, ruff, mypy, pytest, go, mvn and gradle were not run. Windows (PowerShell) has no equivalent. Bash 3.2 compatibility was kept by construction but not run on macOS.
+
+## Overrides and detection errors
+
+- An override of a sub-project check (`node-test:web=cmd`) keeps running in that project directory (`web`); `--list` shows it as `cd web && cmd`. Overrides of root checks run at the root.
+- If `find` cannot read part of the tree (an unreadable directory), the script prints a warning and treats detection as incomplete, so `--require-complete` exits 3. Errors are no longer discarded.

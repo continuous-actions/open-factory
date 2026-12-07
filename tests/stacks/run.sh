@@ -255,5 +255,17 @@ p=$(newproj symman); ln -s /dev/zero "$p/pyproject.toml"; ln -s /dev/zero "$p/re
 out=$(cd "$p" && timeout 20 bash "$repo/scripts/factory-stack.sh" --list 2>&1); eq symman-rc $? 0; has symman-warn "$out" "symlinked manifest"
 (cd "$p" && stack --list --require-complete >/dev/null 2>&1); eq symman-complete $? 3
 
+# re-review: a name:dir override still runs in its project directory; unreadable directories make detection incomplete
+p=$(newproj ovrdir); mkdir -p "$p/web" "$p/.factory"; echo '{"scripts":{"test":"t"}}' > "$p/web/package.json"
+printf 'node-test:web=pwd > %s/ovrpwd\n' "$tmp" > "$p/.factory/stack.conf"; : > "$tmp/ovrpwd"
+out=$(cd "$p" && stack --list); has ovrdir-list "$out" "cd web && pwd"
+(cd "$p" && stack --run >/dev/null 2>&1); eq ovrdir-run $? 0
+case "$(cat "$tmp/ovrpwd")" in */ovrdir/web) ok;; *) bad "ovrdir ran in [$(cat "$tmp/ovrpwd")]";; esac
+if [ "$(id -u)" != 0 ]; then
+  p=$(newproj unread); mkdir -p "$p/secret" "$p/ok"; echo module > "$p/ok/go.mod"; echo module > "$p/secret/go.mod"; chmod 000 "$p/secret"
+  out=$(cd "$p" && stack --list --require-complete 2>&1); rc=$?; chmod 755 "$p/secret"
+  eq unread-rc $rc 3; has unread-warn "$out" "could not read"
+else ok; ok; fi
+
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

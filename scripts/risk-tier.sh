@@ -30,6 +30,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+NL=$'\n'
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 san() { printf '%s' "$1" | tr '\000-\037\177' '?'; }
 # MIRROR of protected_why in scripts/pr-guard-paths.sh (that script cannot be sourced: it runs on load).
@@ -56,18 +57,32 @@ name_t3() {
     */.claude*|.claude*|*/skills/*|skills/*|*/agents/*|agents/*|*/hooks/*|hooks/*|*settings*.json|*safe-merge*|*land-pr*|*pr-guard*|*risk-tier*|*reviewer-trust*|.open-factory/*|*/.open-factory/*|*/agents.md|*/claude.md|agents.md|claude.md|*/copilot-instructions.md) echo "agent, skill, hook, settings, instruction or review-control path"; return;; esac
 }
 
-# Optional repo override: only ever raises. Malformed lines are ignored.
-ov_t=(); ov_g=()
+# Optional repo override: only ever raises. Malformed glob lines are ignored. A `preset <name> T2|T3` line raises a
+# whole built-in category (PRESETS); a preset line that is not exactly that fails closed (an owner asked for a human).
+PRESETS="customer-text payments migrations infra supply-chain"
+ov_t=(); ov_g=(); pr_n=(); pr_t=(); ov_err="" ln=0
 top=$(git rev-parse --show-toplevel 2>/dev/null || true)
 conf="${top:-.}/.open-factory/risk-tiers.conf"
 if [ -f "$conf" ] && [ ! -L "$conf" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
+    ln=$((ln+1))
     line=${line%$'\r'}
     case "$line" in ""|"#"*) continue;; esac
     set -f
     # shellcheck disable=SC2086  # deliberate word splitting of the config line, with globbing off (set -f)
     set -- $line
     set +f
+    if [ "$(lower "${1:-}")" = preset ]; then
+      [ -n "$ov_err" ] && continue
+      pn=$(lower "${2:-}")
+      case " $PRESETS " in *" $pn "*) ;; *) pn="";; esac
+      if [ $# -eq 3 ] && [ -n "$pn" ] && { [ "$3" = T2 ] || [ "$3" = T3 ]; }; then
+        pr_n+=("$pn"); pr_t+=("${3#T}")
+      else
+        ov_err="line $ln of .open-factory/risk-tiers.conf is not a known preset ($(san "$line"))"
+      fi
+      continue
+    fi
     [ $# -eq 2 ] || continue
     case "$1" in T2|T3) ;; *) continue;; esac
     ov_t+=("${1#T}"); ov_g+=("$(lower "$2")")
@@ -137,9 +152,10 @@ raise() { [ "$1" -gt "$TIER" ] && TIER=$1; }
 # classify <path> <status> <oldmode> <newmode>: sets C (0-3) and CW (reasons, newline separated)
 C=1 CW=""
 classify() {
-  local p=$1 st=$2 om=$3 nm=$4 lc t=1 why="" w i g
+  local p=$1 st=$2 om=$3 nm=$4 lc t=1 why="" w i g cats=" "
   lc=$(lower "$p")
-  r() { [ "$1" -gt "$t" ] && t=$1; case "$why" in *"$2"*) ;; *) why="$why${why:+$'\n'}$2";; esac; }
+  # why: one "<tier> <reason>" line per trigger; record keeps only the lines at the file's final tier
+  r() { [ "$1" -gt "$t" ] && t=$1; case "$NL$why$NL" in *"$NL$1 $2$NL"*) ;; *) why="$why${why:+$'\n'}$1 $2";; esac; }
   # hostile names
   case "$p" in
     "") C=0; CW=""; return;;
@@ -157,11 +173,28 @@ classify() {
   # T3: factory guard paths (mirrors pr-guard-paths.sh), then names that say secrets, auth, review control
   w=$(name_t3 "$lc"); [ -n "$w" ] && r 3 "$w"
   [ -n "$ALIASES" ] && alias_hit "$lc" && r 3 "target of a symlink at a T3 path"
-  # T2: sensitive build, dependency, release, API and config surface
+  local bn=${lc##*/}
+  # supply chain (category supply-chain), any depth. T3: build-tool wrappers, package-manager binaries and plugins, and
+  # dependency verification metadata: they execute (or decide what executes) on every dev and CI machine.
+  case "/$lc" in
+    */gradlew|*/gradlew.bat|*/gradle/wrapper/*|*/gradle-wrapper.jar|*/gradle-wrapper.properties|*/mvnw|*/mvnw.cmd|*/.mvn/wrapper/*|\
+    */gradle/verification-metadata.xml|*/gradle/verification-keyring*|*/verification-metadata.xml|*/.yarn/releases/*|*/.yarn/plugins/*|*/.pnpmfile.cjs) \
+      r 3 "supply chain: build-tool wrapper or dependency verification metadata (runs on every dev and CI machine)"; cats="$cats supply-chain ";;
+    */cargo.lock|*/package-lock.json|*/npm-shrinkwrap.json|*/yarn.lock|*/pnpm-lock.yaml|*/go.sum|*/go.work.sum|*/poetry.lock|*/pipfile.lock|*/uv.lock|*/pdm.lock|\
+    */gemfile.lock|*/composer.lock|*/bun.lockb|*/bun.lock|*/gradle.lockfile|*.lockfile|*/gradle/dependency-locks/*|*/flake.lock|*/package.resolved|*/podfile.lock|\
+    */mix.lock|*/pubspec.lock|*/packages.lock.json|*/libs.versions.toml|*/gradle/*.versions.toml|*/vendor/*|*/settings.gradle|*/settings.gradle.kts) \
+      r 2 "supply chain: lockfile, vendored dependency, version catalog or build settings"; cats="$cats supply-chain ";;
+    */cargo.toml|*/package.json|*/go.mod|*/go.work|*requirements*.txt|*/pyproject.toml|*/pipfile|*/gemfile|*/composer.json|*/.npmrc|*/.yarnrc*|*/cargo/config*|*/cargo.toml.orig) \
+      r 2 "supply chain: dependency manifest or registry config"; cats="$cats supply-chain ";;
+  esac
+  # request gates: web middleware runs before every matched request (an *auth* path is already T3 by name)
+  case "$bn" in
+    middleware.[jt]s|middleware.[jt]sx|middleware.[cm][jt]s|_middleware.[jt]s|_middleware.[jt]sx|proxy.[jt]s|proxy.[cm][jt]s) r 2 "request gate: web middleware runs before every matched request";;
+    next.config.*) r 2 "request gate: Next.js config (headers, redirects, rewrites)";;
+  esac
+  # T2: sensitive build, release, API and config surface
   # shellcheck disable=SC2221,SC2222  # harmless overlap: */tsconfig*.json is covered by *config*.json, same arm and result; arms mirror pr-guard-paths.sh, so not reordered
   case "$lc" in
-    */cargo.toml|cargo.toml|*/cargo.lock|cargo.lock|*/package.json|package.json|*/package-lock.json|package-lock.json|*/npm-shrinkwrap.json|*/yarn.lock|yarn.lock|*/pnpm-lock.yaml|pnpm-lock.yaml|*/go.mod|go.mod|*/go.sum|go.sum|\
-    *requirements*.txt|*/pyproject.toml|pyproject.toml|*/poetry.lock|*/pipfile|*/pipfile.lock|*/gemfile|*/gemfile.lock|*/composer.json|*/composer.lock|*/.npmrc|.npmrc|*/uv.lock|*/bun.lockb|*/bun.lock|*/cargo/config*|*/cargo.toml.orig) r 2 "dependency manifest or lockfile";;
     */build.rs|build.rs|*/build.gradle*|*/pom.xml|*/makefile|makefile|*.mk|*.cmake|*/cmakelists.txt|cmakelists.txt|*/justfile|justfile|*/meson.build|*/build.bazel|*/build.zig|*/build.sbt|*/build.ps1|*/build.sh|build.sh|*/dockerfile*|dockerfile*|*/docker-compose*|*/.dockerignore|*/setup.py|*/setup.cfg|*/wasm-pack*|*/trunk.toml) r 2 "build script or build config";;
     *install.sh|*install.ps1|*release*.sh|*publish*.sh|*release*.ps1|*publish*.ps1|*/release/*|*/releases/*|*/.goreleaser*|*/release-plz.toml|*/.releaserc*|*/dist/*) r 2 "installer or release/publish script";;
     *.sh|*.ps1|*.bat|*.cmd|*.bash|*.zsh) r 2 "executable script";;
@@ -171,53 +204,57 @@ classify() {
   esac
   # T2: business-sensitive surface (money, schema, infrastructure, customer-facing text, financial data). Case-insensitive,
   # any depth, substring matches on purpose: a false positive costs a second reviewer, a miss lets a refund rule through.
-  local bn=${lc##*/}
   case "/$lc" in
-    *payment*|*billing*|*checkout*|*invoice*|*stripe*|*paypal*|*subscription*|*refund*|*payroll*) r 2 "payments, billing or money path";;
+    *payment*|*billing*|*checkout*|*invoice*|*stripe*|*paypal*|*subscription*|*refund*|*payroll*) r 2 "payments, billing or money path"; cats="$cats payments ";;
   esac
   case "/$lc" in
-    */migrations/*|*/migrate/*|*/alembic/*|*/flyway/*|*/liquibase/*|*.sql|*/schema.rb|*/schema.prisma) r 2 "database migration or schema";;
+    */migrations/*|*/migrate/*|*/alembic/*|*/flyway/*|*/liquibase/*|*.sql|*/schema.rb|*/schema.prisma) r 2 "database migration or schema"; cats="$cats migrations ";;
   esac
   case "/$lc" in
     *.tf|*.tfvars|*.tf.json|*.hcl|*/terraform/*|*/k8s/*|*/kubernetes/*|*/kustomization.yaml|*/kustomization.yml|*/helm/*|*/chart.yaml|*/charts/*.yaml|*/charts/*.yml|*/charts/*.tpl|\
-    */dockerfile*|*/containerfile*|*/docker-compose*|*/compose.yaml|*/compose.yml|*/pulumi.*|*/cloudformation/*|*/ansible/*|*/procfile|*/fly.toml|*/netlify.toml|*/vercel.json|*/serverless.yml|*/serverless.yaml) r 2 "infrastructure or deployment config";;
+    */dockerfile*|*/containerfile*|*/docker-compose*|*/compose.yaml|*/compose.yml|*/pulumi.*|*/cloudformation/*|*/ansible/*|*/procfile|*/fly.toml|*/netlify.toml|*/vercel.json|*/serverless.yml|*/serverless.yaml) r 2 "infrastructure or deployment config"; cats="$cats infra ";;
   esac
   case "/$lc" in
-    */templates/email*|*/templates/mail*|*/emails/*|*/email-templates/*|*/email_templates/*|*/mail/templates/*|*/mailers/*|*/locales/*|*/locale/*|*/i18n/*|*/l10n/*|*/translations/*|*.po|*.pot|*.xliff|*.xlf) r 2 "customer-facing text: email template or translation";;
+    */templates/email*|*/templates/mail*|*/emails/*|*/email-templates/*|*/email_templates/*|*/mail/templates/*|*/mailers/*|*/locales/*|*/locale/*|*/i18n/*|*/l10n/*|*/translations/*|*.po|*.pot|*.xliff|*.xlf) r 2 "customer-facing text: email template or translation"; cats="$cats customer-text ";;
   esac
   case "$bn" in
-    terms|terms[._-]*|privacy|privacy[._-]*|tos|tos.*|eula|eula[._-]*|*policy*.md|*policy*.mdx|*policy*.txt|*policy*.html|*policy*.htm|*policy*.rst|*policy*.adoc) r 2 "customer-facing text: legal or policy page";;
+    terms|terms[._-]*|privacy|privacy[._-]*|tos|tos.*|eula|eula[._-]*|*policy*.md|*policy*.mdx|*policy*.txt|*policy*.html|*policy*.htm|*policy*.rst|*policy*.adoc) r 2 "customer-facing text: legal or policy page"; cats="$cats customer-text ";;
   esac
   case "/$lc" in
-    */finance/*|*/accounting/*|*/ledger/*|*/ledgers/*) case "$bn" in *.csv|*.tsv|*.xlsx|*.xlsm|*.xls|*.ods|*.parquet|*.json) r 2 "financial data file";; esac;;
+    */finance/*|*/accounting/*|*/ledger/*|*/ledgers/*) case "$bn" in *.csv|*.tsv|*.xlsx|*.xlsm|*.xls|*.ods|*.parquet|*.json) r 2 "financial data file"; cats="$cats payments ";; esac;;
   esac
-  # tests: a deleted test removes a safeguard; any other test change (new files too) is run by cargo test: T1
+  # tests: a deleted test removes a safeguard; any other test change (new files too) runs in the test suite: T1
   local is_test=0
   # shellcheck disable=SC2221,SC2222  # harmless overlap: /test_* is covered by */test_*, same arm and result; mirrors pr-guard-paths.sh
   case "/$lc" in /tests/*|*/tests/*|*_test.*|*_tests.*|*.test.*|*.spec.*|*/test_*|/test_*|*/tests.rs|*/test.rs|*.snap) is_test=1;; esac
   if [ "$is_test" = 1 ]; then
     case "$st" in D*) r 2 "test deleted";; esac
   fi
-  # overrides can only raise
+  # overrides can only raise: presets first (a whole category), then globs; each reason names the override
+  i=0
+  while [ "$i" -lt "${#pr_n[@]}" ]; do
+    case "$cats" in *" ${pr_n[$i]} "*) r "${pr_t[$i]}" "override: preset ${pr_n[$i]} T${pr_t[$i]} in .open-factory/risk-tiers.conf";; esac
+    i=$((i+1))
+  done
   i=0
   while [ "$i" -lt "${#ov_g[@]}" ]; do
     g=${ov_g[$i]}
     case "$g" in */) g="$g*";; esac   # a trailing slash means "everything under"
     # shellcheck disable=SC2254  # $g is a user-supplied glob override and must stay an unquoted pattern
-    case "$lc" in $g) r "${ov_t[$i]}" "override T${ov_t[$i]} glob $(san "${ov_g[$i]}")";; esac
+    case "$lc" in $g) r "${ov_t[$i]}" "override: T${ov_t[$i]} glob $(san "${ov_g[$i]}") in .open-factory/risk-tiers.conf";; esac
     # shellcheck disable=SC2254  # $g is a user-supplied glob override and must stay an unquoted pattern
-    case "/$lc" in $g) r "${ov_t[$i]}" "override T${ov_t[$i]} glob $(san "${ov_g[$i]}")";; esac
+    case "/$lc" in $g) r "${ov_t[$i]}" "override: T${ov_t[$i]} glob $(san "${ov_g[$i]}") in .open-factory/risk-tiers.conf";; esac
     i=$((i+1))
   done
   # T0 only when nothing above fired: docs and assets. Build files, tests and unknown types are never T0.
   if [ "$t" = 1 ]; then
     case "$lc" in
-      *.md|*.markdown|*.rst|*.adoc|*.png|*.jpg|*.jpeg|*.gif|*.webp|*.ico|*/license|license|*/license-*|license-*|*/notice|notice|*/changelog|changelog) t=0; why="docs or asset";;
-      *.txt) case "$lc" in */readme*|readme*|*/license*|license*|*/changelog*|changelog*|*/notice*|notice*|docs/*|*/docs/*) t=0; why="docs or asset";; esac;;
+      *.md|*.markdown|*.rst|*.adoc|*.png|*.jpg|*.jpeg|*.gif|*.webp|*.ico|*/license|license|*/license-*|license-*|*/notice|notice|*/changelog|changelog) t=0; why="0 docs or asset";;
+      *.txt) case "$lc" in */readme*|readme*|*/license*|license*|*/changelog*|changelog*|*/notice*|notice*|docs/*|*/docs/*) t=0; why="0 docs or asset";; esac;;
     esac
-    [ "$is_test" = 1 ] && { t=1; why="test file (cargo test runs it)"; }
+    [ "$is_test" = 1 ] && { t=1; why="1 test file"; }
   fi
-  [ "$t" = 1 ] && [ -z "$why" ] && why="ordinary source or unrecognised file type"
+  [ "$t" = 1 ] && [ -z "$why" ] && why="1 ordinary source or unrecognised file type"
   C=$t CW=$why
 }
 
@@ -227,13 +264,17 @@ record() { # record <path> <status> <oldmode> <newmode> [<oldpath>]
   if [ -n "${5:-}" ]; then
     classify "$5" "$2" "$3" "$4"
     if [ "$C" -gt "$best" ]; then best=$C; bw=$CW; elif [ "$C" -eq "$best" ] && [ -n "$CW" ]; then bw="$bw${bw:+$'\n'}$CW"; fi
-    case "$2" in R*|C*) [ "$best" -ge 3 ] && bw="$bw${bw:+$'\n'}rename or copy touching a T3 path";; esac
+    case "$2" in R*|C*) [ "$best" -ge 3 ] && bw="$bw${bw:+$'\n'}3 rename or copy touching a T3 path";; esac
   fi
   raise "$best"
-  local wj="" wl
-  while IFS= read -r wl; do [ -n "$wl" ] && wj="$wj${wj:+; }$wl"; done <<<"$bw"
+  # keep only the triggers at the final tier, so a raised file names what raised it (an override, not "config keys")
+  local wj="" wl top_w=""
+  while IFS= read -r wl; do
+    case "$wl" in "$best "*) wl=${wl#"$best "}; case "$NL$top_w$NL" in *"$NL$wl$NL"*) ;; *) top_w="$top_w${top_w:+$'\n'}$wl";; esac;; esac
+  done <<<"$bw"
+  while IFS= read -r wl; do [ -n "$wl" ] && wj="$wj${wj:+; }$wl"; done <<<"$top_w"
   FILES+=("T$best $(san "$1")"); WHYS+=("$(san "$wj")")
-  [ "$best" -ge 2 ] && while IFS= read -r t; do [ -n "$t" ] && add_reason "T$best $(san "$1"): $t"; done <<<"$bw"
+  [ "$best" -ge 2 ] && while IFS= read -r t; do [ -n "$t" ] && add_reason "T$best $(san "$1"): $t"; done <<<"$top_w"
   return 0
 }
 
@@ -260,6 +301,7 @@ fail_closed() { # fail_closed <message> <next step, one line>: T3, exit 1, and s
   fi
   exit 1
 }
+[ -z "$ov_err" ] || fail_closed "$ov_err" "fix or delete that line: the form is preset <name> T2|T3, and the names are $PRESETS"
 
 # Kit install hint (git mode). The manifest's hashes are written in the same change, so a match proves only that the
 # files agree with a manifest the same author could have written, not that they are the genuine kit. It never lowers

@@ -16,6 +16,7 @@ want() { # want <name> <tier> <paths...>
 want "docs md T0"                  T0 README.md docs/guide.md
 want "image asset T0"              T0 docs/logo.png
 want "new test file T1"            T1 "A	crates/core/tests/new_case.rs"
+out=$(printf 'web/src/a.test.ts\n' | bash "$RT" --files-from - --explain); echo "$out" | grep -qx 'FILE=T1 web/src/a.test.ts (test file)' && ok "test label is language-neutral" || bad "test label" "$out"
 want "ordinary source T1"          T1 crates/core/src/lib_helper.rs
 want "CMakeLists.txt not doc T2"   T2 CMakeLists.txt
 want "Makefile T2"                 T2 Makefile
@@ -30,6 +31,40 @@ want "unknown type T1 not T0"      T1 data/blob.xyz
 want "no extension T1"             T1 src/thing
 want "Cargo.toml T2"               T2 crates/core/Cargo.toml
 want "Cargo.lock T2"               T2 Cargo.lock
+# supply chain: wrappers and verification metadata execute everywhere (T3); lockfiles, vendor, catalogs T2, any depth
+want "gradle wrapper jar T3"       T3 gradle/wrapper/gradle-wrapper.jar
+want "gradlew T3"                  T3 gradlew
+want "gradlew.bat T3"              T3 gradlew.bat
+want "nested gradlew T3"           T3 android/gradlew
+want "wrapper properties T3"       T3 gradle/wrapper/gradle-wrapper.properties
+want "mvnw T3"                     T3 mvnw
+want "maven wrapper jar T3"        T3 .mvn/wrapper/maven-wrapper.jar
+want "verification metadata T3"   T3 gradle/verification-metadata.xml
+want "yarn release binary T3"      T3 .yarn/releases/yarn-4.1.0.cjs
+want "version catalog T2"          T2 gradle/libs.versions.toml
+want "gradle.lockfile T2"          T2 gradle.lockfile
+want "settings.gradle T2"          T2 settings.gradle
+want "settings.gradle.kts T2"      T2 settings.gradle.kts
+want "go vendor T2"                T2 vendor/github.com/x/y/z.go
+want "nested vendor T2"            T2 services/api/vendor/golang.org/x/net/http.go
+want "root uv.lock T2"             T2 uv.lock
+want "root poetry.lock T2"         T2 poetry.lock
+want "root Pipfile T2"             T2 Pipfile
+for lf in package-lock.json pnpm-lock.yaml yarn.lock go.sum web/package-lock.json api/uv.lock bun.lock Gemfile.lock composer.lock; do want "lockfile $lf T2" T2 "$lf"; done
+out=$(printf '%s\n' uv.lock gradlew | bash "$RT" --files-from - --explain)
+echo "$out" | grep -qx 'REASON=T2 uv.lock: supply chain: lockfile, vendored dependency, version catalog or build settings' && ok "lockfile reason says supply chain" || bad "lockfile reason" "$out"
+echo "$out" | grep -qx 'FILE=T3 gradlew (supply chain: build-tool wrapper or dependency verification metadata (runs on every dev and CI machine))' && ok "wrapper reason says supply chain" || bad "wrapper reason" "$out"
+# request gates: web middleware and Next.js config T2; an auth path stays T3
+want "src/middleware.ts T2"        T2 src/middleware.ts
+want "root middleware.js T2"       T2 middleware.js
+want "nested middleware T2"        T2 apps/web/src/middleware.ts
+want "next proxy.ts T2"            T2 src/proxy.ts
+want "next.config.js T2"           T2 next.config.js
+want "next.config.mjs T2"          T2 apps/web/next.config.mjs
+want "auth middleware T3"          T3 src/auth/middleware.ts
+want "app/api/auth route T3"       T3 app/api/auth/[...nextauth]/route.ts
+want "middleware.go not a gate"    T1 internal/middleware.go
+out=$(printf 'src/middleware.ts\n' | bash "$RT" --files-from -); echo "$out" | grep -qx 'REASON=T2 src/middleware.ts: request gate: web middleware runs before every matched request' && ok "middleware reason says request gate" || bad "middleware reason" "$out"
 want "package.json T2"             T2 web/package.json
 want "build.rs T2"                 T2 crates/core/build.rs
 want "lib.rs public API T2"        T2 crates/core/src/lib.rs
@@ -165,6 +200,31 @@ R3="$OF_TMP/ov3"; mkrepo "$R3"; mkdir -p "$R3/.open-factory"; printf 'T2\nT7 doc
 git -C "$R3" add -A >/dev/null; git -C "$R3" commit -q -m conf; git -C "$R3" branch b3; echo more >>"$R3/docs/a.md"; cm "$R3"
 t=$(rt_in "$R3" --base b3 --head feat | sed -n 's/^TIER=//p'); [ "$t" = T0 ] && ok "malformed override ignored" || bad "malformed override ignored" "$t"
 
+# presets: raise a whole built-in category; the REASON names the override, not the old category text
+P="$OF_TMP/preset"; mkrepo "$P"; mkdir -p "$P/.open-factory"
+printf '# owners want a human on these\n   \npreset customer-text T3\nPRESET payments T3\npreset migrations T3\npreset infra T3\npreset supply-chain T3\nT3 config/*\n' >"$P/.open-factory/risk-tiers.conf"
+pt() { printf '%s\n' "$@" | rt_in "$P" --files-from - --explain; }
+for pp in app/templates/email/welcome.html:customer-text locales/de.json:customer-text docs/privacy.md:customer-text app/payments/stripe.py:payments data/finance/q1.csv:payments \
+  db/migrate/1_add.rb:migrations infra/main.tf:infra Dockerfile:infra package-lock.json:supply-chain Cargo.toml:supply-chain vendor/x/y.go:supply-chain; do
+  f=${pp%%:*} c=${pp#*:}
+  out=$(pt "$f"); echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -qxF "REASON=T3 $f: override: preset $c T3 in .open-factory/risk-tiers.conf" && ok "preset $c raises $f to T3" || bad "preset $c $f" "$out"
+done
+out=$(pt src/main.rs docs/a.md); echo "$out" | grep -q '^TIER=T1' && ok "presets leave other files alone" || bad "preset scope" "$out"
+out=$(pt config/app.yaml); echo "$out" | grep -qxF 'REASON=T3 config/app.yaml: override: T3 glob config/* in .open-factory/risk-tiers.conf' && ! echo "$out" | grep -q 'config keys' && ok "glob override reason names the override, not config keys" || bad "override reason" "$out"
+out=$(pt app/payments/stripe.py); [ "$(echo "$out" | grep -c '^REASON=')" = 1 ] && ok "raised file has only the override reason" || bad "one reason" "$out"
+printf 'preset customer-texts T3\n' >"$P/.open-factory/risk-tiers.conf"
+out=$(pt src/main.rs 2>/dev/null); rc=$?; [ "$rc" = 1 ] && [ "${out%%$'\n'*}" = TIER=T3 ] && echo "$out" | grep -q '^REASON=could not compute the tier: line 1 of .open-factory/risk-tiers.conf is not a known preset' && echo "$out" | grep -q '^NEXT=.*customer-text payments migrations infra supply-chain' && ok "unknown preset fails closed T3 with NEXT" || bad "unknown preset" "rc=$rc $out"
+for badline in 'preset payments T1' 'preset payments' 'preset payments T3 extra' 'preset'; do
+  printf 'preset infra T3\n%s\n' "$badline" >"$P/.open-factory/risk-tiers.conf"
+  out=$(pt src/main.rs 2>/dev/null); rc=$?; [ "$rc" = 1 ] && [ "${out%%$'\n'*}" = TIER=T3 ] && echo "$out" | grep -q '^REASON=.*line 2 of' && ok "malformed preset '$badline' fails closed" || bad "malformed preset '$badline'" "rc=$rc $out"
+done
+printf 'preset nope T3\n' >"$P/.open-factory/risk-tiers.conf"
+out=$(printf 'src/main.rs\n' | rt_in "$P" --files-from - --json 2>/dev/null); printf '%s\n' "$out" | python3 -m json.tool >/dev/null 2>&1 && case "$out" in '{"tier":"T3"'*'"next":"'*) true;; *) false;; esac && ok "unknown preset --json valid, T3, carries next" || bad "unknown preset json" "$out"
+printf 'preset payments T2\n' >"$P/.open-factory/risk-tiers.conf"
+out=$(pt app/payments/stripe.py); echo "$out" | grep -q '^TIER=T2' && ok "preset T2 is accepted (a no-op on a T2 category)" || bad "preset T2" "$out"
+printf 'preset supply-chain T3\n' >"$P/.open-factory/risk-tiers.conf"; git -C "$P" add -A; git -C "$P" commit -q -m conf; git -C "$P" branch -f main
+echo '{}' >"$P/package-lock.json"; out=$(rt_in "$P" --base main --json); printf '%s\n' "$out" | python3 -m json.tool >/dev/null 2>&1 && case "$out" in '{"tier":"T3"'*'preset supply-chain T3'*) true;; *) false;; esac && ok "git mode preset --json valid T3" || bad "git preset json" "$out"
+
 # git mode
 R4="$OF_TMP/git"; mkrepo "$R4"
 echo more >>"$R4/docs/a.md"; cm "$R4"
@@ -262,7 +322,7 @@ if command -v python3 >/dev/null 2>&1; then
   jv "bad base with control char" "$(rt_in "$R4" --base "$(printf 'x\001y')" --json 2>/dev/null)"
   J="$OF_TMP/jov"; mkrepo "$J"; mkdir -p "$J/.open-factory"; printf 'T3 docs/[a\001]*\n' >"$J/.open-factory/risk-tiers.conf"; git -C "$J" add -A; git -C "$J" commit -q -m c; git -C "$J" branch -f main
   echo more >>"$J/docs/a.md"; out=$(rt_in "$J" --base main --json); jv "override glob with control char" "$out"
-  case "$out" in *'override T3 glob docs/[a?]*'*) ok "override glob sanitized";; *) bad "override glob sanitized" "$out";; esac
+  case "$out" in *'override: T3 glob docs/[a?]* in .open-factory/risk-tiers.conf'*) ok "override glob sanitized";; *) bad "override glob sanitized" "$out";; esac
   out=$(rt_in "$J" --base main); echo "$out" | grep -q $'\001' && bad "REASON carries raw control char" "$out" || ok "REASON text has no raw control char"
   jv "git mode" "$(rt_in "$R4" --base main --json --explain)"
 else

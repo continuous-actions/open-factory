@@ -31,7 +31,7 @@ echo '{"scripts":{"lint":"x","test":"y","build":"z"}}' > "$p/package.json"; : > 
 out=$(cd "$p" && stack --list)
 eq node-list "$out" "$(printf 'node\tnode-lint\tpnpm run lint\nnode\tnode-test\tpnpm run test')"
 echo '{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}' > "$p/package.json"
-eq node-placeholder "$(cd "$p" && stack --list)" ""
+out=$(cd "$p" && stack --list); eq node-placeholder-rc $? 0; eq node-placeholder "$out" ""
 echo '{"scripts":{"typecheck":"t","format:check":"f"}}' > "$p/package.json"; rm "$p/pnpm-lock.yaml"; : > "$p/yarn.lock"
 out=$(cd "$p" && stack --list)
 has node-yarn "$out" "yarn run typecheck"; has node-fmt "$out" "node-format-check	yarn run format:check"
@@ -52,7 +52,7 @@ eq py-ruff-only "$(cd "$p" && stack --list | cut -f2)" "python-ruff"
 mkdir "$p/tests"; printf 'mypy>=1\npytest\n' > "$p/requirements-dev.txt"
 eq py-all "$(cd "$p" && stack --list | cut -f2 | tr '\n' ' ')" "python-ruff python-mypy python-pytest "
 p=$(newproj py-bare); echo 'requests' > "$p/requirements.txt"
-eq py-none "$(cd "$p" && stack --list)" ""
+out=$(cd "$p" && stack --list); eq py-none-rc $? 0; eq py-none "$out" ""
 
 # go and java
 p=$(newproj go); echo 'module x' > "$p/go.mod"
@@ -102,9 +102,58 @@ kit "go repo"; echo module > "$p/go.mod"
 out=$(cd "$p" && bash scripts/factory-check.sh --require-checks 2>&1); rc=$?
 eq go-gate-rc $rc 0; has go-gate "$out" "factory-check: ok"
 out=$(cd "$p" && FAIL_TOOL=go bash scripts/factory-check.sh 2>&1); eq go-gate-fail $? 1
-kit "rust only"; printf '[package]\nname="x"\nversion="0.1.0"\n' > "$p/Cargo.toml"
-out=$(cd "$p" && bash scripts/factory-check.sh --quick 2>&1)
+kit "rust only"; printf '[package]\nname="x"\nversion="0.1.0"\n' > "$p/Cargo.toml"; mkdir "$p/src" "$p/tests"
+printf 'fn main() {}\n' > "$p/src/main.rs"
+out=$(cd "$p" && bash scripts/factory-check.sh --quick 2>&1); rc=$?
+eq rust-only-rc $rc 0; has rust-only-ok "$out" "factory-check: ok"
 case "$out" in *"== stacks"*|*NOTHING*) bad "rust-only output changed";; *) ok;; esac
+# a bare tests/ dir in a Rust repo is not a pytest signal
+eq rust-tests-dir "$(cd "$p" && stack --list --no-rust; echo "rc=$?")" "rc=0"
+
+# --require-checks: Cargo.toml but no .rs in scope (--changed) means nothing ran
+rm -rf "$p/src"; (cd "$p" && git init -q && git add -A && git -c user.email=a@b -c user.name=n commit -qm i)
+out=$(cd "$p" && bash scripts/factory-check.sh --changed HEAD 2>&1); rc=$?
+eq cargo-noscope-rc $rc 0; has cargo-noscope "$out" "NOTHING CHECKED"
+case "$out" in *"factory-check: ok"*) bad "cargo-noscope printed ok";; *) ok;; esac
+out=$(cd "$p" && bash scripts/factory-check.sh --changed HEAD --require-checks 2>&1); eq cargo-noscope-require $? 1
+
+# factory-stack.sh not installed: warning, no ok, --require-checks fails
+kit "no stack script"; rm "$p/scripts/factory-stack.sh"; echo module > "$p/go.mod"
+out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); rc=$?
+eq nostk-rc $rc 0; has nostk-warn "$out" "factory-check: WARNING stack checks skipped (scripts/factory-stack.sh not installed)"
+case "$out" in *"factory-check: ok"*) bad "nostk printed ok";; *) ok;; esac
+out=$(cd "$p" && bash scripts/factory-check.sh --require-checks 2>&1); eq nostk-require $? 1
+
+# invalid package.json / non-object scripts is a visible FAIL
+p=$(newproj badpkg); echo '{not json' > "$p/package.json"
+out=$(cd "$p" && stack --run 2>&1); eq badpkg-rc $? 1; has badpkg-msg "$out" "not valid JSON"
+echo '{"scripts":"lint"}' > "$p/package.json"
+out=$(cd "$p" && stack --run 2>&1); eq badscripts-rc $? 1; has badscripts-msg "$out" "not an object"
+echo '{"scripts":["a"]}' > "$p/package.json"; (cd "$p" && stack --run >/dev/null 2>&1); eq badscripts-array $? 1
+echo '{"name":"x"}' > "$p/package.json"; (cd "$p" && stack --run >/dev/null 2>&1); eq nopkgscripts-ok $? 0
+
+# --quick names what it skipped; a pytest-only repo must not claim "no supported stack"
+kit "py quick"; printf '[tool.pytest.ini_options]\n' > "$p/pyproject.toml"
+out=$(cd "$p" && bash scripts/factory-check.sh --quick 2>&1); rc=$?
+eq pyquick-rc $rc 0; has pyquick-skipped "$out" "--quick skipped: python-pytest"
+has pyquick-nothing "$out" "NOTHING CHECKED (--quick skipped every detected check"
+case "$out" in *"no supported stack"*) bad "pyquick claimed no stack";; *) ok;; esac
+out=$(cd "$p" && bash scripts/factory-check.sh --quick --require-checks 2>&1); eq pyquick-require $? 1
+kit "java quick"; : > "$p/pom.xml"
+out=$(cd "$p" && bash scripts/factory-check.sh --quick 2>&1)
+has javaquick "$out" "--quick skipped: java-maven"
+case "$out" in *"no supported stack"*) bad "javaquick claimed no stack";; *) ok;; esac
+has help-quick "$(bash "$repo/scripts/factory-check.sh" --help)" "slow stack checks"
+
+# stack.conf: bad names, tabs, CRLF, no '='
+p=$(newproj conf); mkdir "$p/.factory"
+for bad in 'bad name=true' 'a;b=true' 'x$y=true' 'noequals'; do
+  printf '%s\n' "$bad" > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq "conf-bad[$bad]" $? 2
+done
+printf 'ci=echo\ta\n' > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq conf-tab $? 2
+printf 'ci=true\r\n' > "$p/.factory/stack.conf"
+# CRLF: the command must not silently carry a trailing CR into bash -c (it would run `true\r`)
+(cd "$p" && stack --run >/dev/null 2>&1); eq conf-crlf-run $? 0
 
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

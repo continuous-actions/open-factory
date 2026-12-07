@@ -15,10 +15,12 @@ A missing tool or a failing command is a FAIL (a missing tool exits 127 and is r
 | --- | --- |
 | `Cargo.toml` | handled by `factory-check.sh` itself (`--no-rust` hides it from the stack script) |
 | `package.json` | for each script it defines among `lint`, `typecheck`, `test`, `format:check`: `node-<script>: <pm> run <script>`. `<pm>` is pnpm (`pnpm-lock.yaml`), yarn (`yarn.lock`), bun (`bun.lockb`/`bun.lock`), else npm. npm's placeholder "no test specified" script is ignored. Needs `jq`. |
-| `pyproject.toml`, `requirements*.txt`, `setup.cfg`, `setup.py` | `python-ruff: ruff check .` if ruff is configured (`[tool.ruff]`, `ruff.toml`) or in a requirements file; `python-mypy: mypy .` likewise; `python-pytest: pytest` if configured, in requirements, or a `tests/` dir or `conftest.py` exists |
+| `pyproject.toml`, `requirements*.txt`, `setup.cfg`, `setup.py` | `python-ruff: ruff check .` if ruff is configured (`[tool.ruff]`, `ruff.toml`) or in a requirements file; `python-mypy: mypy .` likewise; `python-pytest: pytest` if configured, in requirements, or a `tests/` dir (not when `Cargo.toml` exists) or `conftest.py` exists |
 | `go.mod` | `go-fmt` (fails if `gofmt -l .` lists files), `go-vet: go vet ./...`, `go-test: go test ./...` |
 | `pom.xml` | `java-maven: mvn -q verify` |
 | `build.gradle(.kts)` | `java-gradle: ./gradlew check` if `gradlew` is executable, else `gradle check` |
+
+A `package.json` that is not valid JSON, or whose `scripts` is not an object, produces a visible `node-package-json` FAIL, never silence.
 
 A stack with no checks to run (for example a Python repo with no configured tool) counts as not detected.
 
@@ -26,11 +28,19 @@ A stack with no checks to run (for example a Python repo with no configured tool
 
 `.factory/stack.conf` holds one `name=command` per line (`#` comments). A name from the table replaces that check; a new name adds a `custom` check. Commands run through `bash -c` in the project root. An empty command is rejected: a check cannot be disabled silently (delete the line you do not want only by replacing it with a real command, for example `go-vet=go vet -tags ci ./...`).
 
-**In CI this file must come from the default branch, never from the pull request under test.** A PR that edits it could swap every check for `true`, or run arbitrary code on the runner. Check it out from the base branch (or compare it with the base copy) before running the gate. Locally it is your own file and is trusted.
+**Trust limits.** In CI take `.factory/stack.conf` from the default branch, not from the pull request under test, so a PR cannot swap every check for `true`. That is all it does. It does not stop a PR from editing `package.json` scripts, removing `[tool.ruff]` from `pyproject.toml`, deleting `tests/`, or swapping `./gradlew` for its own script: the gate runs whatever the PR's own files say. Running `factory-check.sh` on an untrusted PR executes PR code, exactly like any CI test run, so do it in a sandbox (no secrets, no write token). Also make `.factory/stack.conf` a protected path in `pr-guard-paths.sh`; that follow-up is owned by another thread and is not done here.
+
+## Behaviour change for Rust repos
+
+Rust-only repos behave as before, with two differences: a root `package.json` in a Rust repo now adds npm checks (previously ignored), and a bare `tests/` directory is not treated as a pytest signal when `Cargo.toml` exists. `factory-check.sh` also no longer prints `ok` when no check actually ran (see below).
 
 ## When nothing is checked
 
-If there is no `Cargo.toml` and no stack check at all, `factory-check.sh` prints `factory-check: NOTHING CHECKED (no supported stack detected)` instead of `ok` and exits 0. Pass `--require-checks` (recommended in CI) to exit 1 instead. The existing memory check does not count as a check.
+`factory-check.sh` prints `ok` only if at least one check actually ran (the panic scan over at least one Rust file, cargo fmt or clippy, or a stack check). A `Cargo.toml` alone does not count: with `--changed`/`--staged` and no `.rs` files in scope, fmt and clippy are skipped and the result is `factory-check: NOTHING CHECKED (...)`, exit 0. Pass `--require-checks` (recommended in CI) to exit 1 instead. The memory check does not count as a check.
+
+If `scripts/factory-stack.sh` is not installed (the installer does not copy it yet), stack checks are skipped: the gate prints `factory-check: WARNING stack checks skipped (scripts/factory-stack.sh not installed)`, does not print `ok`, and with `--require-checks` fails.
+
+`--quick` prints `factory-check: --quick skipped: <names>` listing every check it dropped (`rust-clippy` and the slow stack checks). If that leaves nothing to run, the message says `--quick skipped every detected check` rather than claiming no stack was detected.
 
 ## Limits
 

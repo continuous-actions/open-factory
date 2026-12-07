@@ -29,7 +29,11 @@ has() { grep -qE "$2" "$1" 2>/dev/null; }
 if [ -f package.json ]; then
   pm=npm
   if [ -f pnpm-lock.yaml ]; then pm=pnpm; elif [ -f yarn.lock ]; then pm=yarn; elif [ -f bun.lockb ] || [ -f bun.lock ]; then pm=bun; fi
-  if command -v jq >/dev/null; then
+  if ! command -v jq >/dev/null; then
+    add node node-jq-missing 'echo "factory-stack: jq is required to read package.json scripts" >&2; exit 1'
+  elif ! jq -e '(.scripts // {}) | type == "object"' package.json >/dev/null 2>&1; then
+    add node node-package-json 'echo "factory-stack: package.json is not valid JSON or its scripts field is not an object" >&2; exit 1'
+  else
     for s in lint typecheck test format:check; do
       v=$(jq -r --arg s "$s" '(.scripts // {})[$s] // empty | strings' package.json 2>/dev/null) || v=""
       [ -n "$v" ] || continue
@@ -37,18 +41,16 @@ if [ -f package.json ]; then
       slow=0; [ "$s" = test ] && slow=1
       add node "node-${s/:/-}" "$pm run $s" "$slow"
     done
-  else
-    add node node-jq-missing 'echo "factory-stack: jq is required to read package.json scripts" >&2; exit 1'
   fi
 fi
 
-# Python: only tools that are configured, listed in a requirements file, or (pytest) have tests present.
+# Python: only tools that are configured, listed in a requirements file, or (pytest) have tests present (a bare tests/ dir does not count in a repo with a Cargo.toml).
 if [ -f pyproject.toml ] || ls requirements*.txt >/dev/null 2>&1 || [ -f setup.cfg ] || [ -f setup.py ]; then
   reqs=$(ls requirements*.txt 2>/dev/null)
   inreq() { [ -n "$reqs" ] && printf '%s\n' "$reqs" | while IFS= read -r r; do grep -qiE "^[[:space:]]*$1([[:space:]]|[<>=!~\[;#]|\$)" "$r" && echo y; done | grep -q y; }
   if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff 'ruff check .'; fi
   if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy' || inreq mypy; then add python python-mypy 'mypy .'; fi
-  if [ -f pytest.ini ] || [ -f conftest.py ] || [ -d tests ] || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest 'pytest' 1; fi
+  if [ -f pytest.ini ] || [ -f conftest.py ] || { [ -d tests ] && [ ! -f Cargo.toml ]; } || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest 'pytest' 1; fi
 fi
 
 # Go
@@ -69,7 +71,7 @@ conf=.factory/stack.conf
 if [ -f "$conf" ]; then
   ln=0
   while IFS= read -r line || [ -n "$line" ]; do
-    ln=$((ln+1))
+    ln=$((ln+1)); line="${line%$'\r'}"   # tolerate CRLF files
     line="${line#"${line%%[![:space:]]*}"}"
     case "$line" in ''|'#'*) continue;; esac
     case "$line" in *=*) ;; *) echo "factory-stack: $conf:$ln: expected name=command" >&2; exit 2;; esac

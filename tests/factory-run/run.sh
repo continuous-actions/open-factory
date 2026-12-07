@@ -340,7 +340,16 @@ echo "$out" | grep -qi 'default branch' && echo "$out" | grep -qi 'stack'; check
 # default branch with factory-stack.sh but no factory-allowlist.sh (kit update not merged yet): nothing, with a reason
 newrepo; mkpoly; git -C "$T/repo" rm -q scripts/factory-allowlist.sh; echo '[package]' > "$T/repo/Cargo.toml"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm noallow
 out=$(run "x" --tool claude --dry-run 2>&1)
-! echo "$out" | grep -qE 'Bash\((npm|cargo|pytest)' && echo "$out" | grep -q 'no scripts/factory-allowlist.sh on the default branch'; check $? "no default-branch factory-allowlist.sh: no stack or cargo entries, explained"
+! echo "$out" | grep -qE 'Bash\((npm|pytest)' && echo "$out" | grep -q 'no scripts/factory-allowlist.sh on the default branch'; check $? "no default-branch factory-allowlist.sh: no stack entries, explained"
+echo "$out" | grep -qF 'Bash(cargo test --workspace)' && echo "$out" | grep -qF 'Bash(cargo fmt --all -- --check)'; check $? "cargo entries do not depend on the default branch's factory-allowlist.sh"
+# cargo entries are present even when the default branch has no kit scripts at all
+newrepo; git -C "$T/repo" checkout -q -b feature; echo '[package]' > "$T/repo/Cargo.toml"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm c
+out=$(run "x" --tool claude --dry-run 2>&1)
+echo "$out" | grep -qF 'Bash(cargo clippy --workspace --all-targets -- -D warnings)' && echo "$out" | grep -qF 'Bash(cargo check --workspace)'; check $? "cargo entries without any default-branch kit scripts"
+# a default-branch allow list that also prints a cargo command does not duplicate the entry
+newrepo; mkpoly; printf '#!/usr/bin/env bash\necho "cargo test --workspace"\necho "go vet ./..."\n' > "$T/repo/scripts/factory-allowlist.sh"; echo '[package]' > "$T/repo/Cargo.toml"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm dup
+out=$(run "x" --tool claude --dry-run 2>&1)
+[ "$(printf '%s' "$out" | grep -o 'Bash(cargo test --workspace)' | wc -l | tr -d ' ')" = 1 ] && echo "$out" | grep -qF 'Bash(go vet ./...)'; check $? "cargo entry deduplicated against the allow list"
 # the allowlist from the default branch runs even when the stack script is missing there (cargo entries only)
 newrepo; mkdir -p "$T/repo/scripts"; cp "$REALALLOW" "$T/repo/scripts/"; echo '[package]' > "$T/repo/Cargo.toml"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm cargoonly
 out=$(run "x" --tool claude --dry-run 2>&1)

@@ -217,7 +217,10 @@ if [ "$PLAN_FIRST" = 1 ]; then PHASE=plan; else PHASE=run; fi
 # Push is allowed to exactly this branch and nothing else (no * so no flags, no extra refspecs). Real enforcement is
 # branch protection on the remote plus the main-sha check below, not this list and not the prompt.
 CLAUDE_GIT="Bash(git add -A),Bash(git add .),Bash(git commit -m *),Bash(git push origin HEAD:refs/heads/$BRANCH),Bash(gh pr create --draft --fill),Bash(gh pr view *),Bash(gh pr checks *)"
-# Per-stack and cargo entries (claude run pass only). They come from scripts/factory-allowlist.sh, fed the output of
+# exact cargo commands (the ones factory-check.sh runs); no wildcard, so no extra flags such as --manifest-path or --target-dir.
+# Always present when Cargo.toml is committed at HEAD, independent of the default branch's scripts (as before factory-allowlist.sh).
+CLAUDE_CARGO_LIST="cargo fmt --all -- --check|cargo clippy --workspace --all-targets -- -D warnings|cargo test --workspace|cargo check --workspace"
+# Per-stack entries (claude run pass only). They come from scripts/factory-allowlist.sh, fed the output of
 # scripts/factory-stack.sh --list, both as they are on the DEFAULT branch (with that branch's .factory/stack.conf), never HEAD
 # or the working tree: the agent can commit to a reused feature branch, and these scripts run outside the agent's sandbox.
 # The default branch's tree is extracted with `git archive` into the private scratch dir and the scripts run there with a
@@ -257,15 +260,14 @@ resolve_default() {
 }
 resolve_default
 STK_SECS=30; if [ "${OPEN_FACTORY_RUN_TEST:-}" = 1 ] && isint "${OPEN_FACTORY_RUN_STACK_TIMEOUT:-}"; then STK_SECS=$OPEN_FACTORY_RUN_STACK_TIMEOUT; fi
-STACKREF=""; CARGO_FLAG=""
-git cat-file -e HEAD:Cargo.toml 2>/dev/null && CARGO_FLAG=--cargo
+STACKREF=""
 if [ "$TOOL" = claude ] && [ "$PHASE" = run ]; then
-  if [ -n "$DEF_NOTE" ]; then STACK_NOTE="$DEF_NOTE: no stack or cargo commands are allowed"
+  if [ -n "$DEF_NOTE" ]; then STACK_NOTE="$DEF_NOTE: no stack commands are allowed"
   elif [ -n "$DEF_SHA" ] && git cat-file -e "$DEF_SHA^{commit}" 2>/dev/null; then STACKREF=$DEF_SHA
-  elif [ -n "$DEF_SHA" ]; then STACK_NOTE="default branch commit $DEF_SHA is not in the local object database (fetch it): no stack or cargo commands are allowed"; fi
-  if [ -z "$STACKREF" ]; then [ -n "$STACK_NOTE" ] || STACK_NOTE="no default branch found (remote HEAD, main, master): no stack or cargo commands are allowed"
+  elif [ -n "$DEF_SHA" ]; then STACK_NOTE="default branch commit $DEF_SHA is not in the local object database (fetch it): no stack commands are allowed"; fi
+  if [ -z "$STACKREF" ]; then [ -n "$STACK_NOTE" ] || STACK_NOTE="no default branch found (remote HEAD, main, master): no stack commands are allowed"
   elif ! git cat-file -e "$STACKREF:scripts/factory-allowlist.sh" 2>/dev/null; then
-    STACK_NOTE="no scripts/factory-allowlist.sh on the default branch (${DEF_NAME:-$DEF_SHA}): no stack or cargo commands are allowed (HEAD's copy is never used; merge the kit update first)"
+    STACK_NOTE="no scripts/factory-allowlist.sh on the default branch (${DEF_NAME:-$DEF_SHA}): no stack commands are allowed (HEAD's copy is never used; merge the kit update first)"
   else
     : > "$TMP/stack.list"
     mkdir -m 700 "$TMP/stk" && git archive --format=tar "$STACKREF" 2>/dev/null | tar -x -C "$TMP/stk" 2>/dev/null
@@ -275,23 +277,31 @@ if [ "$TOOL" = claude ] && [ "$PHASE" = run ]; then
       cd "$ROOT" || exit 2; : > "$TMP/stack.list"
       STACK_NOTE="scripts/factory-stack.sh --list failed on the default branch: no stack commands are allowed"
     fi
-    # shellcheck disable=SC2086  # CARGO_FLAG is empty or the one fixed word --cargo
     if [ -s "$TMP/stk/scripts/factory-allowlist.sh" ] \
-       && { cd "$TMP/stk" && with_timeout "$STK_SECS" env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C bash scripts/factory-allowlist.sh $CARGO_FLAG < "$TMP/stack.list" > "$TMP/allow.list" 2> "$TMP/allow.err"; rc_a=$?; cd "$ROOT"; [ "$rc_a" = 0 ]; }; then
+       && { cd "$TMP/stk" && with_timeout "$STK_SECS" env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C bash scripts/factory-allowlist.sh < "$TMP/stack.list" > "$TMP/allow.list" 2> "$TMP/allow.err"; rc_a=$?; cd "$ROOT"; [ "$rc_a" = 0 ]; }; then
       while IFS= read -r _c || [ -n "$_c" ]; do
         case "$_c" in '') ;; *[!A-Za-z0-9._/:\ -]*) echo "factory-run: stack: ignored allow-list line with unexpected characters" >&2;; *) stack_add "$_c";; esac
       done < "$TMP/allow.list"
       while IFS= read -r _c; do [ -z "$_c" ] || echo "factory-run: stack: $_c" >&2; done < "$TMP/allow.err"
     else
       cd "$ROOT" || exit 2
-      STACK_NOTE="${STACK_NOTE:+$STACK_NOTE; }scripts/factory-allowlist.sh failed on the default branch: no stack or cargo commands are allowed"; STACK_ALLOW=()
+      STACK_NOTE="${STACK_NOTE:+$STACK_NOTE; }scripts/factory-allowlist.sh failed on the default branch: no stack commands are allowed"; STACK_ALLOW=()
     fi
   fi
   [ -z "$STACK_NOTE" ] || echo "factory-run: stack: $STACK_NOTE" >&2
   for _c in ${ALLOW_CMDS[@]+"${ALLOW_CMDS[@]}"}; do stack_add "$_c"; done
 fi
 CLAUDE_TOOLS="Read,Edit,Write,Glob,Grep"
-for _e in ${STACK_ALLOW[@]+"${STACK_ALLOW[@]}"}; do CLAUDE_TOOLS="$CLAUDE_TOOLS,$_e"; done
+CARGO_ALLOW=()
+if git cat-file -e HEAD:Cargo.toml 2>/dev/null; then
+  _ifs=$IFS; IFS='|'; for _c in $CLAUDE_CARGO_LIST; do CARGO_ALLOW[${#CARGO_ALLOW[@]}]="Bash($_c)"; done; IFS=$_ifs
+fi
+for _e in ${CARGO_ALLOW[@]+"${CARGO_ALLOW[@]}"}; do CLAUDE_TOOLS="$CLAUDE_TOOLS,$_e"; done
+# stack entries after the cargo ones, without repeating a cargo entry (a default-branch allow list may print them too)
+for _e in ${STACK_ALLOW[@]+"${STACK_ALLOW[@]}"}; do
+  case " ${CARGO_ALLOW[*]-} " in *" $_e "*) continue;; esac
+  CLAUDE_TOOLS="$CLAUDE_TOOLS,$_e"
+done
 CLAUDE_TOOLS="$CLAUDE_TOOLS,$CLAUDE_GIT"
 CLAUDE_RO='Read,Glob,Grep'
 CMD=()

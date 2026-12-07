@@ -16,9 +16,10 @@
 #   node-<s>             <pm> run <s>   (pm npm|pnpm|yarn|bun) <pm> run <s>               npm --prefix DIR run <s> | pnpm --dir DIR run <s>
 #                        (s: lint typecheck test format:check)                             yarn --cwd DIR run <s> | bun --cwd DIR run <s>
 #   python-ruff          ruff check .[ flags]               ruff check .                  ruff check DIR
-#                        uv run ruff check .[ flags]        uv run ruff check .           uv run --directory DIR ruff check .
-#   python-mypy          mypy .[ flags] / uv run mypy .     mypy . / uv run mypy .        mypy DIR / uv run --directory DIR mypy .
-#   python-pytest        pytest[ flags] / uv run pytest     pytest / uv run pytest        pytest DIR / uv run --directory DIR pytest
+#                        uv run --frozen ruff check .[ flags]  uv run --frozen ruff check .  uv run --frozen --directory DIR ruff check .
+#   python-mypy          mypy .[ flags] / uv run --frozen mypy .  same, without flags        mypy DIR / uv run --frozen --directory DIR mypy .
+#   python-pytest        pytest[ flags] / uv run --frozen pytest  same, without flags        pytest DIR / uv run --frozen --directory DIR pytest
+#   (uv: --frozen never resolves or rewrites uv.lock; uv run still creates .venv and installs the locked packages and the project)
 #   go-fmt               (built-in gofmt -l . snippet)      gofmt -l .                    gofmt -l DIR
 #   go-vet               go vet ./...                       go vet ./...                  go -C DIR vet ./...
 #   go-test              go test ./...                      go test ./...                 go -C DIR test ./...
@@ -76,17 +77,17 @@ map() {
     python-ruff)
       case "$c" in
         "ruff check ."|"ruff check . "*) if [ -z "$d" ]; then emit "ruff check ."; else emit "ruff check $d"; fi; return 0;;
-        "uv run ruff check ."|"uv run ruff check . "*) if [ -z "$d" ]; then emit "uv run ruff check ."; else emit "uv run --directory $d ruff check ."; fi; return 0;;
+        "uv run --frozen ruff check ."|"uv run --frozen ruff check . "*) if [ -z "$d" ]; then emit "uv run --frozen ruff check ."; else emit "uv run --frozen --directory $d ruff check ."; fi; return 0;;
       esac;;
     python-mypy)
       case "$c" in
         "mypy ."|"mypy . "*) if [ -z "$d" ]; then emit "mypy ."; else emit "mypy $d"; fi; return 0;;
-        "uv run mypy ."|"uv run mypy . "*) if [ -z "$d" ]; then emit "uv run mypy ."; else emit "uv run --directory $d mypy ."; fi; return 0;;
+        "uv run --frozen mypy ."|"uv run --frozen mypy . "*) if [ -z "$d" ]; then emit "uv run --frozen mypy ."; else emit "uv run --frozen --directory $d mypy ."; fi; return 0;;
       esac;;
     python-pytest)
       case "$c" in
         "pytest"|"pytest "*) if [ -z "$d" ]; then emit "pytest"; else emit "pytest $d"; fi; return 0;;
-        "uv run pytest"|"uv run pytest "*) if [ -z "$d" ]; then emit "uv run pytest"; else emit "uv run --directory $d pytest"; fi; return 0;;
+        "uv run --frozen pytest"|"uv run --frozen pytest "*) if [ -z "$d" ]; then emit "uv run --frozen pytest"; else emit "uv run --frozen --directory $d pytest"; fi; return 0;;
       esac;;
     go-fmt) if [ "$c" = "$GOFMT" ]; then if [ -z "$d" ]; then emit "gofmt -l ."; else emit "gofmt -l $d"; fi; return 0; fi;;
     go-vet) if [ "$c" = "go vet ./..." ]; then if [ -z "$d" ]; then emit "go vet ./..."; else emit "go -C $d vet ./..."; fi; return 0; fi;;

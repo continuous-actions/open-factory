@@ -5,7 +5,8 @@
 #   --list      print one line per check: stack<TAB>name<TAB>command
 #   --run       run every check; a missing tool or a failing command is a FAIL (exit 1), never a silent skip
 #   --no-rust   leave out the Rust row (factory-check.sh runs cargo itself)
-#   --quick     leave out slow checks (tests, mvn verify, gradle check) and run the quick Java compile checks instead
+#   --quick     leave out slow checks (tests, mvn verify, gradle check); Java compile checks run in their place only when opted in
+#               (java-quick=1 in the config, or OPEN_FACTORY_JAVA_QUICK=1): they run the project's build code, with network
 #   --require-complete  exit 3 when detection was incomplete (projects over the cap, skipped directories or symlinked manifests)
 #   --config PATH  read overrides from PATH instead of .factory/stack.conf (which is then ignored); PATH must be a regular file
 # Detection looks at the root and manifests up to 2 directories deep, at most 12 projects (see docs/stacks.md). `.factory/stack.conf` (`name=command` lines) overrides or extends the
@@ -16,7 +17,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;;
     --config) [ $# -ge 2 ] && [ -n "$2" ] || { echo "factory-stack: --config needs a file path" >&2; exit 2; }; conf=$2; confset=1; shift;;
-    -h|--help) sed -n 2,12p "$0"; exit 0;;
+    -h|--help) sed -n 2,13p "$0"; exit 0;;
     *) echo "factory-stack: unknown option: $1" >&2; exit 2;;
   esac; shift
 done
@@ -44,9 +45,11 @@ CONF
   echo "factory-stack: wrote .factory/stack.conf (all lines commented out; edit it to add checks)"; exit 0
 fi
 
-st=(); nm=(); cm=(); sl=(); dr=(); rw=()
+st=(); nm=(); cm=(); sl=(); dr=(); rw=(); ov=()
 cur=.
-add() { st+=("$1"); nm+=("$2"); cm+=("$3"); sl+=("${4:-0}"); dr+=("$cur"); rw+=("$3"); }
+add() { st+=("$1"); nm+=("$2"); cm+=("$3"); sl+=("${4:-0}"); dr+=("$cur"); rw+=("$3"); ov+=(0); }
+# Java compile checks under --quick are opt-in: they run agent-editable build code (gradle scripts, maven plugins) with network
+javaquick=0; [ "${OPEN_FACTORY_JAVA_QUICK:-}" = 1 ] && javaquick=1
 # Manifests at depth 1-2 (skipping dependency and build dirs). Cargo.toml is not a stack-script project.
 # NUL-separated so a newline in a name cannot split it; unsupported names and dirs we skip on purpose are reported, never silent.
 start=$PWD; list=""
@@ -149,7 +152,8 @@ if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; the
   fi
   inreq() { [ -n "$reqs" ] && printf '%s\n' "$reqs" | while IFS= read -r r; do grep -qiE "^[[:space:]]*$1([[:space:]]|[<>=!~\[;#]|\$)" "$r" && echo y; done | grep -q y; }
   # uv projects (uv.lock here or in a parent up to the repo root, or [tool.uv] in pyproject.toml) run the tools through `uv run`
-  uvr=""; if upfind hasuvlock >/dev/null || has pyproject.toml '^\[tool\.uv'; then uvr="uv run "; fi
+  # --frozen: use uv.lock as it is, never resolve or rewrite it (uv run still creates .venv and installs the locked packages and the project)
+  uvr=""; if upfind hasuvlock >/dev/null || has pyproject.toml '^\[tool\.uv'; then uvr="uv run --frozen "; fi
   if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "${uvr}ruff check .${kitruff:+ $kitruff}"; fi
   if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy' || inreq mypy; then add python python-mypy "${uvr}mypy .${kitmypy:+ $kitmypy}"; fi
   if [ -f pytest.ini ] || [ -f conftest.py ] || { [ -d tests ] && [ ! -f Cargo.toml ]; } || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest "${uvr}pytest" 1; fi
@@ -162,7 +166,8 @@ if mfok go.mod; then
   add go go-test 'go test ./...' 1
 fi
 
-# Java: the full check (slow) and a compile-only check that runs ONLY under --quick (quick feedback; verify/check compile anyway)
+# Java: the full check (slow) and a compile-only check that runs ONLY under --quick and only when opted in (java-quick=1 in the
+# config or OPEN_FACTORY_JAVA_QUICK=1; verify/check compile anyway)
 if mfok pom.xml; then add java java-maven 'mvn -q verify' 1; add java java-maven-compile 'mvn -q compile' 2; fi
 if mfok build.gradle || mfok build.gradle.kts; then
   # the wrapper here, else the repo root's wrapper (multi-project builds keep gradlew at the root), else gradle on PATH
@@ -188,7 +193,7 @@ for d in "${dirs[@]}"; do
     [ "${#nm[@]}" -gt "$b" ] || continue
     projects=$((projects+1))
     if [ "$projects" -gt 12 ]; then   # only directories that produce a check count toward the cap
-      st=("${st[@]:0:$b}"); nm=("${nm[@]:0:$b}"); cm=("${cm[@]:0:$b}"); sl=("${sl[@]:0:$b}"); dr=("${dr[@]:0:$b}"); rw=("${rw[@]:0:$b}")
+      st=("${st[@]:0:$b}"); nm=("${nm[@]:0:$b}"); cm=("${cm[@]:0:$b}"); sl=("${sl[@]:0:$b}"); dr=("${dr[@]:0:$b}"); rw=("${rw[@]:0:$b}"); ov=("${ov[@]:0:$b}")
       capped=$((capped+1)); continue
     fi
     # rename sub-project checks `name:dir` and show the directory in the command
@@ -215,18 +220,40 @@ if [ -f "$conf" ]; then
     case "$n" in ''|-*|*[!A-Za-z0-9_.:/@+-]*) echo "factory-stack: $conf:$ln: bad check name" >&2; exit 2;; esac
     case "$c" in *$'\t'*) echo "factory-stack: $conf:$ln: tabs are not allowed in a command" >&2; exit 2;; esac
     [ -n "$c" ] || { echo "factory-stack: $conf:$ln: empty command for '$n' (a check cannot be silently disabled)" >&2; exit 2; }
+    # reserved option, not a check: java-quick=1 (or 0) turns the Java compile checks under --quick on (off is the default)
+    if [ "$n" = java-quick ]; then
+      case "$c" in 1|on|true|yes) javaquick=1;; 0|off|false|no) javaquick=0;; *) echo "factory-stack: $conf:$ln: java-quick must be 1 or 0" >&2; exit 2;; esac
+      continue
+    fi
     i=0; found=-1
     while [ "$i" -lt "${#nm[@]}" ]; do [ "${nm[$i]}" = "$n" ] && found=$i; i=$((i+1)); done
     if [ "$found" -ge 0 ]; then
       # an override of a sub-project check (name:dir) keeps running in that project directory
-      rw[$found]=$c; cm[$found]=$c
+      rw[$found]=$c; cm[$found]=$c; ov[$found]=1
       if [ "${dr[$found]}" != . ]; then case "${dr[$found]}" in -*) q=$(printf '%q' "./${dr[$found]}");; *) q=$(printf '%q' "${dr[$found]}");; esac; cm[$found]="cd $q && $c"; fi
     else add custom "$n" "$c" 0; fi
   done < "$conf"
 fi
 
+# A built-in Java compile check (quick-only) is dropped when its slow sibling in the same directory was overridden
+# (java-maven -> java-maven-compile, java-gradle -> java-gradle-compile): the owner replaced how that project builds.
+# Built-in compile checks also stay off unless java-quick is on; a compile check the owner overrode is kept.
+i=0
+while [ "$i" -lt "${#nm[@]}" ]; do
+  if [ "${sl[$i]}" = 2 ] && [ "${ov[$i]}" = 0 ]; then
+    if [ "$javaquick" = 0 ]; then sl[$i]=9
+    else
+      n=${nm[$i]}; case "$n" in *:*) sib="${n%%:*}"; sib="${sib%-compile}:${n#*:}";; *) sib=${n%-compile};; esac
+      k=0; while [ "$k" -lt "${#nm[@]}" ]; do [ "${nm[$k]}" = "$sib" ] && [ "${ov[$k]}" = 1 ] && sl[$i]=9; k=$((k+1)); done
+    fi
+  fi
+  i=$((i+1))
+done
+
 i=0; total=0; failed=0
 while [ "$i" -lt "${#nm[@]}" ]; do
+  # sl 9: dropped (see above)
+  if [ "${sl[$i]}" = 9 ]; then i=$((i+1)); continue; fi
   # sl: 0 always, 1 slow (left out by --quick), 2 quick-only (left out without --quick: the slow check covers it)
   if [ "$quick" = 1 ] && [ "${sl[$i]}" = 1 ]; then i=$((i+1)); continue; fi
   if [ "$quick" = 0 ] && [ "${sl[$i]}" = 2 ]; then i=$((i+1)); continue; fi

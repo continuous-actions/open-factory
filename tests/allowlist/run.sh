@@ -17,15 +17,17 @@ out=$( { row node-lint 'pnpm run lint'; row node-format-check 'npm run format:ch
   row python-mypy "mypy . --exclude 'x'"; row python-pytest pytest; row go-fmt "$GOFMT"; row go-vet 'go vet ./...'; row go-test 'go test ./...'
   row java-maven 'mvn -q verify'; row java-gradle './gradlew check'; } | al 2>/dev/null)
 eq root "$out" "$(printf '%s\n' 'pnpm run lint' 'npm run format:check' 'ruff check .' 'mypy .' 'pytest' 'gofmt -l .' 'go vet ./...' 'go test ./...' 'mvn -q verify' 'mvn -q compile' './gradlew check' './gradlew -q compileJava')"
-eq uv-root "$( { row python-ruff 'uv run ruff check . --extend-exclude a'; row python-mypy 'uv run mypy .'; row python-pytest 'uv run pytest'; } | al)" \
-  "$(printf '%s\n' 'uv run ruff check .' 'uv run mypy .' 'uv run pytest')"
+eq uv-root "$( { row python-ruff 'uv run --frozen ruff check . --extend-exclude a'; row python-mypy 'uv run --frozen mypy .'; row python-pytest 'uv run --frozen pytest'; } | al)" \
+  "$(printf '%s\n' 'uv run --frozen ruff check .' 'uv run --frozen mypy .' 'uv run --frozen pytest')"
+# uv without --frozen (could resolve and rewrite uv.lock) has no exact form
+eq uv-unfrozen "$( { row python-pytest 'uv run pytest'; row python-ruff:svc 'cd svc && uv run ruff check .'; } | al 2>/dev/null)" ""
 eq gradle-root "$( { row java-gradle 'gradle check'; row java-gradle-compile 'gradle -q compileJava'; row java-maven-compile 'mvn -q compile'; } | al)" \
   "$(printf '%s\n' 'gradle check' 'gradle -q compileJava' 'mvn -q compile')"
 
 # sub-project rows: one command each, no cd, no &&
 out=$( { row node-lint:web 'cd web && npm run lint'; row node-test:apps/a 'cd apps/a && pnpm run test'; row node-typecheck:b 'cd b && yarn run typecheck'
-  row node-lint:c 'cd c && bun run lint'; row python-ruff:svc/api 'cd svc/api && uv run ruff check .'; row python-mypy:svc/api 'cd svc/api && uv run mypy .'
-  row python-pytest:svc/api 'cd svc/api && uv run pytest'; row python-ruff:py 'cd py && ruff check .'; row python-mypy:py 'cd py && mypy .'
+  row node-lint:c 'cd c && bun run lint'; row python-ruff:svc/api 'cd svc/api && uv run --frozen ruff check .'; row python-mypy:svc/api 'cd svc/api && uv run --frozen mypy .'
+  row python-pytest:svc/api 'cd svc/api && uv run --frozen pytest'; row python-ruff:py 'cd py && ruff check .'; row python-mypy:py 'cd py && mypy .'
   row python-pytest:py 'cd py && pytest'; row go-fmt:services/go "cd services/go && $GOFMT"; row go-vet:services/go 'cd services/go && go vet ./...'
   row go-test:services/go 'cd services/go && go test ./...'; row java-maven:j/m 'cd j/m && mvn -q verify'
   row java-gradle:j/g 'cd j/g && ../../gradlew check'; row java-gradle:k 'cd k && ./gradlew check'; row java-gradle:l 'cd l && gradle check'
@@ -34,9 +36,9 @@ want='npm --prefix web run lint
 pnpm --dir apps/a run test
 yarn --cwd b run typecheck
 bun --cwd c run lint
-uv run --directory svc/api ruff check .
-uv run --directory svc/api mypy .
-uv run --directory svc/api pytest
+uv run --frozen --directory svc/api ruff check .
+uv run --frozen --directory svc/api mypy .
+uv run --frozen --directory svc/api pytest
 ruff check py
 mypy py
 pytest py
@@ -90,14 +92,14 @@ echo 'module x' > "$p/services/go/go.mod"
 printf '#!/bin/sh\n' > "$p/gradlew"; chmod +x "$p/gradlew"; : > "$p/java/app/build.gradle"
 (cd "$p" && bash "$repo/scripts/factory-stack.sh" --list --no-rust) > "$tmp/list" 2>/dev/null
 out=$(al < "$tmp/list")
-for w in 'pnpm --dir packages/web run lint' 'pnpm --dir packages/web run test' 'uv run --directory services/api ruff check .' 'uv run --directory services/api mypy .' \
-         'uv run --directory services/api pytest' 'gofmt -l services/go' 'go -C services/go vet ./...' 'go -C services/go test ./...' \
+for w in 'pnpm --dir packages/web run lint' 'pnpm --dir packages/web run test' 'uv run --frozen --directory services/api ruff check .' 'uv run --frozen --directory services/api mypy .' \
+         'uv run --frozen --directory services/api pytest' 'gofmt -l services/go' 'go -C services/go vet ./...' 'go -C services/go test ./...' \
          './gradlew -p java/app check' './gradlew -p java/app -q compileJava'; do
   printf '%s\n' "$out" | grep -qxF -- "$w" && ok || bad "e2e missing [$w] in [$out]"
 done
 eq e2e-count "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 10
-# the quick list (java compile only) maps too
-out=$(cd "$p" && bash "$repo/scripts/factory-stack.sh" --list --no-rust --quick 2>/dev/null | al)
+# the quick list (java compile only, when opted in) maps too
+out=$(cd "$p" && OPEN_FACTORY_JAVA_QUICK=1 bash "$repo/scripts/factory-stack.sh" --list --no-rust --quick 2>/dev/null | al)
 printf '%s\n' "$out" | grep -qxF './gradlew -p java/app -q compileJava' && ok || bad "quick list compile"
 
 echo "allowlist: $pass passed, $fails failed"

@@ -102,9 +102,14 @@ is_protected() {
   [ -n "$DEFBR" ] && [ "$1" = "$DEFBR" ]
 }
 
-dirty=$(git status --porcelain --untracked-files=all -- . ':(exclude).factory/runs' 2>/dev/null) || die "git status failed"
-[ -z "$dirty" ] || die "working tree is not clean; commit or stash first:
-$(printf '%s\n' "$dirty" | head -10)"
+# Dirty check: ignore ONLY untracked files under .factory/runs/ (the runner's own records) and .open-factory/audit* (the audit marker).
+dirty=$(git status --porcelain --untracked-files=all 2>/dev/null) || die "git status failed"
+dirty=$(printf '%s\n' "$dirty" | awk 'NF && index($0, "?? .factory/runs/") != 1 && index($0, "?? .open-factory/audit") != 1')
+if [ -n "$dirty" ]; then
+  nd=$(printf '%s\n' "$dirty" | wc -l | tr -d ' ')
+  die "working tree is not clean; commit or stash these paths first ($nd):
+$(printf '%s\n' "$dirty" | head -50)$([ "$nd" -gt 50 ] && printf '\n... and %s more' $((nd - 50)))"
+fi
 CUR=$(git symbolic-ref --short -q HEAD 2>/dev/null || echo "")
 HEAD_SHA=$(git rev-parse HEAD 2>/dev/null) || die "repository has no commits"
 
@@ -180,7 +185,41 @@ case "$BRANCH" in ''|-*|*[!A-Za-z0-9._/-]*) die "branch name '$BRANCH' has chara
 if [ "$PLAN_FIRST" = 1 ]; then PHASE=plan; else PHASE=run; fi
 # Push is allowed to exactly this branch and nothing else (no * so no flags, no extra refspecs). Real enforcement is
 # branch protection on the remote plus the main-sha check below, not this list and not the prompt.
-CLAUDE_TOOLS="Read,Edit,Write,Glob,Grep,Bash(cargo fmt *),Bash(cargo clippy *),Bash(cargo test *),Bash(cargo check *),Bash(cargo build *),Bash(git add -A),Bash(git add .),Bash(git commit -m *),Bash(git push origin HEAD:refs/heads/$BRANCH),Bash(gh pr create *),Bash(gh pr view *),Bash(gh pr checks *)"
+CLAUDE_GIT="Bash(git add -A),Bash(git add .),Bash(git commit -m *),Bash(git push origin HEAD:refs/heads/$BRANCH),Bash(gh pr create *),Bash(gh pr view *),Bash(gh pr checks *)"
+CLAUDE_CARGO="Bash(cargo fmt *),Bash(cargo clippy *),Bash(cargo test *),Bash(cargo check *),Bash(cargo build *)"
+# Extra, per-stack entries: only for the claude run pass, from the COMMITTED copy of scripts/factory-stack.sh (never the working
+# tree the agent can edit). A listed command becomes `Bash(<command> *)` only when it is exactly one of the known check commands below;
+# anything else (installs, curl, shell pipelines, unknown tools) is dropped, so no wildcard ever opens another subcommand.
+STACK_ALLOW=()
+stack_allowed() {
+  local c=$1 e
+  case "$c" in
+    "npm run lint"|"npm run typecheck"|"npm run test"|"npm run format:check"|\
+    "pnpm run lint"|"pnpm run typecheck"|"pnpm run test"|"pnpm run format:check"|\
+    "yarn run lint"|"yarn run typecheck"|"yarn run test"|"yarn run format:check"|\
+    "bun run lint"|"bun run typecheck"|"bun run test"|"bun run format:check"|\
+    "ruff check ."|"mypy ."|"pytest"|"go vet ./..."|"go test ./..."|"mvn -q verify"|"./gradlew check"|"gradle check") e="Bash($c *)";;
+    *) return 1;;
+  esac
+  case " ${STACK_ALLOW[*]-} " in *" $e "*) ;; *) STACK_ALLOW[${#STACK_ALLOW[@]}]=$e;; esac
+}
+if [ "$TOOL" = claude ] && [ "$PHASE" = run ] && git cat-file -e HEAD:scripts/factory-stack.sh 2>/dev/null \
+   && git show HEAD:scripts/factory-stack.sh > "$TMP/stack.sh" 2>/dev/null && [ -s "$TMP/stack.sh" ]; then
+  if { if have timeout; then timeout 30 bash "$TMP/stack.sh" --list --no-rust; else bash "$TMP/stack.sh" --list --no-rust; fi; } < /dev/null > "$TMP/stack.list" 2>/dev/null; then
+    while IFS="$(printf '\t')" read -r _st nm cmd || [ -n "${nm:-}" ]; do
+      [ -n "${cmd:-}" ] || continue
+      if [ "${nm:-}" = go-fmt ]; then stack_allowed_go=1; continue; fi
+      stack_allowed "$cmd" || true
+    done < "$TMP/stack.list"
+  else
+    echo "factory-run: warning: scripts/factory-stack.sh --list failed; only the built-in commands are allowed" >&2
+  fi
+fi
+CLAUDE_TOOLS="Read,Edit,Write,Glob,Grep"
+git cat-file -e HEAD:Cargo.toml 2>/dev/null && CLAUDE_TOOLS="$CLAUDE_TOOLS,$CLAUDE_CARGO"
+[ "${stack_allowed_go:-0}" = 0 ] || STACK_ALLOW[${#STACK_ALLOW[@]}]="Bash(gofmt -l .)"
+for _e in ${STACK_ALLOW[@]+"${STACK_ALLOW[@]}"}; do CLAUDE_TOOLS="$CLAUDE_TOOLS,$_e"; done
+CLAUDE_TOOLS="$CLAUDE_TOOLS,$CLAUDE_GIT"
 CLAUDE_RO='Read,Glob,Grep'
 CMD=()
 case "$TOOL" in
@@ -227,6 +266,10 @@ if [ "$DRY" = 1 ]; then
   echo "stdin:    prompt file with the task as data (not shown, never in the command)"
   echo "record:   .factory/runs/$ID.json"
   echo "command:  $(quote "${CMD[@]}")"
+  if [ "$TOOL" = claude ]; then
+    echo "allowed tools (claude --allowedTools):"
+    printf '%s' "$tools" | tr ',' '\n' | sed 's/^/  /'
+  fi
   exit 0
 fi
 
@@ -274,6 +317,16 @@ mkdir -p "$ROOT/.factory" || die "cannot create .factory"
 check_dirs
 mkdir -p "$RUNS" || die "cannot create $RUNS"
 check_dirs
+# one run per working tree: another record still `running` whose runner is alive means a shared tree; use a lane worktree instead
+for _r in "$RUNS"/*.json; do
+  [ -f "$_r" ] && [ ! -L "$_r" ] || continue
+  [ "$(jq -r '.outcome // ""' "$_r" 2>/dev/null)" = running ] || continue
+  _p=$(jq -r '.runner_pid // empty' "$_r" 2>/dev/null)
+  case "$_p" in ''|*[!0-9]*) continue;; esac
+  if kill -0 "$_p" 2>/dev/null; then
+    die "another factory run is still running in this working tree ($(basename "$_r" .json), pid $_p); two runs would share one checkout. Run in a separate git worktree (scripts/factory-lanes.sh) or wait"
+  fi
+done
 if [ -L "$RUNS/.gitignore" ] || [ ! -e "$RUNS/.gitignore" ]; then printf '*\n' | safe_write "$RUNS/.gitignore" || die "cannot write $RUNS/.gitignore"; fi
 
 if [ "$CREATE" = 1 ]; then
@@ -291,8 +344,8 @@ emit_record() {
   jq -n --arg goal "$GOAL" --arg status "$STATUS" --arg blocked "$BLOCKED" --arg outcome "$OUTCOME" --arg id "$ID" --arg tool "$TOOL" \
     --arg branch "$BRANCH" --arg head "$HEAD_SHA" --arg start "$START" --arg end "$END" --argjson rc "$RC" --argjson turns "$TURNS" --arg usd "$USD" --argjson min "$MIN" \
     --argjson secs "$SECS" --argjson usage "$USAGE" --argjson usages "$USAGES" --arg docs "$DOCS" --arg phase "$PHASE" --argjson plan "$PLAN_JSON" \
-    --argjson timed "$TIMED" --argjson enforced "$ENFORCED" --argjson main "$MAINJSON" \
-    '{id:$id, goal:$goal, status:$status, outcome:$outcome, phase:$phase, tool:$tool, branch:$branch, head_sha:$head, started:$start,
+    --argjson timed "$TIMED" --argjson enforced "$ENFORCED" --argjson main "$MAINJSON" --argjson pid "$$" \
+    '{id:$id, runner_pid:$pid, goal:$goal, status:$status, outcome:$outcome, phase:$phase, tool:$tool, branch:$branch, head_sha:$head, started:$start,
       ended:(if $end=="" then null else $end end), exit_code:$rc, timed_out:($timed==1),
       caps:{max_turns:$turns, max_budget_usd:($usd|tonumber), timeout_min:$min, timeout_seconds:$secs, enforced:$enforced, timeout_enforced:true},
       main_sha_unchanged:$main.unchanged, main_check:$main,
@@ -376,6 +429,12 @@ RESULT_TXT=$(cat "$TMP/out")
 if [ "$TOOL" = claude ] && jq -e 'type=="object" and has("result")' "$TMP/out" >/dev/null 2>&1; then
   USAGE=$(jq -c '{tokens: (if (.usage|type)=="object" then ((.usage.input_tokens // 0) + (.usage.output_tokens // 0)) else null end), cost_usd: (.total_cost_usd // null), turns: (.num_turns // null), note: "reported by claude -p --output-format json"}' "$TMP/out")
   RESULT_TXT=$(jq -r '.result // ""' "$TMP/out")
+  # a failed run whose counters are all zero measured nothing: null, never 0 tokens / 0 cost / 1 turn
+  if [ "$RC" != 0 ] && jq -e '((.usage.input_tokens // 0) + (.usage.output_tokens // 0)) == 0 and (.total_cost_usd // 0) == 0' "$TMP/out" >/dev/null 2>&1; then
+    USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool failed before reporting usage (non-zero exit, all counters zero); usage unknown"}'
+  fi
+elif [ "$RC" != 0 ]; then
+  USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool failed before producing usage output; usage unknown"}'
 fi
 USAGES=$(printf '%s' "$PRIOR_USAGES" | jq -c --argjson u "$USAGE" --arg p "$PHASE" '. + [$u + {phase:$p}]')
 

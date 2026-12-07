@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+# Tests for scripts/factory-stack.sh and its wiring in factory-check.sh. Stub tools only; no network.
+set -u
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+pass=0; fails=0
+ok() { pass=$((pass+1)); }
+bad() { fails=$((fails+1)); echo "FAIL: $1"; }
+eq() { [ "$2" = "$3" ] && ok || bad "$1: expected [$3] got [$2]"; }
+has() { case "$2" in *"$3"*) ok;; *) bad "$1: missing [$3] in [$2]";; esac; }
+
+# Stub tools: record the invocation; fail when FAIL_TOOL names them.
+stubs="$tmp/stubs"; mkdir -p "$stubs"
+for t in npm pnpm yarn bun ruff mypy pytest go gofmt mvn gradle; do
+  cat > "$stubs/$t" <<STUB
+#!/bin/bash
+echo "$t \$*" >> "\${STUB_LOG:-/dev/null}"
+case ",\${FAIL_TOOL:-}," in *,$t,*) exit 3;; esac
+exit 0
+STUB
+  chmod +x "$stubs/$t"
+done
+# PATH with stubs plus the basics but no real npm/go/etc.
+export PATH="$stubs:$PATH"
+stack() { bash "$repo/scripts/factory-stack.sh" "$@"; }
+newproj() { p="$tmp/$1"; rm -rf "$p"; mkdir -p "$p"; echo "$p"; }
+
+# node: scripts detected, lockfile picks the manager, absent scripts skipped, placeholder test skipped
+p=$(newproj "node proj")   # space in the path
+echo '{"scripts":{"lint":"x","test":"y","build":"z"}}' > "$p/package.json"; : > "$p/pnpm-lock.yaml"
+out=$(cd "$p" && stack --list)
+eq node-list "$out" "$(printf 'node\tnode-lint\tpnpm run lint\nnode\tnode-test\tpnpm run test')"
+echo '{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}' > "$p/package.json"
+out=$(cd "$p" && stack --list); eq node-placeholder-rc $? 0; eq node-placeholder "$out" ""
+echo '{"scripts":{"typecheck":"t","format:check":"f"}}' > "$p/package.json"; rm "$p/pnpm-lock.yaml"; : > "$p/yarn.lock"
+out=$(cd "$p" && stack --list)
+has node-yarn "$out" "yarn run typecheck"; has node-fmt "$out" "node-format-check	yarn run format:check"
+rm "$p/yarn.lock"; : > "$p/bun.lockb"; has node-bun "$(cd "$p" && stack --list)" "bun run typecheck"
+rm "$p/bun.lockb"; has node-npm "$(cd "$p" && stack --list)" "npm run typecheck"
+
+# run: executes through the stub and passes; quick drops slow checks
+echo '{"scripts":{"lint":"x","test":"y"}}' > "$p/package.json"
+export STUB_LOG="$tmp/log"; : > "$STUB_LOG"
+(cd "$p" && stack --run >/dev/null 2>&1); eq node-run-rc $? 0
+has node-run-log "$(cat "$STUB_LOG")" "npm run test"
+eq quick "$(cd "$p" && stack --list --quick | cut -f2)" "node-lint"
+(cd "$p" && FAIL_TOOL=npm stack --run >/dev/null 2>&1); eq node-fail-rc $? 1
+
+# python: only configured/present tools
+p=$(newproj py); printf '[tool.ruff]\nline-length=100\n' > "$p/pyproject.toml"
+eq py-ruff-only "$(cd "$p" && stack --list | cut -f2)" "python-ruff"
+mkdir "$p/tests"; printf 'mypy>=1\npytest\n' > "$p/requirements-dev.txt"
+eq py-all "$(cd "$p" && stack --list | cut -f2 | tr '\n' ' ')" "python-ruff python-mypy python-pytest "
+p=$(newproj py-bare); echo 'requests' > "$p/requirements.txt"
+out=$(cd "$p" && stack --list); eq py-none-rc $? 0; eq py-none "$out" ""
+
+# go and java
+p=$(newproj go); echo 'module x' > "$p/go.mod"
+eq go "$(cd "$p" && stack --list | cut -f2 | tr '\n' ' ')" "go-fmt go-vet go-test "
+(cd "$p" && stack --run >/dev/null 2>&1); eq go-run $? 0
+# gofmt -l printing a file must fail even though it exits 0
+cat > "$tmp/gofmt-out" <<'S'
+#!/bin/bash
+echo bad.go
+S
+mkdir "$tmp/gf"; cp "$tmp/gofmt-out" "$tmp/gf/gofmt"; chmod +x "$tmp/gf/gofmt"
+(cd "$p" && PATH="$tmp/gf:$PATH" stack --run >/dev/null 2>&1); eq go-unformatted $? 1
+p=$(newproj java); : > "$p/pom.xml"; : > "$p/build.gradle"
+eq java "$(cd "$p" && stack --list | cut -f3 | tr '\n' '|')" "mvn -q verify|gradle check|"
+
+# mixed repo
+p=$(newproj "mixed repo"); echo module > "$p/go.mod"; echo '{"scripts":{"lint":"l"}}' > "$p/package.json"
+eq mixed "$(cd "$p" && stack --list | cut -f1 | tr '\n' ' ')" "node go go go "
+
+# missing tool is a FAIL, not a skip
+p=$(newproj missing); echo module > "$p/go.mod"
+mkdir "$tmp/empty"; ln -sf "$(command -v bash)" "$tmp/empty/bash"
+out=$(cd "$p" && PATH="$tmp/empty" /bin/bash "$repo/scripts/factory-stack.sh" --run 2>&1); rc=$?
+eq missing-rc $rc 1; has missing-msg "$out" "not found"
+
+# override file
+p=$(newproj ovr); echo module > "$p/go.mod"; mkdir "$p/.factory"
+printf '# owner\ngo-test=go test -race ./...\nlicense = ./check-licenses.sh --strict\n' > "$p/.factory/stack.conf"
+out=$(cd "$p" && stack --list)
+has ovr-replace "$out" "go-test	go test -race ./..."; has ovr-add "$out" "custom	license	./check-licenses.sh --strict"
+printf 'go-test=\n' > "$p/.factory/stack.conf"
+(cd "$p" && stack --list >/dev/null 2>&1); eq ovr-empty-rejected $? 2
+printf 'ci=true\n' > "$p/.factory/stack.conf"; rm "$p/go.mod"
+eq ovr-only "$(cd "$p" && stack --list | cut -f2)" "ci"
+(cd "$p" && stack --run >/dev/null 2>&1); eq ovr-run $? 0
+printf 'ci=false\n' > "$p/.factory/stack.conf"; (cd "$p" && stack --run >/dev/null 2>&1); eq ovr-run-fail $? 1
+
+# factory-check wiring: needs the kit's scripts and hooks in the project
+kit() { p=$(newproj "$1"); mkdir -p "$p/scripts"; cp "$repo/scripts/factory-check.sh" "$repo/scripts/factory-stack.sh" "$p/scripts/"
+  [ -d "$repo/.claude/hooks" ] && cp -r "$repo/.claude" "$p/.claude" || cp -r "$repo/.agents" "$p/.agents"; }
+kit "no stack"
+out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); rc=$?
+eq nostack-rc $rc 0; has nostack-msg "$out" "factory-check: NOTHING CHECKED (no supported stack detected)"
+case "$out" in *"factory-check: ok"*) bad "nostack printed ok";; *) ok;; esac
+out=$(cd "$p" && bash scripts/factory-check.sh --require-checks 2>&1); eq require-rc $? 1
+kit "go repo"; echo module > "$p/go.mod"
+out=$(cd "$p" && bash scripts/factory-check.sh --require-checks 2>&1); rc=$?
+eq go-gate-rc $rc 0; has go-gate "$out" "factory-check: ok"
+out=$(cd "$p" && FAIL_TOOL=go bash scripts/factory-check.sh 2>&1); eq go-gate-fail $? 1
+kit "rust only"; printf '[package]\nname="x"\nversion="0.1.0"\n' > "$p/Cargo.toml"; mkdir "$p/src" "$p/tests"
+printf 'fn main() {}\n' > "$p/src/main.rs"
+out=$(cd "$p" && bash scripts/factory-check.sh --quick 2>&1); rc=$?
+eq rust-only-rc $rc 0; has rust-only-ok "$out" "factory-check: ok"
+case "$out" in *"== stacks"*|*NOTHING*) bad "rust-only output changed";; *) ok;; esac
+# a bare tests/ dir in a Rust repo is not a pytest signal
+eq rust-tests-dir "$(cd "$p" && stack --list --no-rust; echo "rc=$?")" "rc=0"
+
+# --require-checks: Cargo.toml but no .rs in scope (--changed) means nothing ran
+rm -rf "$p/src"; (cd "$p" && git init -q && git add -A && git -c user.email=a@b -c user.name=n commit -qm i)
+out=$(cd "$p" && bash scripts/factory-check.sh --changed HEAD 2>&1); rc=$?
+eq cargo-noscope-rc $rc 0; has cargo-noscope "$out" "NOTHING CHECKED"
+case "$out" in *"factory-check: ok"*) bad "cargo-noscope printed ok";; *) ok;; esac
+out=$(cd "$p" && bash scripts/factory-check.sh --changed HEAD --require-checks 2>&1); eq cargo-noscope-require $? 1
+
+# factory-stack.sh not installed: warning, no ok, --require-checks fails
+kit "no stack script"; rm "$p/scripts/factory-stack.sh"; echo module > "$p/go.mod"
+out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); rc=$?
+eq nostk-rc $rc 0; has nostk-warn "$out" "factory-check: WARNING stack checks skipped (scripts/factory-stack.sh not installed)"
+case "$out" in *"factory-check: ok"*) bad "nostk printed ok";; *) ok;; esac
+out=$(cd "$p" && bash scripts/factory-check.sh --require-checks 2>&1); eq nostk-require $? 1
+
+# invalid package.json / non-object scripts is a visible FAIL
+p=$(newproj badpkg); echo '{not json' > "$p/package.json"
+out=$(cd "$p" && stack --run 2>&1); eq badpkg-rc $? 1; has badpkg-msg "$out" "not valid JSON"
+echo '{"scripts":"lint"}' > "$p/package.json"
+out=$(cd "$p" && stack --run 2>&1); eq badscripts-rc $? 1; has badscripts-msg "$out" "not an object"
+echo '{"scripts":["a"]}' > "$p/package.json"; (cd "$p" && stack --run >/dev/null 2>&1); eq badscripts-array $? 1
+echo '{"name":"x"}' > "$p/package.json"; (cd "$p" && stack --run >/dev/null 2>&1); eq nopkgscripts-ok $? 0
+
+# --quick names what it skipped; a pytest-only repo must not claim "no supported stack"
+kit "py quick"; printf '[tool.pytest.ini_options]\n' > "$p/pyproject.toml"
+out=$(cd "$p" && bash scripts/factory-check.sh --quick 2>&1); rc=$?
+eq pyquick-rc $rc 0; has pyquick-skipped "$out" "--quick skipped: python-pytest"
+has pyquick-nothing "$out" "NOTHING CHECKED (--quick skipped every detected check"
+case "$out" in *"no supported stack"*) bad "pyquick claimed no stack";; *) ok;; esac
+out=$(cd "$p" && bash scripts/factory-check.sh --quick --require-checks 2>&1); eq pyquick-require $? 1
+kit "java quick"; : > "$p/pom.xml"
+out=$(cd "$p" && bash scripts/factory-check.sh --quick 2>&1)
+has javaquick "$out" "--quick skipped: java-maven"
+case "$out" in *"no supported stack"*) bad "javaquick claimed no stack";; *) ok;; esac
+has help-quick "$(bash "$repo/scripts/factory-check.sh" --help)" "slow stack checks"
+
+# stack.conf: bad names, tabs, CRLF, no '='
+p=$(newproj conf); mkdir "$p/.factory"
+for bad in 'bad name=true' 'a;b=true' 'x$y=true' 'noequals'; do
+  printf '%s\n' "$bad" > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq "conf-bad[$bad]" $? 2
+done
+printf 'ci=echo\ta\n' > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq conf-tab $? 2
+printf 'ci=true\r\n' > "$p/.factory/stack.conf"
+# CRLF: the command must not silently carry a trailing CR into bash -c (it would run `true\r`)
+(cd "$p" && stack --run >/dev/null 2>&1); eq conf-crlf-run $? 0
+
+# monorepo: manifests at depth 1 and 2, noise dirs skipped, dir shown in name and command
+p=$(newproj mono); mkdir -p "$p/web" "$p/services/api" "$p/svc-go" "$p/node_modules/x" "$p/web/node_modules/y" "$p/.venv/z"
+echo '{"scripts":{"lint":"l"}}' > "$p/web/package.json"; printf '[tool.ruff]\n' > "$p/services/api/pyproject.toml"
+echo module > "$p/svc-go/go.mod"; echo '{"scripts":{"lint":"l"}}' > "$p/node_modules/x/package.json"
+echo '{"scripts":{"lint":"l"}}' > "$p/web/node_modules/y/package.json"; echo '[tool.ruff]' > "$p/.venv/z/pyproject.toml"
+out=$(cd "$p" && stack --list)
+has mono-node "$out" "node-lint:web	cd web && npm run lint"; has mono-py "$out" "python-ruff:services/api	cd services/api && ruff check ."
+has mono-go "$out" "go-vet:svc-go	cd svc-go && go vet ./..."
+case "$out" in *node_modules*|*.venv*) bad "mono scanned noise dirs";; *) ok;; esac
+export STUB_LOG="$tmp/log"; : > "$STUB_LOG"; (cd "$p" && stack --run >/dev/null 2>&1); eq mono-run $? 0
+has mono-log "$(cat "$STUB_LOG")" "npm run lint"
+(cd "$p" && FAIL_TOOL=go stack --run >/dev/null 2>&1); eq mono-fail $? 1
+# cap at 12 projects with a warning
+p=$(newproj many); for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do mkdir "$p/s$i"; echo module > "$p/s$i/go.mod"; done
+out=$(cd "$p" && stack --list 2>&1 >/dev/null); has cap-warn "$out" "WARNING more than 12 projects"
+eq cap-count "$(cd "$p" && stack --list 2>/dev/null | grep -c go-fmt)" 12
+# kit files excluded from ruff/mypy/pytest on detection
+p=$(newproj kitex); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n' > "$p/pyproject.toml"
+out=$(cd "$p" && stack --list)
+has kit-ruff "$out" "ruff check . --extend-exclude scripts/factory-memory.py"; has kit-mypy "$out" "mypy . --exclude"; eq kit-pytest "$(printf '%s\n' "$out" | grep -c "ignore")" 0
+(cd "$p" && stack --run >/dev/null 2>&1); eq kit-run $? 0
+# --init writes a template once and never overwrites
+p=$(newproj init); (cd "$p" && stack --init >/dev/null); [ -f "$p/.factory/stack.conf" ] && ok || bad "init no file"
+eq init-empty "$(cd "$p" && stack --list)" ""
+echo 'mine=true' > "$p/.factory/stack.conf"; (cd "$p" && stack --init >/dev/null); eq init-keep "$(cat "$p/.factory/stack.conf")" "mine=true"
+# factory-check: nested Cargo.toml warning, root Rust gate unchanged; hint when sources but nothing checked
+kit "nested rust"; mkdir -p "$p/crates/x"; printf '[package]\nname="x"\nversion="0.1.0"\n' > "$p/crates/x/Cargo.toml"
+out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); eq nested-rc $? 0
+has nested-warn "$out" "factory-check: WARNING found Cargo.toml in crates/x, not checked by the Rust gate"
+kit "hint"; echo 'print(1)' > "$p/app.py"
+out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); eq hint-rc $? 0; has hint "$out" "factory-stack.sh --init"; has hint-nc "$out" "NOTHING CHECKED"
+kit "mono check"; mkdir "$p/web"; echo '{"scripts":{"lint":"l"}}' > "$p/web/package.json"
+out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); eq monochk-rc $? 0; has monochk "$out" "factory-check: ok"
+
+# --- review fixes ---
+# HIGH1: override of a sub-project check applies to list AND run; names may contain / @ + .
+p=$(newproj ovrsub); mkdir -p "$p/apps/web" "$p/.factory"; echo '{"scripts":{"lint":"l"}}' > "$p/apps/web/package.json"
+printf 'node-lint:apps/web=echo OVERRIDDEN >> %s\n' "$tmp/ovrlog" > "$p/.factory/stack.conf"
+: > "$tmp/ovrlog"; : > "$tmp/log"; export STUB_LOG="$tmp/log"
+has ovrsub-list "$(cd "$p" && stack --list)" "OVERRIDDEN"
+(cd "$p" && stack --run >/dev/null 2>&1); eq ovrsub-run $? 0
+has ovrsub-ran "$(cat "$tmp/ovrlog")" "OVERRIDDEN"
+case "$(cat "$tmp/log")" in *"npm run lint"*) bad "ovrsub ran the built-in";; *) ok;; esac
+for okn in 'a/b@c+d.e=true'; do printf '%s\n' "$okn" > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq "name-ok[$okn]" $? 0; done
+for badn in '-x=true' 'a b=true' '==true'; do printf '%s\n' "$badn" > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq "name-bad[$badn]" $? 2; done
+
+# HIGH2: only the kit's exact files are excluded; user evals/ and scripts/ code is still checked
+p=$(newproj usercode); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n' > "$p/pyproject.toml"
+mkdir "$p/evals" "$p/scripts"; echo 'import os' > "$p/evals/x.py"; echo 'def test_a(): pass' > "$p/scripts/test_a.py"
+out=$(cd "$p" && stack --list)
+case "$out" in *evals*|*"--ignore"*|*.factory*|*.claude*|*.agents*) bad "user dirs excluded: $out";; *) ok;; esac
+has kit-exact "$out" "scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py"
+has kit-mypy-anchor "$out" "^scripts/factory-(memory|insights|skills)\\.py\$"
+cat > "$tmp/ruffreal" <<'S'
+#!/bin/bash
+# stub ruff that reports any unexcluded evals/x.py
+case " $* " in *" evals"*) exit 0;; esac
+[ -f evals/x.py ] && { echo "evals/x.py: F401" >&2; exit 1; }
+exit 0
+S
+mkdir "$tmp/rf"; cp "$tmp/ruffreal" "$tmp/rf/ruff"; chmod +x "$tmp/rf/ruff"
+(cd "$p" && PATH="$tmp/rf:$PATH" stack --run >/dev/null 2>&1); eq user-evals-checked $? 1
+
+# MED3: newline / leading-dash / unsupported names
+p=$(newproj oddnames); mkdir -p "$p/-dash" "$p/good"; echo module > "$p/-dash/go.mod"; echo module > "$p/good/go.mod"
+mkdir -p "$p/$(printf 'a\nb')"; echo module > "$p/$(printf 'a\nb')/go.mod"; mkdir "$p/sp ace"; echo module > "$p/sp ace/go.mod"
+out=$(cd "$p" && stack --list 2>"$tmp/err"); err=$(cat "$tmp/err")
+has odd-warn "$err" "unsupported characters"; has odd-dash "$out" "go-vet:-dash	cd ./-dash && go vet"; has odd-good "$out" "go-vet:good"
+eq odd-lines "$(printf '%s\n' "$out" | grep -vc '	')" 0
+(cd "$p" && stack --run >/dev/null 2>&1); eq odd-run $? 0
+# a directory that cannot be entered is a FAIL
+p=$(newproj noenter); mkdir "$p/locked"; echo module > "$p/locked/go.mod"
+if [ "$(id -u)" != 0 ]; then chmod 000 "$p/locked"; (cd "$p" && stack --run >/dev/null 2>&1); eq noenter-rc $? 1; chmod 755 "$p/locked"; fi
+
+# MED4: cap counts only directories that produce a check; dropped projects fail --require-checks
+p=$(newproj capnoise); for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do mkdir "$p/n$i"; echo requests > "$p/n$i/requirements.txt"; done
+for i in 1 2 3; do mkdir "$p/z$i"; echo module > "$p/z$i/go.mod"; done
+eq cap-noise "$(cd "$p" && stack --list 2>/dev/null | grep -c go-fmt)" 3
+p=$(newproj many2); for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do mkdir "$p/s$i"; echo module > "$p/s$i/go.mod"; done
+(cd "$p" && stack --list --require-complete >/dev/null 2>&1); eq cap-complete-rc $? 3
+(cd "$p" && stack --list >/dev/null 2>&1); eq cap-default-rc $? 0
+kit "capreq"; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do mkdir "$p/s$i"; echo module > "$p/s$i/go.mod"; done
+out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); eq capreq-default $? 0
+out=$(cd "$p" && bash scripts/factory-check.sh --require-checks 2>&1); eq capreq-fail $? 1; has capreq-msg "$out" "detection incomplete"
+kit "skipreq"; mkdir -p "$p/.venv/x" "$p/ok"; echo module > "$p/ok/go.mod"; echo '[tool.ruff]' > "$p/.venv/x/pyproject.toml"
+out=$(cd "$p" && bash scripts/factory-check.sh --require-checks 2>&1); eq skipreq-fail $? 1; has skipreq-warn "$out" "under a skipped directory"
+kit "buildok"; mkdir -p "$p/build" "$p/ok"; echo module > "$p/ok/go.mod"; echo module > "$p/build/go.mod"
+out=$(cd "$p" && bash scripts/factory-check.sh --require-checks 2>&1); eq buildok $? 0
+
+# LOW7: --init refuses symlinks (including dangling) and never writes through them
+p=$(newproj initlink); ln -s "$tmp/outside" "$p/.factory"
+(cd "$p" && stack --init >/dev/null 2>&1); eq initlink-dir $? 1; [ ! -e "$tmp/outside" ] && ok || bad "init wrote through .factory symlink"
+p=$(newproj initlink2); mkdir "$p/.factory"; ln -s "$tmp/victim" "$p/.factory/stack.conf"
+(cd "$p" && stack --init >/dev/null 2>&1); eq initlink-file $? 1; [ ! -e "$tmp/victim" ] && ok || bad "init wrote through stack.conf symlink"
+
+# LOW8: symlinked manifests are never read (a /dev/zero link must not hang) and are reported
+p=$(newproj symman); ln -s /dev/zero "$p/pyproject.toml"; ln -s /dev/zero "$p/requirements.txt"
+out=$(cd "$p" && timeout 20 bash "$repo/scripts/factory-stack.sh" --list 2>&1); eq symman-rc $? 0; has symman-warn "$out" "symlinked manifest"
+(cd "$p" && stack --list --require-complete >/dev/null 2>&1); eq symman-complete $? 3
+
+# re-review: a name:dir override still runs in its project directory; unreadable directories make detection incomplete
+p=$(newproj ovrdir); mkdir -p "$p/web" "$p/.factory"; echo '{"scripts":{"test":"t"}}' > "$p/web/package.json"
+printf 'node-test:web=pwd > %s/ovrpwd\n' "$tmp" > "$p/.factory/stack.conf"; : > "$tmp/ovrpwd"
+out=$(cd "$p" && stack --list); has ovrdir-list "$out" "cd web && pwd"
+(cd "$p" && stack --run >/dev/null 2>&1); eq ovrdir-run $? 0
+case "$(cat "$tmp/ovrpwd")" in */ovrdir/web) ok;; *) bad "ovrdir ran in [$(cat "$tmp/ovrpwd")]";; esac
+if [ "$(id -u)" != 0 ]; then
+  p=$(newproj unread); mkdir -p "$p/secret" "$p/ok"; echo module > "$p/ok/go.mod"; echo module > "$p/secret/go.mod"; chmod 000 "$p/secret"
+  out=$(cd "$p" && stack --list --require-complete 2>&1); rc=$?; chmod 755 "$p/secret"
+  eq unread-rc $rc 3; has unread-warn "$out" "could not read"
+else ok; ok; fi
+
+echo "stacks: $pass passed, $fails failed"
+[ "$fails" = 0 ]

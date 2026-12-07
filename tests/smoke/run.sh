@@ -22,7 +22,7 @@ skills=$(find "$kit/.agents/skills" -name SKILL.md | wc -l)
 # Codex: prompt assembly must contain AGENTS.md and every skill; agent files must parse.
 if command -v codex >/dev/null; then
   out=$(codex debug prompt-input 2>&1)
-  grep -q 'Open Factory: autonomous Rust software factory' <<<"$out" && ok "codex loads AGENTS.md" || bad "codex does not load AGENTS.md"
+  grep -q 'Open Factory: autonomous engineering team lead' <<<"$out" && ok "codex loads AGENTS.md" || bad "codex does not load AGENTS.md"
   # Skills marked disable-model-invocation in SKILL.md must be absent from Codex's prompt (its agents/openai.yaml policy);
   # every other skill must be listed.
   for s in "$kit"/.agents/skills/*/; do

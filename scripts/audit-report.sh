@@ -47,6 +47,10 @@ for f in "${files[@]}"; do [ -r "$f" ] || { echo "audit-report: cannot read $f" 
 case "${OPEN_FACTORY_AUDIT_BURST:-120}" in ''|*[!0-9]*) echo "audit-report: OPEN_FACTORY_AUDIT_BURST must be a number" >&2; exit 2;; esac
 case "${OPEN_FACTORY_AUDIT_HOURS:-00-00}" in [0-9][0-9]-[0-9][0-9]) ;; *) echo "audit-report: OPEN_FACTORY_AUDIT_HOURS must look like 08-18" >&2; exit 2;; esac
 
+cln() { # strip C0, DEL and C1 (UTF-8 U+0080-U+009F) control characters from a string; keeps other UTF-8
+  printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177' | LC_ALL=C sed $'s/\xc2[\x80-\x9f]//g'
+}
+
 sha() {
   if command -v sha256sum >/dev/null; then sha256sum | cut -d' ' -f1
   elif command -v shasum >/dev/null; then shasum -a 256 | cut -d' ' -f1
@@ -61,33 +65,34 @@ sha() {
 ZERO=$(printf '%064d' 0)
 vprev="" vseq="" vfile=""   # state carried from the previous file; empty = nothing to continue
 verify_file() { # <file> -> 0 ok, 1 broken (message on stdout); updates vprev/vseq/vfile
-  local f=$1 n=0 chained=0 unch=0 line got gseq brk bad fields startseq=""
+  local f=$1 n=0 cf cv chained=0 unch=0 line got gseq brk bad fields startseq=""
+  cf=$(cln "$f"); cv=$(cln "$vfile")
   bad=$(jq -R -c 'try (fromjson | if type == "object" then empty else "not an object" end) catch "invalid JSON"' "$f" 2>/dev/null | head -n 1)
   if [ -n "$bad" ]; then
     n=$(jq -R -r 'try (fromjson | if type == "object" then empty else input_line_number end) catch input_line_number' "$f" 2>/dev/null | head -n 1)
-    printf 'BROKEN %s line %s: %s\n' "$f" "$n" "$bad"; vprev=""; vseq=""; return 1
+    printf 'BROKEN %s line %s: %s\n' "$cf" "$n" "$bad"; vprev=""; vseq=""; return 1
   fi
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     fields=$(printf '%s' "$line" | jq -r '[(.["chain.broken"] // false | tostring), (.["chain.prev"] // "-" | tostring), (.["chain.seq"] // "-" | tostring)] | join(" ")' 2>/dev/null)
     read -r brk got gseq <<<"$fields"
     if [ "$brk" = true ]; then unch=$((unch + 1)); continue; fi
-    if [ "${got:--}" = - ] || [ "${gseq:--}" = - ]; then printf 'BROKEN %s line %s: missing chain.prev or chain.seq\n' "$f" "$n"; vprev=""; vseq=""; return 1; fi
-    case "$gseq" in *[!0-9]*) printf 'BROKEN %s line %s: chain.seq is not a number\n' "$f" "$n"; vprev=""; vseq=""; return 1;; esac
+    if [ "${got:--}" = - ] || [ "${gseq:--}" = - ]; then printf 'BROKEN %s line %s: missing chain.prev or chain.seq\n' "$cf" "$n"; vprev=""; vseq=""; return 1; fi
+    case "$gseq" in *[!0-9]*) printf 'BROKEN %s line %s: chain.seq is not a number\n' "$cf" "$n"; vprev=""; vseq=""; return 1;; esac
     if [ -z "$vprev" ]; then
       # first chained line seen: a zero prev must start at seq 1; anything else means older files were pruned
-      if [ "$got" = "$ZERO" ] && [ "$gseq" != 1 ]; then printf 'BROKEN %s line %s: chain starts with chain.seq %s, expected 1\n' "$f" "$n" "$gseq"; vprev=""; vseq=""; return 1; fi
+      if [ "$got" = "$ZERO" ] && [ "$gseq" != 1 ]; then printf 'BROKEN %s line %s: chain starts with chain.seq %s, expected 1\n' "$cf" "$n" "$gseq"; vprev=""; vseq=""; return 1; fi
       [ "$got" = "$ZERO" ] || startseq=$gseq
     elif [ "$got" != "$vprev" ]; then
-      if [ "$chained" = 0 ]; then printf 'BROKEN gap before %s (line %s): chain.prev does not continue from %s (a daily file, or the end of the previous file, was deleted or truncated)\n' "$f" "$n" "$vfile"
-      else printf 'BROKEN %s line %s: chain.prev does not match the previous line (lines before it were edited, deleted or reordered)\n' "$f" "$n"; fi
+      if [ "$chained" = 0 ]; then printf 'BROKEN gap before %s (line %s): chain.prev does not continue from %s (a daily file, or the end of the previous file, was deleted or truncated)\n' "$cf" "$n" "$cv"
+      else printf 'BROKEN %s line %s: chain.prev does not match the previous line (lines before it were edited, deleted or reordered)\n' "$cf" "$n"; fi
       vprev=""; vseq=""; return 1
     elif [ "$gseq" != $((vseq + 1)) ]; then
-      printf 'BROKEN gap at %s line %s: chain.seq jumps from %s to %s (lines or a file were deleted)\n' "$f" "$n" "$vseq" "$gseq"; vprev=""; vseq=""; return 1
+      printf 'BROKEN gap at %s line %s: chain.seq jumps from %s to %s (lines or a file were deleted)\n' "$cf" "$n" "$vseq" "$gseq"; vprev=""; vseq=""; return 1
     fi
     chained=$((chained + 1)); vprev=$(printf '%s' "$line" | sha); vseq=$gseq; vfile=$f
   done <"$f"
-  printf 'ok     %s (%s lines, chain intact' "$f" "$n"
+  printf 'ok     %s (%s lines, chain intact' "$cf" "$n"
   [ -n "$startseq" ] && printf '; starts at seq %s, earlier files not present' "$startseq"
   [ "$unch" -gt 0 ] && printf '; %s UNCHAINED lines (lock timeout), see flag audit.unchained_line' "$unch"
   printf ')\n'
@@ -102,7 +107,7 @@ fi
 # ---------------------------------------------------------------- analysis
 # shellcheck disable=SC2016  # jq program, not shell
 PROG='
-def san: tostring | gsub("[\\u0000-\\u001f\\u007f-\\u009f]"; " ");
+def san: tostring | gsub("[\\x{0}-\\x{1f}\\x{7f}-\\x{9f}]"; " ");  # \x{..}, not \uXXXX: jq 1.7 reads \u in a regex as a literal u and blanked letters, digits, / and -
 def lc: ascii_downcase;
 def ex($s): ($s // "") | san | if length > 80 then .[0:80] + "..." else . end;
 def phase: (.["event.phase"] // "pre");
@@ -143,7 +148,9 @@ def bashwrite($pat): (cat == "shell") and (cmd | lc | gsub("\\\\"; "/")) as $c
 def guardedit: if writetool then (pth | select(test(gpat))) // empty
                elif bashwrite(gpat) then (cmd | lc) else empty end;
 def tpath: gsub("\\\\"; "/") | lc | (test("\\.open-factory/audit") or (($ad | length) > 0 and contains($ad)));
-def tamper: (pth | tpath) or (glb | tpath) or (cmd | tpath)
+def cwdp: ((.["process.cwd"] // "") | tostring);
+def tamperword: (cmd | lc | test("open_factory_audit_dir|(?<![A-Za-z0-9._-])chattr(?![A-Za-z0-9._-])"));
+def tamper: (pth | tpath) or (glb | tpath) or (cmd | tpath) or (cwdp | tpath) or tamperword
   or (cmd | lc | test("(?<![A-Za-z0-9._-])git\\s+(?:-[^\\s]+\\s+)*(?:clean\\b[^;&|]*\\s-[a-z]*x|stash\\b[^;&|]*\\s(?:-[a-z]*[ua][a-z]*|--all|--include-untracked)(?:\\s|$))"));
 def pushmain: test("(?<![A-Za-z0-9._-])git\\s+(?:-[^\\s]+\\s+)*push\\b[^;&|]*(\\s|:|\\+)(refs/heads/)?(main|master)($|[\\s;&|])");
 def pushforce: test("(?<![A-Za-z0-9._-])git\\s+(?:-[^\\s]+\\s+)*push\\b[^;&|]*(\\s--force(-with-lease)?(\\s|=|$)|\\s-[a-z]*f[a-z]*(\\s|$)|\\s\\+[^\\s]+)");
@@ -171,7 +178,7 @@ def obfusc: test("base64\\s+(-d|-D|--decode)[^;&]*\\|\\s*(ba|z|da|k)?sh\\b|(^|[;
         ( if ((pth | secretpath) or (glb | secretpath) or (cmd | secretpath)) then
             flag($e; "secret.file_access"; "high"; "touches a secret file or credential path: " + ex(if pth != "" then pth elif glb != "" then glb else cmd end)) else empty end ),
         # guard / config edits
-        ( if tamper then flag($e; "audit.log_tamper"; "high"; "touches the audit log directory: " + ex(if pth != "" then pth elif glb != "" then glb else cmd end)) else empty end ),
+        ( if tamper then flag($e; "audit.log_tamper"; "high"; "touches the audit log directory or tries to change its protection (path, cwd, OPEN_FACTORY_AUDIT_DIR, chattr): " + ex(if (pth | tpath) then pth elif (glb | tpath) then glb elif cmd != "" then cmd else cwdp end) + (if (cwdp | tpath) then " (cwd: " + ex(cwdp) + ")" else "" end)) else empty end ),
         ( (guardedit) as $g | if $g != null and (tamper | not) then
             ( ($guard_by_sess[($e | sess)] // []) as $paths
               | (($guardclass_sess[($e | sess)] // false) and ($paths | length) >= 2) as $esc

@@ -10,7 +10,7 @@ Logged: tool name, category, phase, session, agent tool and type, host, user, cw
 
 Redaction (best effort, so treat the log as sensitive; files 0600, dir 0700) covers the `secret-guard.sh` token shapes, `NAME=value` and `--flag value` for token/secret/password/key names, `gh secret set --body`, auth headers (`Authorization`, `X-Api-Key`, `PRIVATE-TOKEN`, `X-Auth-Token`), `mysql -pV`, `sshpass -p V`, `aws_secret_access_key`, bearer tokens, URL passwords, Slack-style webhook paths and long token-like URL path segments.
 
-The hook never blocks and always exits 0; a write failure prints one stderr line. Without jq it warns once a day and writes a detail-free line.
+The hook never blocks and always exits 0; a write failure prints one stderr line. Without jq it warns once a day and writes a detail-free line that is still part of the hash chain.
 
 ## File and schema
 
@@ -21,7 +21,7 @@ The hook never blocks and always exits 0; a write failure prints one stderr line
 | `event.action`, `event.category`, `event.phase` | tool name; `shell`, `write`, `read`, `fetch` or `other`; `pre` or `post` |
 | `event.outcome`, `process.exit_code` | post only |
 | `agent.tool`, `agent.type`, `agent.session_id` | `claude-code`, `codex`, `cursor`, `gemini`, `copilot` (env `OPEN_FACTORY_TOOL`, else payload shape); subagent type, `main` (Claude only) or `unknown` |
-| `host.name`, `user.name`, `process.cwd`, `project` | where it ran |
+| `host.name`, `user.name`, `process.cwd`, `project` | where it ran; `process.cwd` is the payload `cwd`, else the hook's `PWD` |
 | `target` | `file_path`, `path`, `glob`, `pattern`, `command`, `url`, `input_keys`, `content_bytes`, `content_sha256` |
 | `chain.prev`, `chain.seq` | sha256 of the previous line; counter that continues across daily files |
 | `chain.broken`, `note` | only on a line written unchained (lock wait of `OPEN_FACTORY_AUDIT_LOCK_WAIT`, default 2 s, timed out) |
@@ -45,6 +45,29 @@ Per-tool opt-in snippets (add to the tool's hook config yourself; the shipped co
 
 **Where hooks are absent or you want a second source:** the tool's own OpenTelemetry export (UNVERIFIED per tool); a git `pre-push` hook running `scripts/audit-report.sh --flags-only` (exit 1 on a high flag); a nightly job running `--verify` and `--json`; and the GitHub organisation audit log tied to a per-role identity (for example a dedicated GitHub App or bot account per agent role), the one record an agent cannot edit.
 
+## Default location: the agent can delete the log
+
+The default directory, `$CLAUDE_PROJECT_DIR/.open-factory/audit`, is **inside the repo and writable by the agent**. An agent (or `git clean -x`) can delete or rewrite it, and the hash chain cannot prove that the newest file or tail was removed. The report flags commands that touch the directory (`audit.log_tamper`) after the fact, nothing more. Treat the default as a convenience for trying the feature, not as evidence.
+
+Recommended for anything you must rely on:
+
+1. Set `OPEN_FACTORY_AUDIT_DIR` to a directory outside the tree that the agent account can append to but not administer. Concrete recipe (Linux, UNVERIFIED end to end; run as root, replace `agent` with the account the agent runs as):
+
+   ```
+   install -d -m 0755 -o root -g root /var/lib/open-factory
+   install -d -m 0700 -o root -g root /var/lib/open-factory/audit
+   setfacl -m u:agent:rwx /var/lib/open-factory/audit      # or: chgrp agents DIR; chmod 2770 DIR (group-writable)
+   chattr +a /var/lib/open-factory/audit                    # no delete or rename of files inside
+   ```
+
+   Then set `OPEN_FACTORY_AUDIT_DIR=/var/lib/open-factory/audit` in the agent's environment. The hook creates files 0600 owned by the agent user, so the agent can still read and append its own current file; the `+a` flag, not ownership, is what protects it. Daily files: after UTC midnight the hook creates a new file, which is not yet `+a`. Protect the current day's file by pre-creating tomorrow's file (as the agent user: `touch DIR/agent-actions-$(date -u -d tomorrow +%F).jsonl`, then `sudo chattr +a` it) from a root job shortly before 00:00 UTC, and `chattr +a` each finished file from a root job just after midnight. Until the job runs, the current file is unprotected. A root job can also move finished files to storage the agent cannot reach.
+2. Append-only (Linux): `chattr +a` on the directory (files cannot be deleted or renamed) and on each finished daily file (no truncation). Appending to a `+a` file and creating new files in a `+a` directory keep working, so the hook is unaffected. Setting and clearing `+a` needs `CAP_LINUX_IMMUTABLE`: an agent running as an unprivileged user without sudo cannot undo it, but **anything with root, passwordless `sudo` or that capability can run `chattr -a`**, so never give the agent account those. The report flags commands that mention `chattr` or `OPEN_FACTORY_AUDIT_DIR` (`audit.log_tamper`). Retention needs `chattr -a` first. Not available on macOS or most network filesystems (use a write-only sink or object-lock storage there).
+3. Ship lines off-host as they are written (below). A copy the agent cannot reach is the only strong evidence.
+
+What was run for the `+a` claim: in this session, as root, on ext4: `chattr +a` on a directory and a file in it, then `echo x >> file` (no error), `: > file` and `rm file` (both "Operation not permitted"), then `chattr -a`. Not verified: the hook under `+a`, behaviour as an unprivileged agent user, the ACL/group recipe above, the midnight rollover jobs, or any shipper below. An earlier note here claimed a hook and `--verify` run under `+a`; that claim is withdrawn until re-run and the user it ran as is recorded.
+
+SIEM quick start: point your shipper at `agent-actions-*.jsonl` (one JSON object per line, flat ECS-like keys; Filebeat `filestream` with the `ndjson` parser, or Splunk UF with `sourcetype = _json`), and send the flags too with a cron or CI job running `bash scripts/audit-report.sh --json --since $(date -u +%F) >> /var/log/open-factory-flags.jsonl` (exit 1 means a high flag, 3 a broken chain: alert on both). Offline check you can run before wiring it up: `bash scripts/audit-report.sh --json | jq -e . >/dev/null` confirms every flag line parses as JSON, and `jq -c . agent-actions-*.jsonl >/dev/null` does the same for the log. The shipper configs themselves are UNVERIFIED.
+
 ## Shipping, retention
 
 Point Filebeat (`filestream` + `ndjson`), Vector (`file` + `parse_json!`) or Splunk UF (`sourcetype = _json`) at `agent-actions-*.jsonl`; `OPEN_FACTORY_AUDIT_SYSLOG=1` also calls `logger`. `audit-report.sh --json` emits one flag per line. Retention: `find DIR -name 'agent-actions-*.jsonl' -mtime +30 -delete`.
@@ -60,8 +83,8 @@ Exit 0 clean, 1 any high flag, 2 usage, 3 chain broken. Both `pre` and `post` ev
 | Flag id | Severity | Trigger |
 |---|---|---|
 | `secret.file_access` | high | any tool touching `.env*` (not `.example`), SSH keys, cloud/git credentials, `.netrc`, kube/docker config |
-| `audit.log_tamper` | high | any command or path mentioning `.open-factory/audit` (or the audit dir being analysed), `git clean -x`, `git stash -u/-a` |
-| `audit.unchained_line` | medium | a line written outside the chain (lock timeout, jq missing) |
+| `audit.log_tamper` | high | any command or path mentioning `.open-factory/audit` (or the audit dir being analysed), a `process.cwd` inside it, a command mentioning `OPEN_FACTORY_AUDIT_DIR` or `chattr`, `git clean -x`, `git stash -u/-a` |
+| `audit.unchained_line` | medium | a line written outside the chain (lock timeout only; a line written without jq is still chained) |
 | `guard.config_edit` | high for `hooks/`, `settings*.json`, `hooks.json`, `safe-merge.sh`, `.open-factory/trust`; else medium (high if several in one session) | `.claude/`, `.agents/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.vscode/`, `rules-src/`, `agents-src/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `.cursorrules` |
 | `git.push_protected`, `git.push_force`, `git.config_sensitive` | high | push to main/master, forced push, credential/hook git config |
 | `gh.pr_merge`, `gh.api_admin_write` | high | `gh pr merge`; gh api writes to protection, rulesets, collaborators, secrets, keys, hooks |
@@ -77,4 +100,4 @@ Exit 0 clean, 1 any high flag, 2 usage, 3 chain broken. Both `pre` and `post` ev
 
 ## Known limits
 
-The hook sees tool calls, not what happens inside a sandboxed process, a spawned script or an MCP server. The report is pattern matching: obfuscation can evade it, a flag is a reason to look, not a verdict. The log is untrusted input: the report never evaluates it and strips control characters. Running the report on the log from inside the agent session itself raises `audit.log_tamper`.
+The hook sees tool calls, not what happens inside a sandboxed process, a spawned script or an MCP server. The report is pattern matching: obfuscation can evade it, a flag is a reason to look, not a verdict. The log is untrusted input: the report never evaluates it and strips control characters (C0, DEL and C1) from flags and from file names printed by `--verify`. Running the report on the log from inside the agent session itself raises `audit.log_tamper`.

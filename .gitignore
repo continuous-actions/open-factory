@@ -4,3 +4,4 @@ __pycache__/
 .open-factory/audit/
 .open-factory/trust/
 .open-factory/audit.enabled
+evals/results.jsonl

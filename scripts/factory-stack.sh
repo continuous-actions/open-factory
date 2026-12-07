@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# Stack detection for the Open Factory gate: finds the non-Rust (and Rust) stacks in the current directory and lists or runs their checks.
+# Usage: scripts/factory-stack.sh --list|--run [--no-rust] [--quick] [--require-complete] | --init
+#   --init      write a commented .factory/stack.conf template if none exists (never overwrites)
+#   --list      print one line per check: stack<TAB>name<TAB>command
+#   --run       run every check; a missing tool or a failing command is a FAIL (exit 1), never a silent skip
+#   --no-rust   leave out the Rust row (factory-check.sh runs cargo itself)
+#   --quick     leave out slow checks (tests, mvn verify, gradle check)
+#   --require-complete  exit 3 when detection was incomplete (projects over the cap, skipped directories or symlinked manifests)
+# Detection looks at the root and manifests up to 2 directories deep, at most 12 projects (see docs/stacks.md). `.factory/stack.conf` (`name=command` lines) overrides or extends the
+# built-in checks. In CI that file must come from the default branch, never from the PR under test: its commands run through `bash -c`.
+set -u
+mode=""; norust=0; quick=0; reqcomplete=0; incomplete=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;;
+    -h|--help) sed -n 2,11p "$0"; exit 0;;
+    *) echo "factory-stack: unknown option: $1" >&2; exit 2;;
+  esac; shift
+done
+[ -n "$mode" ] || { echo "factory-stack: pass --list, --run or --init" >&2; exit 2; }
+if [ "$mode" = init ]; then
+  if [ -L .factory ] || [ -L .factory/stack.conf ]; then echo "factory-stack: refusing --init: .factory or .factory/stack.conf is a symlink" >&2; exit 1; fi
+  [ -e .factory/stack.conf ] && { echo "factory-stack: .factory/stack.conf already exists; left untouched"; exit 0; }
+  mkdir -p .factory || exit 1
+  # noclobber: never follow or overwrite a file that appears between the check and the write
+  set -C
+  cat > .factory/stack.conf <<'CONF'
+# Open Factory checks for this project: one `name=command` per line, run from the project root through bash.
+# A name such as go-test replaces the built-in check; a new name adds one. Remove the leading # to enable.
+# In CI this file must come from the default branch, not from the pull request under test.
+#
+# web-lint=cd web && npm run lint
+# api-test=cd services/api && pytest -q
+# license=./scripts/check-licenses.sh --strict
+CONF
+  [ $? -eq 0 ] || { echo "factory-stack: could not create .factory/stack.conf" >&2; exit 1; }
+  echo "factory-stack: wrote .factory/stack.conf (all lines commented out; edit it to add checks)"; exit 0
+fi
+
+st=(); nm=(); cm=(); sl=(); dr=(); rw=()
+cur=.
+add() { st+=("$1"); nm+=("$2"); cm+=("$3"); sl+=("${4:-0}"); dr+=("$cur"); rw+=("$3"); }
+# Manifests at depth 1-2 (skipping dependency and build dirs). Cargo.toml is not a stack-script project.
+# NUL-separated so a newline in a name cannot split it; unsupported names and dirs we skip on purpose are reported, never silent.
+start=$PWD; list=""
+fdir=$(mktemp -d "${TMPDIR:-/tmp}/factory-stack.XXXXXX" 2>/dev/null) || fdir=""
+trap '[ -z "$fdir" ] || rm -rf "$fdir"' EXIT
+if [ -z "$fdir" ]; then echo "factory-stack: WARNING no scratch directory (mktemp failed): sub-project detection skipped" >&2; incomplete=1; fi
+# find runs to a file so its exit status and errors are seen: an unreadable directory means detection is incomplete, never silently empty
+if [ -n "$fdir" ]; then
+  find . -maxdepth 3 \( -name node_modules -o -name .git -o -name target -o -name vendor -o -name dist -o -name build \) -prune -o -type f \( -name package.json -o -name pyproject.toml -o -name 'requirements*.txt' -o -name setup.cfg -o -name setup.py -o -name go.mod -o -name pom.xml -o -name build.gradle -o -name build.gradle.kts \) -print0 > "$fdir/found" 2> "$fdir/err"
+  frc=$?
+  if [ "$frc" -ne 0 ] || [ -s "$fdir/err" ]; then
+    echo "factory-stack: WARNING find could not read part of the tree (exit $frc), some projects may not be detected: $(head -n 3 "$fdir/err" | tr '\n' ' ')" >&2; incomplete=1
+  fi
+fi
+foundf=/dev/null; [ -z "$fdir" ] || foundf=$fdir/found
+while IFS= read -r -d '' f; do
+  pth=${f#./}
+  case "$pth" in */*) ;; *) continue;; esac
+  d=${pth%/*}
+  case "/$d/" in */.venv/*|*/.factory/*) echo "factory-stack: WARNING manifest under a skipped directory, not checked: $(printf '%q' "$pth")" >&2; incomplete=1; continue;; esac
+  case "$d" in *[!A-Za-z0-9_./@+-]*) echo "factory-stack: WARNING skipping directory with unsupported characters: $(printf '%q' "$d")" >&2; incomplete=1; continue;; esac
+  list="$list$d"$'\n'
+done < "$foundf"
+dirs=(.)
+while IFS= read -r d; do [ -n "$d" ] && dirs+=("$d"); done <<EOF2
+$(printf '%s' "$list" | LC_ALL=C sort -u)
+EOF2
+
+mfok() { [ -f "$1" ] && [ ! -L "$1" ]; }   # a symlinked manifest is never read (it could point at /dev/zero)
+has() { [ ! -L "$1" ] && grep -qE "$2" "$1" 2>/dev/null; }
+
+detect() {
+for m in package.json pyproject.toml setup.cfg setup.py go.mod pom.xml build.gradle build.gradle.kts requirements*.txt; do
+  if [ -L "$m" ]; then echo "factory-stack: WARNING skipping symlinked manifest $(printf '%q' "$m") in $cur" >&2; incomplete=1; fi
+done
+
+# Rust
+[ "$norust" = 0 ] && [ "$cur" = . ] && [ -f Cargo.toml ] && { add rust rust-fmt 'cargo fmt --all -- --check'; add rust rust-clippy 'cargo clippy --workspace --all-targets -- -D warnings' 1; }
+
+# Node / TypeScript: only scripts the package.json actually defines, run through the package manager the lockfile names.
+if mfok package.json; then
+  pm=npm
+  if [ -f pnpm-lock.yaml ]; then pm=pnpm; elif [ -f yarn.lock ]; then pm=yarn; elif [ -f bun.lockb ] || [ -f bun.lock ]; then pm=bun; fi
+  if ! command -v jq >/dev/null; then
+    add node node-jq-missing 'echo "factory-stack: jq is required to read package.json scripts" >&2; exit 1'
+  elif ! jq -e '(.scripts // {}) | type == "object"' package.json >/dev/null 2>&1; then
+    add node node-package-json 'echo "factory-stack: package.json is not valid JSON or its scripts field is not an object" >&2; exit 1'
+  else
+    for s in lint typecheck test format:check; do
+      v=$(jq -r --arg s "$s" '(.scripts // {})[$s] // empty | strings' package.json 2>/dev/null) || v=""
+      [ -n "$v" ] || continue
+      case "$v" in *"no test specified"*) continue;; esac   # npm init's placeholder test script
+      slow=0; [ "$s" = test ] && slow=1
+      add node "node-${s/:/-}" "$pm run $s" "$slow"
+    done
+  fi
+fi
+
+# Python: only tools that are configured, listed in a requirements file, or (pytest) have tests present (a bare tests/ dir does not count in a repo with a Cargo.toml).
+reqs=""
+for r in requirements*.txt; do mfok "$r" && reqs="$reqs$r"$'\n'; done
+reqs=${reqs%$'\n'}
+if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; then
+  # keep the kit's own installed scripts out of the user's linters (exact files only: user code in scripts/ or evals/ is still checked)
+  kitruff=""; kitmypy=""
+  if [ "$cur" = . ]; then
+    kitruff='--extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py'
+    kitmypy="--exclude '^scripts/factory-(memory|insights|skills)\\.py\$'"
+  fi
+  inreq() { [ -n "$reqs" ] && printf '%s\n' "$reqs" | while IFS= read -r r; do grep -qiE "^[[:space:]]*$1([[:space:]]|[<>=!~\[;#]|\$)" "$r" && echo y; done | grep -q y; }
+  if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "ruff check .${kitruff:+ $kitruff}"; fi
+  if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy' || inreq mypy; then add python python-mypy "mypy .${kitmypy:+ $kitmypy}"; fi
+  if [ -f pytest.ini ] || [ -f conftest.py ] || { [ -d tests ] && [ ! -f Cargo.toml ]; } || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest "pytest" 1; fi
+fi
+
+# Go
+if mfok go.mod; then
+  add go go-fmt 'out=$(gofmt -l .) || exit 1; [ -z "$out" ] || { printf "%s\n" "$out"; echo "gofmt: files above are not formatted" >&2; exit 1; }'
+  add go go-vet 'go vet ./...'
+  add go go-test 'go test ./...' 1
+fi
+
+# Java
+mfok pom.xml && add java java-maven 'mvn -q verify' 1
+if mfok build.gradle || mfok build.gradle.kts; then
+  if [ -x ./gradlew ]; then add java java-gradle './gradlew check' 1; else add java java-gradle 'gradle check' 1; fi
+fi
+
+}
+projects=0; capped=0
+for d in "${dirs[@]}"; do
+  cur=$d
+  b=${#nm[@]}
+  if [ "$d" != . ]; then
+    if ! cd -- "./$d" 2>/dev/null; then
+      cur=.; add stack "stack-dir:$d" "echo \"factory-stack: cannot enter directory $(printf '%q' "$d")\" >&2; exit 1"
+      continue
+    fi
+  fi
+  detect
+  if [ "$d" != . ]; then
+    cd "$start" || exit 1
+    [ "${#nm[@]}" -gt "$b" ] || continue
+    projects=$((projects+1))
+    if [ "$projects" -gt 12 ]; then   # only directories that produce a check count toward the cap
+      st=("${st[@]:0:$b}"); nm=("${nm[@]:0:$b}"); cm=("${cm[@]:0:$b}"); sl=("${sl[@]:0:$b}"); dr=("${dr[@]:0:$b}"); rw=("${rw[@]:0:$b}")
+      capped=$((capped+1)); continue
+    fi
+    # rename sub-project checks `name:dir` and show the directory in the command
+    case "$d" in -*) q=$(printf '%q' "./$d");; *) q=$(printf '%q' "$d");; esac
+    j=$b
+    while [ "$j" -lt "${#nm[@]}" ]; do nm[$j]="${nm[$j]}:$d"; cm[$j]="cd $q && ${rw[$j]}"; j=$((j+1)); done
+  fi
+done
+cur=.
+if [ "$capped" -gt 0 ]; then
+  echo "factory-stack: WARNING more than 12 projects found; $capped not checked (add them to .factory/stack.conf)" >&2; incomplete=1
+fi
+
+# Owner overrides: .factory/stack.conf, `name=command`, `#` comments. A known name replaces that check; a new name adds one.
+conf=.factory/stack.conf
+if [ -f "$conf" ]; then
+  ln=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    ln=$((ln+1)); line="${line%$'\r'}"   # tolerate CRLF files
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in ''|'#'*) continue;; esac
+    case "$line" in *=*) ;; *) echo "factory-stack: $conf:$ln: expected name=command" >&2; exit 2;; esac
+    n="${line%%=*}"; c="${line#*=}"
+    n="${n%"${n##*[![:space:]]}"}"; c="${c#"${c%%[![:space:]]*}"}"
+    case "$n" in ''|-*|*[!A-Za-z0-9_.:/@+-]*) echo "factory-stack: $conf:$ln: bad check name" >&2; exit 2;; esac
+    case "$c" in *$'\t'*) echo "factory-stack: $conf:$ln: tabs are not allowed in a command" >&2; exit 2;; esac
+    [ -n "$c" ] || { echo "factory-stack: $conf:$ln: empty command for '$n' (a check cannot be silently disabled)" >&2; exit 2; }
+    i=0; found=-1
+    while [ "$i" -lt "${#nm[@]}" ]; do [ "${nm[$i]}" = "$n" ] && found=$i; i=$((i+1)); done
+    if [ "$found" -ge 0 ]; then
+      # an override of a sub-project check (name:dir) keeps running in that project directory
+      rw[$found]=$c; cm[$found]=$c
+      if [ "${dr[$found]}" != . ]; then case "${dr[$found]}" in -*) q=$(printf '%q' "./${dr[$found]}");; *) q=$(printf '%q' "${dr[$found]}");; esac; cm[$found]="cd $q && $c"; fi
+    else add custom "$n" "$c" 0; fi
+  done < "$conf"
+fi
+
+i=0; total=0; failed=0
+while [ "$i" -lt "${#nm[@]}" ]; do
+  if [ "$quick" = 1 ] && [ "${sl[$i]}" = 1 ]; then i=$((i+1)); continue; fi
+  total=$((total+1))
+  if [ "$mode" = list ]; then printf '%s\t%s\t%s\n' "${st[$i]}" "${nm[$i]}" "${cm[$i]}"
+  else
+    echo "== ${st[$i]}: ${nm[$i]}" >&2
+    if [ "${dr[$i]}" = . ]; then bash -c "${cm[$i]}" </dev/null >&2; rc=$?
+    else (cd -- "./${dr[$i]}" && bash -c "${rw[$i]}" </dev/null >&2); rc=$?; fi
+    if [ "$rc" -ne 0 ]; then
+      [ "$rc" = 127 ] && echo "FAIL: ${nm[$i]}: command or tool not found (a missing tool is a failure, not a skip)" >&2 || echo "FAIL: ${nm[$i]} exited $rc" >&2
+      failed=$((failed+1))
+    fi
+  fi
+  i=$((i+1))
+done
+[ "$mode" = run ] && [ "$failed" -gt 0 ] && exit 1
+[ "$reqcomplete" = 1 ] && [ "$incomplete" = 1 ] && { echo "factory-stack: detection incomplete (see warnings above)" >&2; exit 3; }
+exit 0

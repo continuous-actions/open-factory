@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Tests for scripts/factory-skills.py. Usage: bash tests/skills/run.sh
+# The many single-quoted skill bodies and regexes below deliberately contain literal backticks, $ and
+# "$(" as test data and grep patterns; none is meant to expand, so SC2016 is disabled file-wide.
+# shellcheck disable=SC2016  # single quotes are intentional literals (test data / regex), see above
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 S=$PWD/scripts/factory-skills.py
@@ -190,7 +193,7 @@ ml() {
     if [ -n "${5:-}" ]; then printf 'expires: %s\n' "$5"; fi
     printf -- '---\n%s\n' "${L_BODY:-SECRETBODYTEXT rule for $1.}"; } > "$d/$1.md"
 }
-prop() { run propose --root "$R" --today "$TODAY" "$@"; }
+prop() { run propose --root "$R" --today "$TODAY"; }
 newroot; ml a-one "merge, ci" "scripts/**"; ml a-two "ci" "scripts/x/*.sh"
 prop; rc_is "propose exits 0" 0
 want "two lessons sharing a tag form a proposal" 'ci'
@@ -325,7 +328,7 @@ for ind in '[a]' '{a}' '&a' '*a' '!a' '|a' '>a' '%a' '@a' '`a' '- a' '? a' '#a';
   run lint --root "$R"
   if [ "$RC" = 1 ] && grep -q "error gamma: frontmatter 'description': unquoted value starts with a YAML indicator" <<<"$OUT"; then ok "unquoted value starting with '$ind' rejected"; else bad "unquoted value starting with '$ind' rejected" "rc=$RC ${OUT:0:300}"; fi
 done
-newroot; raw gamma "$(printf -- '---\nname: gamma\ndescription: Use when a-b and 100% sure @ noon\n---\n1. x')"; run lint --root "$R"; rc_is "indicators inside (not leading) a bare value are fine" 0
+newroot; raw gamma "$(printf -- '---\nname: gamma\ndescription: Use when a-b and 100%% sure @ noon\n---\n1. x')"; run lint --root "$R"; rc_is "indicators inside (not leading) a bare value are fine" 0
 newroot; raw gamma "$(printf -- '\xef\xbb\xbf---\nname: gamma\ndescription: "Use when testing."\n---\n1. x')"; lint_case "BOM-prefixed SKILL.md is an error with a hint" 1 'error gamma: file starts with a byte order mark'
 newroot; mkdir "$R/.agents/skills/gamma"; printf -- '---\nname: gamma\ndescription: "Use when \xff\xfe."\n---\n1. x\n' > "$R/.agents/skills/gamma/SKILL.md"; lint_case "non-UTF-8 SKILL.md is reported, not a crash" 1 'error gamma: unreadable SKILL.md: UnicodeDecodeError'
 newroot; mkdir "$R/.agents/skills/gamma"; { printf -- '---\nname: gamma\ndescription: "%s"\n---\n' "$OKD"; head -c 300000 /dev/zero | tr '\0' a; } > "$R/.agents/skills/gamma/SKILL.md"; lint_case "oversized SKILL.md is reported, not read whole" 1 'error gamma: unreadable SKILL.md: ValueError'
@@ -442,7 +445,7 @@ if [ "$RC" = 0 ] && grep -q '^collected 3$' <<<"$OUT"; then ok "OSError while li
 SOLO=$(mktemp -d "$OF_TMP/solo.XXXXXX"); cp "$S" "$SOLO/factory-skills.py"; newroot
 OUT=$(python3 -I "$SOLO/factory-skills.py" lint --root "$R" 2>&1); RC=$?
 if [ "$RC" = 0 ] && grep -q '^warning (factory-skills): scripts/factory-memory.py could not be imported; using a reduced local secret pattern list$' <<<"$OUT"; then ok "falling back to LOCAL_SECRET_RE is reported as a warning"; else bad "fallback warning" "rc=$RC ${OUT:0:300}"; fi
-want_ok=0; OUT=$(python3 -I "$SOLO/factory-skills.py" propose --root "$R" 2>&1); RC=$?; rc_is "propose without factory-memory.py exits 2" 2
+OUT=$(python3 -I "$SOLO/factory-skills.py" propose --root "$R" 2>&1); RC=$?; rc_is "propose without factory-memory.py exits 2" 2
 run lint --root "$R"; nowant "no fallback warning when factory-memory.py is importable" 'could not be imported'
 
 # ---- L8: bundled files are scanned for secrets (not for side effects) ----

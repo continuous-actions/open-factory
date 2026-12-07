@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015  # A && echo ok || { echo FAIL; } is safe here: echo never fails, so FAIL prints only when A fails
 # Tests for scripts/reviewer-trust.sh (no model, no network). Usage: bash tests/reviewer-trust/run.sh
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
@@ -183,10 +184,14 @@ ck "bad tier rejected" "$(rc bash "$S" record --reviewer ok-r --subject x --verd
 ck "bad result rejected" "$(rc bash "$S" outcome --subject x --result fine)" 2
 ck "unknown option rejected" "$(rc bash "$S" record --reviewer ok-r --evil 1)" 2
 ck "caught > total rejected" "$(rc bash "$S" redteam-result ok-r --caught 5 --total 3 --suite s)" 2
+# shellcheck disable=SC2016  # literal hostile $(..) string must not expand
 ck "subject with \$(..) is data" "$(rc bash "$S" record --reviewer ok-r --subject '$(touch '"$OF_TMP"'/pwned)' --verdict APPROVE)" 0
 ck "no command execution" "$([ -e "$OF_TMP/pwned" ] && echo yes || echo no)" no
 ck "ledger stays one line per event" "$(wc -l < "$OPEN_FACTORY_TRUST_DIR/ledger.jsonl" | tr -d ' ')" 2
 ck "status of invalid name rejected" "$(rc bash "$S" status 'a b')" 2
+ck "status with no argument rejected" "$(rc bash "$S" status)" 2
+ck "status with two arguments rejected" "$(rc bash "$S" status a b)" 2
+ck "usage error prints no status word" "$(bash "$S" status 2>/dev/null)" ""
 ck "unknown command rejected" "$(rc bash "$S" frobnicate)" 2
 
 # missing jq: status fails safe, writers refuse

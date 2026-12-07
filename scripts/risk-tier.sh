@@ -33,10 +33,11 @@ san() { printf '%s' "$1" | tr '\000-\037\177' '?'; }
 protected_why() { # protected_why <lowercased path> -> reason on stdout, empty if none
   case "/$1" in
     */.claude/*|*/.claude-plugin/*|*/.agents/*|*/.codex/*|*/.cursor/*|*/.gemini/*|*/.github/*|*/.vscode/*|*/.devcontainer/*|*/.cargo/*|*/.githooks/*|*/.husky/*|\
-    /rules-src/*|/agents-src/*|/adapters/*|*/.open-factory/*|/evals/redteam/*|*/hooks/*|/.lsp.json|/commands/*|/bin/*|/monitors/*|/output-styles/*|/settings.json|/docs/runbooks/*) echo "hook, agent, CI or tool config directory"; return;;
+    /rules-src/*|/agents-src/*|/adapters/*|*/.open-factory/*|/evals/*|/tests/eval-compare/*|*/hooks/*|/.lsp.json|/commands/*|/bin/*|/monitors/*|/output-styles/*|/settings.json|/docs/runbooks/*) echo "hook, agent, CI or tool config directory"; return;;
     */agents*.md|*/claude*.md|*/gemini*.md|*/.cursorrules|*/.mcp.json|*/.gitignore|*/.gitattributes|*/.gitmodules|*/codeowners|*/install.sh|*/install.ps1|*/.pre-commit-config.yaml|*/renovate.json*) echo "agent instructions, review control or installer"; return;;
     */scripts/factory-check.sh|*/scripts/pr-guard-paths.sh|/scripts/*|/tests/*.sh|/tests/*.ps1|/tests/*.mjs) echo "factory gate, helper or test-runner script"; return;;
     */.factory/memory/*) echo "agent memory: lessons and principles steer later agents"; return;;
+    */.factory/stack.conf) echo "gate commands: stack.conf sets what the verification checks run"; return;;
     */skill.md|/skills/*|/dist/*|/docs/examples/*) echo "skill, generated adapter or sandbox settings example"; return;;
     */clippy.toml|*/.clippy.toml|*/rustfmt.toml|*/.rustfmt.toml|*/rust-toolchain|*/rust-toolchain.toml|*/deny.toml|*/.deny.toml) echo "lint, format or toolchain gate config"; return;;
   esac
@@ -59,7 +60,10 @@ if [ -f "$conf" ] && [ ! -L "$conf" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
     case "$line" in ""|"#"*) continue;; esac
-    set -f; set -- $line; set +f
+    set -f
+    # shellcheck disable=SC2086  # deliberate word splitting of the config line, with globbing off (set -f)
+    set -- $line
+    set +f
     [ $# -eq 2 ] || continue
     case "$1" in T2|T3) ;; *) continue;; esac
     ov_t+=("${1#T}"); ov_g+=("$(lower "$2")")
@@ -84,7 +88,7 @@ normalize() { # normalize <dir> <target>: resolve ./ and ../ lexically; nothing 
 }
 sl_path=(); sl_tgt=(); ALIASES=$'\n'
 load_symlinks() { # load_symlinks <tree-ish or empty for the index>
-  local rec mode sha lp tgt dir
+  local rec sha lp tgt dir
   if [ -n "$1" ]; then
     while IFS= read -r -d '' rec; do
       [ "${rec%% *}" = 120000 ] || continue
@@ -150,6 +154,7 @@ classify() {
   w=$(name_t3 "$lc"); [ -n "$w" ] && r 3 "$w"
   [ -n "$ALIASES" ] && alias_hit "$lc" && r 3 "target of a symlink at a T3 path"
   # T2: sensitive build, dependency, release, API and config surface
+  # shellcheck disable=SC2221,SC2222  # harmless overlap: */tsconfig*.json is covered by *config*.json, same arm and result; arms mirror pr-guard-paths.sh, so not reordered
   case "$lc" in
     */cargo.toml|cargo.toml|*/cargo.lock|cargo.lock|*/package.json|package.json|*/package-lock.json|package-lock.json|*/npm-shrinkwrap.json|*/yarn.lock|yarn.lock|*/pnpm-lock.yaml|pnpm-lock.yaml|*/go.mod|go.mod|*/go.sum|go.sum|\
     *requirements*.txt|*/pyproject.toml|pyproject.toml|*/poetry.lock|*/pipfile|*/pipfile.lock|*/gemfile|*/gemfile.lock|*/composer.json|*/composer.lock|*/.npmrc|.npmrc|*/uv.lock|*/bun.lockb|*/bun.lock|*/cargo/config*|*/cargo.toml.orig) r 2 "dependency manifest or lockfile";;
@@ -162,6 +167,7 @@ classify() {
   esac
   # tests: a deleted test removes a safeguard; any other test change (new files too) is run by cargo test: T1
   local is_test=0
+  # shellcheck disable=SC2221,SC2222  # harmless overlap: /test_* is covered by */test_*, same arm and result; mirrors pr-guard-paths.sh
   case "/$lc" in /tests/*|*/tests/*|*_test.*|*_tests.*|*.test.*|*.spec.*|*/test_*|/test_*|*/tests.rs|*/test.rs|*.snap) is_test=1;; esac
   if [ "$is_test" = 1 ]; then
     case "$st" in D*) r 2 "test deleted";; esac
@@ -171,7 +177,9 @@ classify() {
   while [ "$i" -lt "${#ov_g[@]}" ]; do
     g=${ov_g[$i]}
     case "$g" in */) g="$g*";; esac   # a trailing slash means "everything under"
+    # shellcheck disable=SC2254  # $g is a user-supplied glob override and must stay an unquoted pattern
     case "$lc" in $g) r "${ov_t[$i]}" "override T${ov_t[$i]} glob ${ov_g[$i]}";; esac
+    # shellcheck disable=SC2254  # $g is a user-supplied glob override and must stay an unquoted pattern
     case "/$lc" in $g) r "${ov_t[$i]}" "override T${ov_t[$i]} glob ${ov_g[$i]}";; esac
     i=$((i+1))
   done
@@ -208,7 +216,7 @@ fail_closed() { # fail_closed <message>
 
 n=0
 if [ -n "$ffrom" ]; then
-  [ -n "$top" ] && { (cd "$top" 2>/dev/null) && cd "$top"; load_symlinks ""; resolve_aliases; }
+  [ -n "$top" ] && { cd "$top" 2>/dev/null || true; load_symlinks ""; resolve_aliases; }
   in=$(mktemp) || exit 1; trap 'rm -f "$in"' EXIT
   if [ "$ffrom" = "-" ]; then cat >"$in"; else [ -r "$ffrom" ] || usage; cat "$ffrom" >"$in"; fi
   # bash drops NUL bytes silently, which would glue two paths together: treat any NUL as hostile

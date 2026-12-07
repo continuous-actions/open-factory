@@ -25,8 +25,11 @@ die() { echo "factory-lanes: $*" >&2; exit 1; }
 g() { git -c core.hooksPath=/dev/null -c core.fsmonitor= "$@"; }
 
 TMPF=$(mktemp "${TMPDIR:-/tmp}/factory-lanes.XXXXXX") || exit 1
-PRIV=""
-on_exit() { rm -f "$TMPF"; [ -z "$PRIV" ] || rm -rf "${PRIV:?}"; }
+PRIV=""; RUNLOCK=""
+on_exit() {
+  rm -f "$TMPF"; [ -z "$PRIV" ] || rm -rf "${PRIV:?}"
+  [ -z "$RUNLOCK" ] || { rm -f "$RUNLOCK/pid"; rmdir "$RUNLOCK" 2>/dev/null; }
+}
 trap on_exit EXIT
 
 # Paths a lane may never own (matched lower-cased). Enforced at plan for literal globs
@@ -59,7 +62,7 @@ parse_manifest() {
     case $name in
       *.task) # `lane.task: path`: one path, may contain spaces; read as data only
         name=${name%.task}
-        case $name in ''|*[!a-z0-9-]*) die "$file:$lineno: invalid lane name '$name' in task line" ;; esac
+        case $name in ''|-*|*[!a-z0-9-]*) die "$file:$lineno: invalid lane name '$name' in task line" ;; esac
         rest=${rest#"${rest%%[![:space:]]*}"}; rest=${rest%"${rest##*[![:space:]]}"}
         [ -n "$rest" ] || die "$file:$lineno: task line for '$name' has no path"
         for i in ${TASKL[@]+"${TASKL[@]}"}; do
@@ -68,7 +71,7 @@ parse_manifest() {
         case $rest in /*) ;; *) rest="$(dirname "$file")/$rest" ;; esac
         TASKL+=("$name"); TASKP+=("$rest"); continue ;;
     esac
-    case $name in ''|*[!a-z0-9-]*) die "$file:$lineno: invalid lane name '$name' (use [a-z0-9-]+)" ;; esac
+    case $name in ''|-*|*[!a-z0-9-]*) die "$file:$lineno: invalid lane name '$name' (use [a-z0-9-]+, not starting with -)" ;; esac
     for i in ${LANES[@]+"${LANES[@]}"}; do
       [ "$i" = "$name" ] && die "$file:$lineno: duplicate lane '$name'"
     done
@@ -95,7 +98,7 @@ parse_manifest() {
 
 lane_index() { # prints the index of lane $1 in LANES
   local i
-  for i in "${!LANES[@]}"; do [ "${LANES[$i]}" = "$1" ] && { echo "$i"; return 0; }; done
+  for i in "${!LANES[@]}"; do [ "${LANES[$i]}" = "$1" ] && { printf '%s\n' "$i"; return 0; }; done
   return 1
 }
 
@@ -201,7 +204,7 @@ load_order() { # fills LANES from the stored order
   local l
   while IFS= read -r l || [ -n "$l" ]; do
     [ -n "$l" ] || continue
-    case $l in *[!a-z0-9-]*) die "corrupt run state: bad lane name" ;; esac
+    case $l in -*|*[!a-z0-9-]*) die "corrupt run state: bad lane name" ;; esac
     LANES+=("$l")
   done < "$SD/order"
 }
@@ -243,7 +246,7 @@ cmd_plan() {
   resolve_tasks "$ARG_TASKS"
   local i
   for i in "${!LANES[@]}"; do
-    echo "lane ${LANES[$i]}:"
+    printf 'lane %s:\n' "${LANES[$i]}"
     printf '%s' "${GLOBS[$i]}" | sed 's/^/  /'
     [ -z "${TASKSRC[$i]}" ] || echo "  task: ${TASKSRC[$i]}"
   done
@@ -282,7 +285,7 @@ cmd_start() {
   : > "$SD/order"
   for i in "${!LANES[@]}"; do
     printf '%s' "${GLOBS[$i]}" > "$SD/${LANES[$i]}.owned"
-    echo "${LANES[$i]}" >> "$SD/order"
+    printf '%s\n' "${LANES[$i]}" >> "$SD/order"
     if [ -n "${TASKSRC[$i]}" ]; then
       cp "${TASKSRC[$i]}" "$SD/${LANES[$i]}.task.md" || { start_rollback; die "cannot copy task for ${LANES[$i]}; start rolled back"; }
     fi
@@ -419,20 +422,61 @@ cmd_clean() {
 
 # ---- run: one factory-run.sh per lane, in parallel --------------------------
 SELFDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-RUNNER="$SELFDIR/factory-run.sh"
+RUNNER="$SELFDIR/factory-run.sh"   # the working copy; lanes run a private snapshot (snapshot_runner)
+RSNAP=""; RUNNER_DESC=""
 isint() { case $1 in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -gt 0 ] 2>/dev/null; }
 isnum() { case $1 in ''|.|*[!0-9.]*|*.*.*) return 1 ;; esac; awk -v n="$1" 'BEGIN{exit !(n+0>0)}'; }
 num_gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>b+0)}'; }
+sha256() { # stdin -> hex digest; fails when no sha256 tool exists
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 | cut -d' ' -f1
+  else return 1; fi
+}
 runner_const() { # the runner's own defaults and hard maxima, so the two scripts never disagree
   local v
-  v=$(grep -oE "(^|[; ])$1=[0-9]+" "$RUNNER" | head -n 1 | sed 's/.*=//')
-  isint "$v" || die "cannot read $1 from $RUNNER"
+  v=$(grep -oE "(^|[; ])$1=[0-9]+" "$RSNAP" | head -n 1 | sed 's/.*=//')
+  isint "$v" || die "cannot read $1 from $RUNNER_DESC"
   printf '%s' "$v"
 }
 qcmd() { local a o=""; for a in "$@"; do o="$o$(printf '%q' "$a") "; done; printf '%s' "${o% }"; }
 
+# One snapshot of factory-run.sh, taken before any lane starts and run for every lane, so a lane
+# cannot change the runner the next lane gets. Source: the main checkout's HEAD. The working copy is
+# used only when HEAD has no runner (an uncommitted install); a working copy in the main checkout that
+# differs from HEAD is refused.
+snapshot_runner() { # dest
+  if g -C "$TOP" cat-file -e "HEAD:scripts/factory-run.sh" 2>/dev/null; then
+    g -C "$TOP" show "HEAD:scripts/factory-run.sh" > "$1" || die "cannot read HEAD:scripts/factory-run.sh"
+    RUNNER_DESC="HEAD:scripts/factory-run.sh"
+    if [ -e "$TOP/scripts/factory-run.sh" ] && ! cmp -s "$TOP/scripts/factory-run.sh" "$1"; then
+      die "scripts/factory-run.sh in the main checkout differs from HEAD; commit or restore it (run uses the committed copy)"
+    fi
+  else
+    [ -f "$RUNNER" ] || die "runner not found: not committed at HEAD:scripts/factory-run.sh and no $RUNNER"
+    cp "$RUNNER" "$1" || die "cannot snapshot $RUNNER"
+    RUNNER_DESC="$RUNNER (not committed at HEAD)"
+  fi
+  [ -s "$1" ] || die "runner snapshot is empty"
+}
+
+# mkdir lock in the state dir: two concurrent `run`s would launch every lane twice.
+take_run_lock() {
+  local lk="$SD/run.lock" p
+  if ! mkdir "$lk" 2>/dev/null; then
+    p=$(cat "$lk/pid" 2>/dev/null)
+    case $p in ''|*[!0-9]*) die "another 'factory-lanes.sh run' is active for this repo (lock $lk). If none is running, remove that directory and retry" ;; esac
+    kill -0 "$p" 2>/dev/null && die "another 'factory-lanes.sh run' (pid $p) is active for this repo (lock $lk); wait for it or stop it first"
+    rm -f "$lk/pid"; rmdir "$lk" 2>/dev/null
+    mkdir "$lk" 2>/dev/null || die "cannot take over the stale run lock $lk; remove it by hand"
+    echo "factory-lanes: took over a stale run lock (pid $p is gone)" >&2
+  fi
+  RUNLOCK=$lk
+  printf '%s\n' "$$" > "$lk/pid" || die "cannot write $lk/pid"
+}
+
 # Runs as a background job under set -m, so it leads its own process group. Setup first, then
-# the runner, both with cwd = the lane worktree and stdin from /dev/null. Writes "phase rc".
+# the runner, both with cwd = the lane worktree and stdin from /dev/null. Writes "phase rc" to
+# $RES/<lane>.rc (via rename, so the file is the lane's done marker).
 SETUP_ARGV=(); RUN_ARGS=(); RES=""; LOGS=""
 lane_job() { # lane worktree taskfile
   local lane=$1 wt=$2 task=$3 rc
@@ -440,21 +484,46 @@ lane_job() { # lane worktree taskfile
   trap - EXIT   # the parent's EXIT trap removes the private dir; a lane must never run it
   # a caller's GIT_DIR or GIT_WORK_TREE would point every lane at one checkout
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
-  cd "$wt" || { echo "setup 1" > "$RES/$lane.rc"; exit 1; }
+  cd "$wt" || { lane_mark "$lane" setup 1; exit 1; }
   if [ "${#SETUP_ARGV[@]}" -gt 0 ]; then
-    "${SETUP_ARGV[@]}" < /dev/null > "$LOGS/$lane.setup.log" 2>&1; rc=$?
-    if [ "$rc" -ne 0 ]; then echo "setup $rc" > "$RES/$lane.rc"; exit "$rc"; fi
+    # env: always an executable from PATH, never a shell function or builtin
+    env -- "${SETUP_ARGV[@]}" < /dev/null > "$LOGS/$lane.setup.log" 2>&1; rc=$?
+    if [ "$rc" -ne 0 ]; then lane_mark "$lane" setup "$rc"; exit "$rc"; fi
   fi
-  bash "$RUNNER" "${RUN_ARGS[@]}" --task-file "$task" < /dev/null > "$LOGS/$lane.run.log" 2>&1; rc=$?
-  echo "run $rc" > "$RES/$lane.rc"
+  bash "$RSNAP" "${RUN_ARGS[@]}" --task-file "$task" < /dev/null > "$LOGS/$lane.run.log" 2>&1; rc=$?
+  lane_mark "$lane" run "$rc"
   exit "$rc"
 }
+lane_mark() { printf '%s %s\n' "$2" "$3" > "$RES/$1.rc.tmp" && mv -f "$RES/$1.rc.tmp" "$RES/$1.rc"; }
 
-job_running() { case " $(jobs -pr | tr '\n' ' ') " in *" $1 "*) return 0 ;; esac; return 1; }
+# A lane is finished once its done marker exists or its job leader is gone (bash reaps it).
+lane_finished() { [ -e "$RES/$1.rc" ] || ! kill -0 "$2" 2>/dev/null; }
+# Reaps lane index $1; a status above 128 (killed by a signal) means interrupted.
+reap_lane() {
+  local i=$1 st phase="" rc=""
+  wait "${PIDS[$i]}" 2>/dev/null; st=$?
+  if [ -s "$RES/${LANES[$i]}.rc" ]; then read -r phase rc < "$RES/${LANES[$i]}.rc"; case $rc in ''|*[!0-9]*) ;; *) st=$rc ;; esac; fi
+  if [ "$st" -gt 128 ]; then STATE[$i]=interrupted; else STATE[$i]=done; fi
+}
+group_alive() { kill -0 -- "-$1" 2>/dev/null; }
 
-PIDS=(); STATE=(); INTR=0; SIG=""
+# Copies lane $1's task into a fresh mode-700 dir just before launch and checks it against the
+# sha256 recorded when run started. Returns 1 (lane refused) on any mismatch or error.
+stage_task() {
+  local i=$1 lane=${LANES[$1]} d h
+  d="$PRIV/tasks/$lane"
+  mkdir -m 700 "$d" 2>/dev/null || { echo "lane $lane: cannot create $d; lane refused" >&2; return 1; }
+  cp "$SD/$lane.task.md" "$d/task.md" 2>/dev/null || { echo "lane $lane: cannot copy its task; lane refused" >&2; return 1; }
+  h=$(sha256 < "$d/task.md") || h=""
+  if [ -z "$h" ] || [ "$h" != "${TASKSHA[$i]}" ]; then
+    echo "lane $lane: its task changed after run started (sha256 ${TASKSHA[$i]} -> ${h:-unreadable}); lane refused" >&2
+    return 1
+  fi
+}
+
+PIDS=(); STATE=(); TASKSHA=(); INTR=0; SIG=""
 cmd_run() {
-  local tool="" par=4 setup="" turns="" usd="" min="" high=0 dry=0
+  local tool="" par=4 setup="" turns="" usd="" min="" high=0 dry=0 grace=${OPEN_FACTORY_LANES_GRACE:-75}
   while [ $# -gt 0 ]; do
     case $1 in
       --tool) [ $# -ge 2 ] || die "--tool needs a value"; tool=$2; shift 2 ;;
@@ -470,6 +539,7 @@ cmd_run() {
   done
   case $tool in claude|codex|gemini) ;; '') die "run: --tool claude|codex|gemini is required" ;; *) die "run: unknown tool '$tool'" ;; esac
   isint "$par" && [ "$par" -le "$MAXLANES" ] || die "--max-parallel must be 1 to $MAXLANES"
+  case $grace in ''|*[!0-9]*) die "OPEN_FACTORY_LANES_GRACE must be a whole number of seconds" ;; esac
   # same rule as factory-run --allow-cmd: one plain command, split on spaces, run as argv (never eval)
   SETUP_ARGV=()
   if [ -n "$setup" ]; then
@@ -477,8 +547,15 @@ cmd_run() {
     # shellcheck disable=SC2206 # set -f is on (no globbing) and the value holds no tabs or newlines
     SETUP_ARGV=($setup)
     [ "${#SETUP_ARGV[@]}" -gt 0 ] || die "--setup is blank"
+    case ${SETUP_ARGV[0]} in *=*) die "--setup cannot start with VAR=value (environment assignments are not supported)" ;; esac
   fi
-  [ -f "$RUNNER" ] || die "runner not found: $RUNNER"
+
+  need_main_worktree; load_order
+  # private dir outside the repo: runner snapshot, per-lane task copies (tasks/), lane results (res/)
+  PRIV=$(mktemp -d "${TMPDIR:-/tmp}/factory-lanes-run.XXXXXX") || die "mktemp failed"
+  chmod 700 "$PRIV" || die "cannot chmod $PRIV"
+  RSNAP="$PRIV/factory-run.sh"
+  snapshot_runner "$RSNAP"
   local max_turns max_usd max_min
   max_turns=$(runner_const MAX_TURNS) || exit 1; max_usd=$(runner_const MAX_USD) || exit 1; max_min=$(runner_const MAX_MIN) || exit 1
   [ -n "$turns" ] || turns=$(runner_const DEF_TURNS) || exit 1
@@ -488,8 +565,7 @@ cmd_run() {
   isnum "$usd" || die "--max-budget-usd must be a positive number"
   isint "$min" || die "--timeout-min must be a positive integer"
 
-  need_main_worktree; load_order
-  local run lane i n total missing="" wt br head
+  local run lane i n total over missing="" wt br head
   run=$(state_get run); n=${#LANES[@]}
   for lane in "${LANES[@]}"; do [ -s "$SD/$lane.task.md" ] || missing="$missing $lane"; done
   [ -z "$missing" ] || die "no task for lane(s):$missing. Give each lane a task at start (manifest 'lane.task: FILE' or --tasks DIR); run does not guess"
@@ -499,15 +575,24 @@ cmd_run() {
     head=$(g -C "$wt" symbolic-ref -q HEAD) || die "lane $lane: worktree HEAD is detached; it must be on $br"
     [ "$head" = "$br" ] || die "lane $lane: worktree is on $head, not on $br"
   done
-  total=$(awk -v u="$usd" -v n="$n" 'BEGIN{printf "%g", u*n}')
+  # the product is compared raw; %.2f is only for display
+  total=$(awk -v u="$usd" -v n="$n" 'BEGIN{printf "%.2f", u*n}')
+  over=$(awk -v u="$usd" -v n="$n" -v m="$max_usd" 'BEGIN{print ((u*n > m+0) ? 1 : 0)}')
   echo "lanes run: $n lane(s), tool $tool, at most $par at once"
+  echo "runner:    snapshot of $RUNNER_DESC"
   echo "per lane:  max_turns=$turns max_budget_usd=$usd timeout_min=$min"
-  echo "total budget: $total USD ($usd per lane x $n lanes)$([ "$tool" != claude ] && echo "; $tool does not enforce spend or turn caps, only the timeout")"
+  if [ "$tool" = claude ]; then
+    echo "total budget: $total USD ($usd per lane x $n lanes)"
+  else
+    echo "total budget: $total USD ($usd per lane x $n lanes); $tool has no USD budget or turn cap, only the timeout applies, so this total is advisory"
+  fi
   if [ "$high" -eq 0 ]; then
     [ "$turns" -le "$max_turns" ] || die "--max-turns $turns is above factory-run's hard maximum $max_turns (pass --allow-high to override)"
     [ "$min" -le "$max_min" ] || die "--timeout-min $min is above factory-run's hard maximum $max_min (pass --allow-high to override)"
     ! num_gt "$usd" "$max_usd" || die "--max-budget-usd $usd is above factory-run's hard maximum $max_usd (pass --allow-high to override)"
-    ! num_gt "$total" "$max_usd" || die "total budget $total USD is above factory-run's hard maximum $max_usd; lower --max-budget-usd or run fewer lanes (pass --allow-high to override)"
+    if [ "$tool" = claude ] && [ "$over" = 1 ]; then
+      die "total budget $total USD is above factory-run's hard maximum $max_usd; lower --max-budget-usd or run fewer lanes (pass --allow-high to override)"
+    fi
   fi
   RUN_ARGS=(--tool "$tool" --max-turns "$turns" --max-budget-usd "$usd" --timeout-min "$min")
   [ "$high" -eq 0 ] || RUN_ARGS+=(--allow-high)
@@ -515,22 +600,24 @@ cmd_run() {
   if [ "$dry" -eq 1 ]; then
     echo "dry run: nothing is executed"
     for lane in "${LANES[@]}"; do
-      echo "lane $lane (cwd $LDIR/$lane):"
+      printf 'lane %s (cwd %s):\n' "$lane" "$LDIR/$lane"
       [ "${#SETUP_ARGV[@]}" -eq 0 ] || echo "  setup: $(qcmd "${SETUP_ARGV[@]}")"
-      echo "  run:   bash $(qcmd "$RUNNER" "${RUN_ARGS[@]}") --task-file <private copy of $SD/$lane.task.md>"
+      echo "  run:   bash factory-run.sh $(qcmd "${RUN_ARGS[@]}") --task-file <private copy of $SD/$lane.task.md>"
     done
     return 0
   fi
   command -v jq >/dev/null 2>&1 || die "jq not found (factory-run needs it too)"
+  take_run_lock
 
-  # private copies: each runner is given only its own task, from a mode-700 dir outside the repo
-  PRIV=$(mktemp -d "${TMPDIR:-/tmp}/factory-lanes-run.XXXXXX") || die "mktemp failed"
-  chmod 700 "$PRIV" || die "cannot chmod $PRIV"
+  # each task's sha256 now; each lane gets a fresh copy, checked against it, just before it starts
+  TASKSHA=()
+  for i in "${!LANES[@]}"; do
+    TASKSHA[$i]=$(sha256 < "$SD/${LANES[$i]}.task.md") && [ -n "${TASKSHA[$i]}" ] || die "cannot hash the task for ${LANES[$i]} (needs sha256sum or shasum)"
+  done
   RES="$PRIV/res"; LOGS="$SD/logs"
-  mkdir -p "$RES" "$LOGS" || die "cannot create $RES or $LOGS"
+  mkdir -m 700 "$RES" "$PRIV/tasks" && mkdir -p "$LOGS" || die "cannot create $RES, $PRIV/tasks or $LOGS"
   for lane in "${LANES[@]}"; do
     rm -f "${SD:?}/logs/$lane.setup.log" "${SD:?}/logs/$lane.run.log"
-    mkdir -m 700 "$PRIV/$lane" && cp "$SD/$lane.task.md" "$PRIV/$lane/$lane.md" || die "cannot copy task for $lane"
   done
 
   local next=0 running=0 j alive
@@ -538,17 +625,19 @@ cmd_run() {
   for i in "${!LANES[@]}"; do PIDS[$i]=""; STATE[$i]=waiting; done
   trap 'INTR=1; SIG=INT' INT
   trap 'INTR=1; SIG=TERM' TERM
+  trap 'INTR=1; SIG=HUP' HUP
   while :; do
     [ "$INTR" -eq 0 ] || break
     for i in "${!LANES[@]}"; do
       [ "${STATE[$i]}" = running ] || continue
-      if ! job_running "${PIDS[$i]}"; then wait "${PIDS[$i]}" 2>/dev/null; STATE[$i]=done; running=$((running - 1)); fi
+      if lane_finished "${LANES[$i]}" "${PIDS[$i]}"; then reap_lane "$i"; running=$((running - 1)); fi
     done
     while [ "$INTR" -eq 0 ] && [ "$running" -lt "$par" ] && [ "$next" -lt "$n" ]; do
       lane=${LANES[$next]}
-      echo "start lane $lane ($(date -u +%H:%M:%SZ))"
+      if ! stage_task "$next"; then STATE[$next]=refused; next=$((next + 1)); continue; fi
+      printf 'start lane %s (%s)\n' "$lane" "$(date -u +%H:%M:%SZ)"
       set -m
-      lane_job "$lane" "$LDIR/$lane" "$PRIV/$lane/$lane.md" &
+      lane_job "$lane" "$LDIR/$lane" "$PRIV/tasks/$lane/task.md" &
       PIDS[$next]=$!
       set +m
       STATE[$next]=running; running=$((running + 1)); next=$((next + 1))
@@ -557,34 +646,34 @@ cmd_run() {
     sleep 1
   done
   if [ "$INTR" -eq 1 ]; then
-    echo "interrupted (SIG$SIG): stopping every running lane" >&2
+    echo "interrupted (SIG$SIG): stopping every running lane (grace ${grace}s)" >&2
     for i in "${!LANES[@]}"; do
       [ "${STATE[$i]}" = running ] && kill -s TERM -- "-${PIDS[$i]}" 2>/dev/null
     done
     # The job leader (a subshell) dies at once; factory-run in the same group traps TERM, kills its
-    # tool's own process group and records `interrupted`. Wait for each whole group, then KILL.
-    for i in "${!LANES[@]}"; do
-      [ "${STATE[$i]}" = running ] || continue
-      if [ -s "$RES/${LANES[$i]}.rc" ]; then wait "${PIDS[$i]}" 2>/dev/null; STATE[$i]=done; continue; fi
-      wait "${PIDS[$i]}" 2>/dev/null; STATE[$i]=interrupted
-    done
+    # tool's own process group and records `interrupted`. Give each group the grace, then KILL.
     j=0
-    while [ "$j" -lt 15 ]; do
+    while [ "$j" -lt "$grace" ]; do
       alive=0
       for i in "${!LANES[@]}"; do
-        [ "${STATE[$i]}" = interrupted ] && kill -0 -- "-${PIDS[$i]}" 2>/dev/null && alive=1
+        [ "${STATE[$i]}" = running ] && group_alive "${PIDS[$i]}" && alive=1
       done
       [ "$alive" -eq 1 ] || break
       sleep 1; j=$((j + 1))
     done
     for i in "${!LANES[@]}"; do
-      [ "${STATE[$i]}" = interrupted ] && kill -s KILL -- "-${PIDS[$i]}" 2>/dev/null
+      [ "${STATE[$i]}" = running ] || continue
+      if group_alive "${PIDS[$i]}"; then kill -s KILL -- "-${PIDS[$i]}" 2>/dev/null; fi
+    done
+    for i in "${!LANES[@]}"; do
+      [ "${STATE[$i]}" = running ] || continue
+      if [ -s "$RES/${LANES[$i]}.rc" ]; then reap_lane "$i"; else wait "${PIDS[$i]}" 2>/dev/null; STATE[$i]=interrupted; fi
     done
   fi
-  trap - INT TERM
+  trap - INT TERM HUP
   lanes_summary
   local rc=$SUMMARY_RC
-  if [ "$INTR" -eq 1 ]; then rc=130; [ "$SIG" = TERM ] && rc=143; fi
+  if [ "$INTR" -eq 1 ]; then case $SIG in INT) rc=130 ;; HUP) rc=129 ;; *) rc=143 ;; esac; fi
   echo "logs: $LOGS"
   echo "run never merges. Next: review each lane, then bash scripts/factory-lanes.sh check, then merge"
   return "$rc"
@@ -610,6 +699,7 @@ lanes_summary() {
     fi
     case ${STATE[$i]} in
       waiting) outcome=not_started; rc=- ;;
+      refused) outcome=task_changed; rc=- ;;
       interrupted) outcome=interrupted; rc=${rc:-143} ;;
       *)
         if [ "$phase" = setup ]; then outcome=setup_failed

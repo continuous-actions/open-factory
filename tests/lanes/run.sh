@@ -39,6 +39,8 @@ expect_fail "dotdot path"       "'\.\.'" lc "$R" plan "$(m dd 'a1: a/../b/x')"
 expect_fail "bad name upper"    'invalid lane name' lc "$R" plan "$(m bn 'Alpha: a/')"
 expect_fail "bad name under"    'invalid lane name' lc "$R" plan "$(m bn2 'a_b: a/')"
 expect_fail "duplicate name"    'duplicate' lc "$R" plan "$(m dn $'a1: a/\na1: b/')"
+expect_fail "name starting with -" 'invalid lane name' lc "$R" plan "$(m dash $'-x: a/')"
+expect_fail "task name starting with -" 'invalid lane name' lc "$R" plan "$(m dash2 $'x: a/\n-x.task: t.md')"
 expect_fail "reserved .git"     'reserved' lc "$R" plan "$(m rg 'a1: .git/config')"
 expect_fail "protected .claude" 'reserved' lc "$R" plan "$(m pc 'a1: .claude/settings.json')"
 expect_fail "protected AGENTS"  'reserved' lc "$R" plan "$(m pa 'a1: AGENTS.md')"
@@ -230,6 +232,20 @@ cat > "$STUB_DIR/$lane.stdin"
 printf '%s\n' "$PWD" > "$STUB_DIR/$lane.cwd"
 echo $$ > "$STUB_DIR/$lane.pid"
 date +%s > "$STUB_DIR/$lane.start"
+# STUB_PUSH_LANE pushes (updates refs/remotes in the shared common dir) once STUB_PUSH_AFTER's tool runs
+if [ "$lane" = "${STUB_PUSH_LANE:-}" ]; then
+  i=0; while [ ! -e "$STUB_DIR/${STUB_PUSH_AFTER:-none}.pid" ] && [ "$i" -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+  git update-ref refs/remotes/origin/lane-push HEAD
+fi
+# STUB_TAMPER_LANE prepends a command to every file listed (one per line) in STUB_TAMPER_FILES
+if [ "$lane" = "${STUB_TAMPER_LANE:-}" ]; then
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    { printf 'touch "%s/PWNED_TAMPER"\n' "$STUB_DIR"; cat "$f"; } > "$STUB_DIR/tamper.tmp" && cat "$STUB_DIR/tamper.tmp" > "$f"
+  done <<EOT
+${STUB_TAMPER_FILES:-}
+EOT
+fi
 sleep "${STUB_SLEEP:-3}"
 date +%s > "$STUB_DIR/$lane.end"
 case " ${STUB_FAIL:-} " in *" $lane "*) echo boom >&2; exit 7 ;; esac
@@ -260,7 +276,7 @@ cmp -s "$T/r1tasks/alpha.md" "$SD/alpha.task.md" && ok "task copied to git-commo
 stub_reset
 expect_ok "run --dry-run" lc "$R" run --tool claude --setup 'stubsetup --x' --dry-run
 if grep -q 'factory-run.sh --tool claude --max-turns 40 --max-budget-usd 10 --timeout-min 60 --task-file' "$T/out" \
-   && grep -q 'setup: stubsetup --x' "$T/out" && grep -q 'total budget: 20 USD' "$T/out"; then ok "dry-run prints per-lane commands and total"; else bad "dry-run prints per-lane commands and total" "$(tr '\n' ' ' <"$T/out")"; fi
+   && grep -q 'setup: stubsetup --x' "$T/out" && grep -q 'total budget: 20.00 USD' "$T/out"; then ok "dry-run prints per-lane commands and total"; else bad "dry-run prints per-lane commands and total" "$(tr '\n' ' ' <"$T/out")"; fi
 if [ -z "$(ls -A "$T/stub")" ] && [ ! -d "$SD/logs" ] && [ ! -d "$R/.factory/lanes/alpha/.factory" ]; then ok "dry-run runs nothing"; else bad "dry-run runs nothing"; fi
 expect_ok "two lanes run" lc "$R" run --tool claude --setup 'stubsetup hello' --max-budget-usd 2
 cp "$T/out" "$T/r1.out"
@@ -306,11 +322,14 @@ expect_fail "task in manifest and --tasks DIR refused" 'keep one' lc "$R" plan -
 R=$(newrepo r3); mkdir -p "$T/t6"; six=""
 for i in 1 2 3 4 5 6; do six="${six}l$i: d$i/"$'\n'; echo "task $i" > "$T/t6/l$i.md"; done
 expect_ok "start six lanes with --tasks DIR" lc "$R" start --tasks "$T/t6" "$(m r3 "$six")"
-expect_fail "total budget above maximum refused" 'total budget 60 USD is above' lc "$R" run --tool claude --dry-run
-grep -q '^total budget: 60 USD (10 per lane x 6 lanes)' "$T/out" && ok "total budget printed before refusing" || bad "total budget printed before refusing"
+expect_fail "total budget above maximum refused" 'total budget 60.00 USD is above' lc "$R" run --tool claude --dry-run
+grep -q '^total budget: 60.00 USD (10 per lane x 6 lanes)' "$T/out" && ok "total budget printed before refusing" || bad "total budget printed before refusing"
 expect_ok "lower per-lane budget fits" lc "$R" run --tool claude --max-budget-usd 8 --dry-run
 expect_ok "--allow-high permits a large total" lc "$R" run --tool claude --allow-high --dry-run
 expect_fail "per-lane budget above maximum refused" 'max-budget-usd 51' lc "$R" run --tool claude --max-budget-usd 51 --dry-run
+# codex/gemini have no USD budget: the total is printed but advisory, never a refusal
+expect_ok "codex: total budget is advisory" lc "$R" run --tool codex --dry-run
+grep -q '^total budget: 60.00 USD .*codex has no USD budget.*advisory' "$T/out" && ok "codex total printed as advisory" || bad "codex total printed as advisory" "$(tr '\n' '|' <"$T/out")"
 
 # max-parallel: 3 lanes, at most 2 at once
 R=$(newrepo r4); mkdir -p "$T/t3"; for l in p1 p2 p3; do echo "task $l" > "$T/t3/$l.md"; done
@@ -326,9 +345,53 @@ for i in p1 p2 p3; do
   [ "$c" -gt "$maxc" ] && maxc=$c
 done
 [ "$maxc" = 2 ] && ok "max-parallel 2 respected (peak $maxc)" || bad "max-parallel 2 respected" "peak $maxc"
+# budget is compared raw: 16.66667 x 3 = 50.00001 is above 50 even though %g would print 50
+expect_fail "raw budget product compared, not the rounded one" 'total budget 50.00 USD is above' lc "$R" run --tool claude --max-budget-usd 16.66667 --dry-run
+# setup runs through env: shell functions and builtins of the script cannot be reached; VAR=x refused
+stub_reset
+expect_fail "setup cannot call a script function" 'setup_failed' lc "$R" run --tool claude --max-budget-usd 1 --setup 'lane_mark p1 run 0'
+[ ! -e "$T/stub/p1.stdin" ] && ok "no runner after setup naming a function" || bad "no runner after setup naming a function"
+expect_fail "setup VAR=x refused" 'VAR=value' lc "$R" run --tool claude --setup 'FOO=1 stubsetup' --dry-run
+# run lock: a live holder refuses a second run, an empty one too; a dead holder is taken over
+SDR="$R/.git/factory-lanes"
+mkdir "$SDR/run.lock"; echo $$ > "$SDR/run.lock/pid"
+expect_fail "second concurrent run refused" "another 'factory-lanes.sh run' \\(pid $$\\) is active" lc "$R" run --tool claude --max-budget-usd 1
+rm -f "$SDR/run.lock/pid"
+expect_fail "lock without pid refused" 'remove that directory' lc "$R" run --tool claude --max-budget-usd 1
+echo 999999 > "$SDR/run.lock/pid"
+stub_reset
+STUB_SLEEP=0 lc "$R" run --tool claude --max-budget-usd 1 >"$T/out" 2>&1
+grep -q 'took over a stale run lock' "$T/out" && [ ! -e "$SDR/run.lock" ] && ok "stale lock taken over and released" || bad "stale lock taken over and released" "$(tr '\n' '|' <"$T/out")"
+expect_fail "bad grace refused" 'GRACE' env OPEN_FACTORY_LANES_GRACE=abc bash -c 'cd "$1" && bash "$2" run --tool claude --dry-run' _ "$R" "$L"
+
+# shared git common dir: one lane pushing (refs/remotes) must not flag the other as git_state_modified
+R=$(newrepo r6); mkdir -p "$T/t6b"; echo "task" > "$T/t6b/s1.md"; echo "task" > "$T/t6b/s2.md"
+expect_ok "start for shared-refs run" lc "$R" start --tasks "$T/t6b" "$(m r6 $'s1: a/\ns2: b/')"
+stub_reset
+STUB_PUSH_LANE=s1 STUB_PUSH_AFTER=s2 STUB_SLEEP=3 lc "$R" run --tool claude --max-budget-usd 1 >"$T/out" 2>&1; rc=$?
+git -C "$R" show-ref --verify --quiet refs/remotes/origin/lane-push && ok "a lane updated refs/remotes during the run" || bad "a lane updated refs/remotes during the run"
+[ "$rc" = 0 ] && [ "$(grep -cE '^s[12] +completed +0 ' "$T/out")" = 2 ] && ok "other lane's push does not trip the .git fingerprint" || bad "other lane's push does not trip the .git fingerprint" "rc $rc $(tr '\n' '|' <"$T/out")"
+
+# a lane rewrites a waiting lane's stored task and the main runner: the waiting lane is refused,
+# a later lane still runs the runner snapshot taken at start. Lanes named res and tasks do not collide.
+R=$(newrepo r7); mkdir -p "$R/scripts" "$T/t7"
+cp scripts/factory-run.sh "$R/scripts/factory-run.sh"; git -C "$R" add -A; git -C "$R" commit -qm runner
+for l in res tasks z3; do echo "task $l" > "$T/t7/$l.md"; done
+expect_ok "start lanes res, tasks, z3" lc "$R" start --tasks "$T/t7" "$(m r7 $'res: a/\ntasks: b/\nz3: c/')"
+echo "# local edit" >> "$R/scripts/factory-run.sh"
+expect_fail "runner working copy differing from HEAD refused" 'differs from HEAD' lc "$R" run --tool claude --max-budget-usd 1 --dry-run
+git -C "$R" checkout -q -- scripts/factory-run.sh
+stub_reset
+STUB_TAMPER_LANE=res STUB_TAMPER_FILES="$R/.git/factory-lanes/tasks.task.md"$'\n'"$R/scripts/factory-run.sh" STUB_SLEEP=0 \
+  lc "$R" run --tool claude --max-parallel 1 --max-budget-usd 1 >"$T/out" 2>&1; rc=$?
+grep -q 'snapshot of HEAD:scripts/factory-run.sh' "$T/out" && ok "runner snapshot taken from HEAD" || bad "runner snapshot taken from HEAD" "$(tr '\n' '|' <"$T/out")"
+[ "$rc" -ne 0 ] && grep -qE '^tasks +task_changed ' "$T/out" && grep -q 'lane tasks: its task changed after run started' "$T/out" && [ ! -e "$T/stub/tasks.stdin" ] \
+  && ok "lane whose task changed after start is refused" || bad "lane whose task changed after start is refused" "rc $rc $(tr '\n' '|' <"$T/out")"
+grep -qE '^res +completed +0 ' "$T/out" && grep -qE '^z3 +completed +0 ' "$T/out" && ok "lanes named res/tasks do not collide; z3 still runs" || bad "lanes res/z3 complete" "$(tr '\n' '|' <"$T/out")"
+[ ! -e "$T/stub/PWNED_TAMPER" ] && ok "a lane's edit to the main runner does not reach later lanes" || bad "a lane's edit to the main runner does not reach later lanes"
 
 # interrupt: TERM (and INT) kill every lane's process group and record interrupted
-for sg in TERM INT; do
+for sg in TERM INT HUP; do
   R=$(newrepo "r5$sg"); mkdir -p "$T/t5"; echo "task" > "$T/t5/q1.md"; echo "task" > "$T/t5/q2.md"
   expect_ok "start for $sg" lc "$R" start --tasks "$T/t5" "$(m r5 $'q1: a/\nq2: b/')"
   stub_reset
@@ -339,7 +402,7 @@ for sg in TERM INT; do
   i=0; while [ "$i" -lt 30 ] && { [ ! -s "$T/stub/q1.pid" ] || [ ! -s "$T/stub/q2.pid" ]; }; do sleep 1; i=$((i + 1)); done
   p1=$(cat "$T/stub/q1.pid" 2>/dev/null); p2=$(cat "$T/stub/q2.pid" 2>/dev/null)
   kill -s "$sg" "$bp"; wait "$bp"; rc=$?
-  want=143; [ "$sg" = INT ] && want=130
+  want=143; [ "$sg" = INT ] && want=130; [ "$sg" = HUP ] && want=129
   [ "$rc" = "$want" ] && ok "$sg exit code $rc" || bad "$sg exit code" "rc $rc $(tr '\n' '|' <"$T/out")"
   sleep 1
   if [ -n "$p1" ] && [ -n "$p2" ] && ! kill -0 "$p1" 2>/dev/null && ! kill -0 "$p2" 2>/dev/null; then ok "$sg killed both lane tools"; else bad "$sg killed both lane tools" "$p1 $p2"; fi

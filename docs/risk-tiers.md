@@ -36,10 +36,14 @@ Matched case-insensitively at any depth; the reason starts with `supply chain:` 
 
 | Tier | Paths | Why |
 |---|---|---|
-| T3 | `gradlew`, `gradlew.bat`, `gradle/wrapper/*` (`gradle-wrapper.jar`, `gradle-wrapper.properties`), `mvnw`, `mvnw.cmd`, `.mvn/wrapper/*`, `gradle/verification-metadata.xml`, `gradle/verification-keyring*`, `.yarn/releases/*`, `.yarn/plugins/*`, `.pnpmfile.cjs` | build-tool wrappers and package-manager binaries execute, and verification metadata decides what may execute, on every dev and CI machine |
+| T3 | `gradlew`, `gradlew.bat`, `gradle/wrapper/*` (`gradle-wrapper.jar`, `gradle-wrapper.properties`), `mvnw`, `mvnw.cmd`, everything under `.mvn/` (`wrapper/*`, `extensions.xml`, `maven.config`), `gradle/verification-metadata.xml`, `gradle/verification-keyring*`, `.yarn/releases/*`, `.yarn/plugins/*`, `.pnpmfile.cjs` | build-tool wrappers and package-manager binaries execute, and verification metadata decides what may execute, on every dev and CI machine |
+| T3 | `.yarnrc`, `.yarnrc.yml`, `.npmrc` | package-manager config can point every install at arbitrary code (`yarnPath`, `pnpmfile=`, `node-options`, `script-shell`). `.npmrc` is T3 rather than T2 on purpose: a path-only check cannot tell a registry URL from a `pnpmfile=` line, and `.npmrc` edits are rare enough that a human look costs little |
 | T2 | Lockfiles (`Cargo.lock`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock*`, `go.sum`, `go.work.sum`, `poetry.lock`, `Pipfile.lock`, `uv.lock`, `pdm.lock`, `Gemfile.lock`, `composer.lock`, `gradle.lockfile`, `*.lockfile`, `flake.lock`, `Package.resolved`, `Podfile.lock`, `mix.lock`, `pubspec.lock`, `packages.lock.json`), `vendor/`, version catalogs (`libs.versions.toml`, `gradle/*.versions.toml`), `settings.gradle*` | supply chain: they pin or carry third-party code |
-| T2 | Manifests and registry config: `Cargo.toml`, `package.json`, `go.mod`, `go.work`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `Gemfile`, `composer.json`, `.npmrc`, `.yarnrc*`, `.cargo/config*` | supply chain: they choose dependencies and registries |
+| T2 | Manifests and registry config: `Cargo.toml`, `package.json`, `go.mod`, `go.work`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `Gemfile`, `composer.json`, other `.yarnrc*` files | supply chain: they choose dependencies and registries |
+| T2 | Build files that declare dependencies and run plugins: `pom.xml`, `build.gradle`, `build.gradle.kts`, `setup.py` (root or nested), and Gradle build logic under `buildSrc/` and `build-logic/` | supply chain: build code runs on every build |
 | T2 | `middleware.{js,ts,jsx,tsx,mjs,cjs,mts,cts}`, `_middleware.{js,ts,jsx,tsx}`, `proxy.{js,ts,mjs,cjs,mts,cts}` (Next.js 16), `next.config.*` | request gate: runs before every matched request, or sets headers, redirects and rewrites |
+
+`.cargo/` (including `.cargo/config` and `.cargo/config.toml`, which can set a `rustc-wrapper` or a registry) is already T3 as a guard path.
 
 A gate under an `auth` path (`src/auth/middleware.ts`, `app/api/auth/**`) is T3 by the `*auth*` rule. `proxy.*` matches at any depth and over-matches on purpose.
 
@@ -82,7 +86,7 @@ T3 paths are the ones that decide what the agents may do: hooks, permissions, re
 
 ## Extending
 
-Add `.open-factory/risk-tiers.conf`, lines `T2 glob`, `T3 glob` or `preset <name> T3` (case-insensitive, `*` crosses `/`, a trailing `/` means everything under it, `#` comments):
+Add `.open-factory/risk-tiers.conf`, lines `T2 glob`, `T3 glob` or `preset <name> T3` (case-insensitive, tier words too, `*` crosses `/`, a trailing `/` means everything under it, `#` comments, blank lines; a UTF-8 BOM on the first line is ignored):
 
 ```
 T3 crates/billing/*
@@ -99,7 +103,7 @@ A line `preset <name> T2|T3` raises every file in a built-in category:
 | `payments` | payments, billing or money paths, and financial data files |
 | `migrations` | database migrations and schema |
 | `infra` | infrastructure and deployment config |
-| `supply-chain` | wrappers, verification metadata, lockfiles, `vendor/`, version catalogs, dependency manifests and registry config |
+| `supply-chain` | wrappers, `.mvn/`, verification metadata, `.yarnrc*`, `.npmrc`, lockfiles, `vendor/`, version catalogs, dependency manifests, `pom.xml`, `build.gradle*`, `setup.py`, `buildSrc/`, `build-logic/` |
 
 Teams that send customer email should add `preset customer-text T3`, so a template or translation change waits for a person, not two agents:
 
@@ -110,7 +114,7 @@ preset payments T3
 
 A raised file's `REASON=` names the override (`override: preset payments T3 in .open-factory/risk-tiers.conf`, or `override: T3 glob config/* in ...`), not the category it was raised from. `T2` is accepted but changes nothing (the categories are T2 already). A `preset` line that is not exactly `preset <known name> T2|T3` (an unknown or misspelled name, a missing or other tier, extra words) fails closed: `TIER=T3`, exit 1, and a `NEXT=` line listing the names, because an owner who asked for a human must not silently get agents.
 
-An override can only raise a tier. Malformed glob lines are ignored, never an error. The file is itself T3, so a PR cannot edit its own rules past a human. Since it can only raise, it is read from the working tree; nothing can lower a tier or switch off a built-in category.
+Every other non-comment line (`T0`/`T1` lines, a missing or extra word, `presets payments T3`, `preset: payments T3`, `T3 preset payments`) fails closed the same way: a rule an owner wrote is never silently dropped. An override can only raise a tier. The file is itself T3, so a PR cannot edit its own rules past a human. Since it can only raise, it is read from the working tree (`--files-from` run outside any checkout reads `./.open-factory/risk-tiers.conf` if present, and otherwise prints a note on stderr and a `REASON=info: no risk-tiers.conf was read` line); nothing can lower a tier or switch off a built-in category.
 
 ## Enforcement
 

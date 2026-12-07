@@ -31,6 +31,8 @@ want "unknown type T1 not T0"      T1 data/blob.xyz
 want "no extension T1"             T1 src/thing
 want "Cargo.toml T2"               T2 crates/core/Cargo.toml
 want "Cargo.lock T2"               T2 Cargo.lock
+want ".cargo/config.toml T3"      T3 .cargo/config.toml
+want "nested .cargo/config T3"     T3 crates/x/.cargo/config
 # supply chain: wrappers and verification metadata execute everywhere (T3); lockfiles, vendor, catalogs T2, any depth
 want "gradle wrapper jar T3"       T3 gradle/wrapper/gradle-wrapper.jar
 want "gradlew T3"                  T3 gradlew
@@ -54,6 +56,11 @@ for lf in package-lock.json pnpm-lock.yaml yarn.lock go.sum web/package-lock.jso
 out=$(printf '%s\n' uv.lock gradlew | bash "$RT" --files-from - --explain)
 echo "$out" | grep -qx 'REASON=T2 uv.lock: supply chain: lockfile, vendored dependency, version catalog or build settings' && ok "lockfile reason says supply chain" || bad "lockfile reason" "$out"
 echo "$out" | grep -qx 'FILE=T3 gradlew (supply chain: build-tool wrapper or dependency verification metadata (runs on every dev and CI machine))' && ok "wrapper reason says supply chain" || bad "wrapper reason" "$out"
+# build files that declare dependencies: root and nested, all in the supply-chain category
+for bf in pom.xml build.gradle build.gradle.kts setup.py services/api/pom.xml app/build.gradle.kts tools/py/setup.py buildSrc/src/main/kotlin/Conv.kt build-logic/conventions/build.gradle.kts gradle/build-logic/x.kt; do want "build file $bf T2" T2 "$bf"; done
+out=$(printf 'pom.xml\n' | bash "$RT" --files-from -); [ "$(echo "$out" | grep -c '^REASON=')" = 1 ] && echo "$out" | grep -qx 'REASON=T2 pom.xml: supply chain: build file that declares dependencies and runs build plugins' && ok "pom.xml reason is supply chain, once" || bad "pom reason" "$out"
+# route-arounds: config that points the package manager or build at arbitrary code
+for rf in .yarnrc .yarnrc.yml web/.yarnrc.yml .npmrc web/.npmrc .mvn/extensions.xml .mvn/maven.config svc/.mvn/extensions.xml; do want "route-around $rf T3" T3 "$rf"; done
 # request gates: web middleware and Next.js config T2; an auth path stays T3
 want "src/middleware.ts T2"        T2 src/middleware.ts
 want "root middleware.js T2"       T2 middleware.js
@@ -186,11 +193,11 @@ mkrepo() { # mkrepo <dir>: base commit on main, then branch feat
 cm() { git -C "$1" add -A >/dev/null; git -C "$1" commit -q -m c; }
 rt_in() { (cd "$1" && shift && bash "$RT" "$@"); }
 R="$OF_TMP/ov"; mkrepo "$R"; mkdir -p "$R/.open-factory" "$R/gen"
-printf '# c\nT3 gen/*\nT2 docs/*\nT0 src/*\nT1 gen/*\nbogus line here\nT9 x\nT2\nT2 a b\n\n' >"$R/.open-factory/risk-tiers.conf"
+printf '\357\273\277# c (BOM first line)\n  # indented comment\nT3 gen/*\nt2 docs/*\n\n' >"$R/.open-factory/risk-tiers.conf"
 echo x >"$R/gen/out.txt"; echo y >"$R/src/a.rs"; cm "$R"
 out=$(rt_in "$R" --base main --head feat --explain)
 echo "$out" | grep -q '^FILE=T3 gen/out.txt' && ok "override raises to T3" || bad "override raises to T3" "$out"
-echo "$out" | grep -q '^FILE=T1 src/a.rs' && ok "override cannot lower (T0 line ignored)" || bad "override cannot lower" "$out"
+echo "$out" | grep -q '^FILE=T1 src/a.rs' && ok "src untouched by the overrides stays T1" || bad "src stays T1" "$out"
 echo "$out" | grep -q '^FILE=T3 .open-factory/risk-tiers.conf' && ok "editing the override file is T3" || bad "override file T3" "$out"
 R2="$OF_TMP/ov2"; mkrepo "$R2"; mkdir -p "$R2/.open-factory"
 printf 'T2 docs/*\n' >"$R2/.open-factory/risk-tiers.conf"; git -C "$R2" add -A >/dev/null; git -C "$R2" commit -q -m conf; git -C "$R2" branch b2
@@ -198,14 +205,25 @@ echo more >>"$R2/docs/a.md"; cm "$R2"
 t=$(rt_in "$R2" --base b2 --head feat | sed -n 's/^TIER=//p'); [ "$t" = T2 ] && ok "override T2 raises docs" || bad "override T2 raises docs" "$t"
 R3="$OF_TMP/ov3"; mkrepo "$R3"; mkdir -p "$R3/.open-factory"; printf 'T2\nT7 docs/*\nnonsense\n' >"$R3/.open-factory/risk-tiers.conf"
 git -C "$R3" add -A >/dev/null; git -C "$R3" commit -q -m conf; git -C "$R3" branch b3; echo more >>"$R3/docs/a.md"; cm "$R3"
-t=$(rt_in "$R3" --base b3 --head feat | sed -n 's/^TIER=//p'); [ "$t" = T0 ] && ok "malformed override ignored" || bad "malformed override ignored" "$t"
+out=$(rt_in "$R3" --base b3 --head feat 2>/dev/null); rc=$?; [ "$rc" = 1 ] && [ "${out%%$'\n'*}" = TIER=T3 ] && echo "$out" | grep -q '^NEXT=' && ok "malformed override fails closed (T3 + NEXT)" || bad "malformed override fails closed" "rc=$rc $out"
+# a malformed line is never silently dropped: lowering attempts, typos and near-misses all fail closed, never lower
+for badline in 'T0 src/*' 'T1 docs/*' 'T9 x' 'T2' 'T2 a b' 'bogus line here' 'presets payments T3' 'preset: payments T3' 'T3 preset payments' 'prest payments T3' 'Presets infra T3'; do
+  printf 'T3 gen/*\n%s\n' "$badline" >"$R3/.open-factory/risk-tiers.conf"
+  out=$(printf 'docs/a.md\n' | rt_in "$R3" --files-from - 2>/dev/null); rc=$?
+  [ "$rc" = 1 ] && [ "${out%%$'\n'*}" = TIER=T3 ] && echo "$out" | grep -q '^REASON=could not compute the tier: line 2 of' && echo "$out" | grep -q '^NEXT=' && ok "bad config line '$badline' fails closed" || bad "bad config line '$badline'" "rc=$rc $out"
+done
+printf '\357\273\277preset payments T3\n' >"$R3/.open-factory/risk-tiers.conf"
+out=$(printf 'app/payments/x.py\n' | rt_in "$R3" --files-from -); echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -q 'preset payments T3' && ok "BOM-prefixed preset first line is honoured" || bad "BOM preset" "$out"
+printf 'preset Payments t3\nt3 GEN/*\n' >"$R3/.open-factory/risk-tiers.conf"
+out=$(printf '%s\n' app/payments/x.py gen/y.rs | rt_in "$R3" --files-from - --explain); echo "$out" | grep -q '^FILE=T3 app/payments/x.py' && echo "$out" | grep -q '^FILE=T3 gen/y.rs' && ok "lowercase tier words accepted" || bad "lowercase tier words" "$out"
 
 # presets: raise a whole built-in category; the REASON names the override, not the old category text
 P="$OF_TMP/preset"; mkrepo "$P"; mkdir -p "$P/.open-factory"
 printf '# owners want a human on these\n   \npreset customer-text T3\nPRESET payments T3\npreset migrations T3\npreset infra T3\npreset supply-chain T3\nT3 config/*\n' >"$P/.open-factory/risk-tiers.conf"
 pt() { printf '%s\n' "$@" | rt_in "$P" --files-from - --explain; }
 for pp in app/templates/email/welcome.html:customer-text locales/de.json:customer-text docs/privacy.md:customer-text app/payments/stripe.py:payments data/finance/q1.csv:payments \
-  db/migrate/1_add.rb:migrations infra/main.tf:infra Dockerfile:infra package-lock.json:supply-chain Cargo.toml:supply-chain vendor/x/y.go:supply-chain; do
+  db/migrate/1_add.rb:migrations infra/main.tf:infra Dockerfile:infra package-lock.json:supply-chain Cargo.toml:supply-chain vendor/x/y.go:supply-chain \
+  pom.xml:supply-chain build.gradle.kts:supply-chain build.gradle:supply-chain setup.py:supply-chain svc/pom.xml:supply-chain app/build.gradle.kts:supply-chain buildSrc/a.kt:supply-chain build-logic/b.kt:supply-chain; do
   f=${pp%%:*} c=${pp#*:}
   out=$(pt "$f"); echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -qxF "REASON=T3 $f: override: preset $c T3 in .open-factory/risk-tiers.conf" && ok "preset $c raises $f to T3" || bad "preset $c $f" "$out"
 done
@@ -325,9 +343,20 @@ if command -v python3 >/dev/null 2>&1; then
   case "$out" in *'override: T3 glob docs/[a?]* in .open-factory/risk-tiers.conf'*) ok "override glob sanitized";; *) bad "override glob sanitized" "$out";; esac
   out=$(rt_in "$J" --base main); echo "$out" | grep -q $'\001' && bad "REASON carries raw control char" "$out" || ok "REASON text has no raw control char"
   jv "git mode" "$(rt_in "$R4" --base main --json --explain)"
+  # bytes that are not valid UTF-8 become ?; valid multi-byte UTF-8 passes through unchanged
+  out=$(printf 'src/bad\377name.rs\nsrc/trunc\303\nsrc/over\300\257.rs\nsrc/sur\355\240\200.rs\nsrc/caf\303\251.rs\nsrc/\360\237\230\200.rs\n' | bash "$RT" --files-from - --json)
+  jv "invalid UTF-8 bytes" "$out"
+  printf '%s' "$out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); f=d["files"]; assert "T2 src/bad?name.rs" in f and "T2 src/trunc?" in f and "T2 src/over??.rs" in f and "T2 src/sur???.rs" in f and "T2 src/café.rs" in f and "T2 src/\U0001F600.rs" in f, f' 2>/dev/null && ok "invalid bytes become ?, valid UTF-8 kept" || bad "je utf-8 mapping" "$out"
 else
   echo "skip json validity tests (no python3)"
 fi
+
+# --files-from outside any checkout: say that no risk-tiers.conf was read (stderr and an info REASON)
+NG="$OF_TMP/nogit"; mkdir -p "$NG"
+err=$(cd "$NG" && printf 'src/a.rs\n' | GIT_CEILING_DIRECTORIES="$OF_TMP" bash "$RT" --files-from - 2>&1 >/dev/null)
+out=$(cd "$NG" && printf 'src/a.rs\n' | GIT_CEILING_DIRECTORIES="$OF_TMP" bash "$RT" --files-from - 2>/dev/null)
+echo "$err" | grep -q 'no risk-tiers.conf was read' && echo "$out" | grep -q '^REASON=info: no risk-tiers.conf was read' && echo "$out" | grep -q '^TIER=T1' && echo "$out" | grep -q '^REASON=highest tier among' && ok "outside a checkout: note that no config was read" || bad "no-config note" "$err / $out"
+out=$(printf 'src/a.rs\n' | rt_in "$R4" --files-from - 2>&1); echo "$out" | grep -q 'no risk-tiers.conf' && bad "note printed inside a checkout" "$out" || ok "no note inside a checkout"
 
 [ "$fail" = 0 ] && echo "all risk-tier tests passed" || echo "risk-tier tests FAILED"
 exit "$fail"

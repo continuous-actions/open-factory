@@ -27,6 +27,10 @@
       {
         "command": "bash .agents/hooks/factory-guard.sh cursor fmt",
         "timeout": 330
+      },
+      {
+        "command": "bash .agents/hooks/factory-guard.sh cursor stack",
+        "timeout": 330
       }
     ]
   }

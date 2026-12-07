@@ -410,6 +410,97 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   chkf "fmt: old unformatted line right above an inserted line does not block" "$tmp/ab" 0
 else echo "skip  fmt-check cargo cases (cargo/rustfmt/git not available)"; fi
 
+# ----------------------------------------------------------------- stack-check
+# Stop-time non-Rust checks through scripts/factory-stack.sh, with a stub npm on PATH (no network, no real tools)
+SC=stack-check.sh
+if command -v git >/dev/null; then
+  sstub="$tmp/sstub"; mkdir -p "$sstub"
+  cat > "$sstub/npm" <<'STUB'
+#!/usr/bin/env bash
+echo "npm $*" >> "${STUB_LOG:-/dev/null}"
+[ -n "${STUB_SLEEP:-}" ] && sleep "$STUB_SLEEP"
+if [ -n "${STUB_FAIL:-}" ]; then echo "src/app.ts:3:7 error 'x' is assigned a value but never used"; exit 1; fi
+exit 0
+STUB
+  chmod +x "$sstub/npm"
+  sxdg="$tmp/sxdg"; mkdir -m 700 "$sxdg"
+  SLOG="$tmp/stub.log"
+  smk() { # smk <dir>: git repo with a node project, the kit's factory-stack.sh and one commit
+    mkdir -p "$1/src" "$1/scripts"; cp "$ROOT/scripts/factory-stack.sh" "$1/scripts/"
+    printf '{"scripts":{"lint":"eslint .","test":"vitest"}}\n' > "$1/package.json"; printf 'export const a = 1;\n' > "$1/src/app.ts"; printf 'pub fn f() {}\n' > "$1/src/lib.rs"
+    ( cd "$1" && git init -q . && git config user.email t@t && git config user.name t && git add -A && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1; }
+  # rs <dir> [json] [VAR=val ...] -> rc, err
+  rs() { local d=$1 j=${2:-$stopj}; shift; [ $# -gt 0 ] && shift; : > "$SLOG"
+    err=$(printf '%s' "$j" | env PATH="$sstub:$PATH" XDG_RUNTIME_DIR="$sxdg" STUB_LOG="$SLOG" CLAUDE_PROJECT_DIR="$d" "$@" bash "$H/$SC" 2>&1 >/dev/null); rc=$?; }
+  sck() { # sck <name> <want_rc> <stderr_regex or ""> <dir> [json] [VAR=val ...]
+    local name=$1 want=$2 re=$3; shift 3; rs "$@"
+    if [ "$rc" != "$want" ]; then bad "$name" "rc=$rc want $want; $err"
+    elif [ -n "$re" ] && ! printf '%s' "$err" | grep -Eq "$re"; then bad "$name" "stderr lacks /$re/: $err"
+    elif [ -z "$re" ] && [ -n "$err" ]; then bad "$name" "unexpected stderr: $err"
+    else ok "$name"; fi; }
+  sp="$tmp/sp"; smk "$sp"
+  sck "stack: clean tree does nothing" 0 "" "$sp" "" STUB_FAIL=1
+  printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
+  sck "stack: TS change with a lint failure blocks" 2 "node-lint.*|never used" "$sp" "" STUB_FAIL=1
+  printf '%s' "$err" | grep -q "never used" && ok "stack: block shows the linter output" || bad "stack: linter output" "$err"
+  grep -q 'npm run lint' "$SLOG" && ! grep -q 'npm run test' "$SLOG" && ok "stack: runs the quick checks only (lint, not test)" || bad "stack: quick only" "$(cat "$SLOG")"
+  sck "stack: TS change with passing lint passes silently" 0 "" "$sp"
+  if command -v timeout >/dev/null && timeout --version 2>/dev/null | grep -q GNU; then
+    t0=$(date +%s); sck "stack: timeout reports but does not block" 0 "exceeded 1s" "$sp" "" STUB_FAIL=1 STUB_SLEEP=30 OPEN_FACTORY_STOP_TIMEOUT=1; t1=$(date +%s)
+    [ $((t1 - t0)) -lt 15 ] && ok "stack: a timed-out run is killed promptly" || bad "stack: timeout kill" "$((t1 - t0))s"
+  else echo "skip  stack timeout case (GNU timeout not installed)"; fi
+  rm -f "$sxdg"/open-factory-*/stack-* 2>/dev/null
+  sck "stack: retry bound, first stop blocks" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  sck "stack: retry bound, retry 1 blocks" 2 "stack checks failed" "$sp" '{"stop_hook_active":true}' STUB_FAIL=1
+  sck "stack: retry bound, retry 2 blocks" 2 "stack checks failed" "$sp" '{"stop_hook_active":true}' STUB_FAIL=1
+  sck "stack: after 3 blocks the agent may stop" 0 "after 3 attempts" "$sp" '{"stop_hook_active":true}' STUB_FAIL=1
+  sck "stack: a new first stop counts afresh and blocks" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  printf '7' > "$sxdg/open-factory-$(id -u)/stack-$(printf '%s' "$sp" | cksum | cut -d' ' -f1)"
+  sck "stack: a stale counter is reset on a first stop" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  sck "stack: STOP_CHECKS=none opts out" 0 "" "$sp" "" STUB_FAIL=1 OPEN_FACTORY_STOP_CHECKS=none
+  sck "stack: empty STOP_CHECKS opts out" 0 "" "$sp" "" STUB_FAIL=1 OPEN_FACTORY_STOP_CHECKS=
+  sck "stack: a STOP_CHECKS list without stack opts out" 0 "" "$sp" "" STUB_FAIL=1 "OPEN_FACTORY_STOP_CHECKS=test clippy"
+  sck "stack: STOP_CHECKS with stack runs it" 2 "stack checks failed" "$sp" "" STUB_FAIL=1 "OPEN_FACTORY_STOP_CHECKS=test stack"
+  mkdir -p "$sp/.factory"; printf 'node-lint=true\n' > "$sp/.factory/stack.conf"
+  sck "stack: a new .factory/stack.conf makes the hook refuse" 0 "stack.conf is new, changed" "$sp" "" STUB_FAIL=1
+  [ ! -s "$SLOG" ] && ok "stack: refusal runs no check" || bad "stack: refusal ran" "$(cat "$SLOG")"
+  ( cd "$sp" && git add .factory && git -c commit.gpgsign=false commit -qm conf ) >/dev/null 2>&1; printf 'node-lint=npm run lint\n' > "$sp/.factory/stack.conf"
+  sck "stack: an edited .factory/stack.conf makes the hook refuse" 0 "stack.conf" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git rm -rqf .factory && git -c commit.gpgsign=false commit -qm noconf ) >/dev/null 2>&1
+  mkdir -p "$sp/.factory"; printf 'node-lint=true\n' > "$sp/.factory/stack.conf"; printf '.factory/\n' >> "$sp/.git/info/exclude"
+  sck "stack: a git-ignored, uncommitted .factory/stack.conf makes the hook refuse" 0 "stack.conf is not committed" "$sp" "" STUB_FAIL=1
+  rm -rf "$sp/.factory"; : > "$sp/.git/info/exclude"
+  ( cd "$sp" && true && git -c commit.gpgsign=false commit -qm noconf ) >/dev/null 2>&1; printf '\n# x\n' >> "$sp/scripts/factory-stack.sh"
+  sck "stack: an edited scripts/factory-stack.sh makes the hook refuse" 0 "factory-stack.sh is new, changed" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git checkout -q -- scripts ) >/dev/null 2>&1; rm "$sp/scripts/factory-stack.sh"
+  sck "stack: a deleted scripts/factory-stack.sh is not run" 0 "" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git checkout -q -- scripts && git checkout -q -- src ) >/dev/null 2>&1
+  printf 'pub fn f() {}\npub fn g() {}\n' > "$sp/src/lib.rs"
+  sck "stack: a Rust-only change does nothing" 0 "" "$sp" "" STUB_FAIL=1
+  [ ! -s "$SLOG" ] && ok "stack: Rust-only change runs no check" || bad "stack: Rust-only ran" "$(cat "$SLOG")"
+  printf 'x = 1\n' > "$sp/tool.py"
+  sck "stack: a Python change in a node-only project does nothing" 0 "" "$sp" "" STUB_FAIL=1
+  rm "$sp/tool.py"; ( cd "$sp" && git checkout -q -- src ) >/dev/null 2>&1
+  printf 'export const b = 2;\n' > "$sp/src/new.ts"
+  sck "stack: an untracked TS file triggers the check" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  rm "$sp/src/new.ts"
+  sn="$tmp/sn"; smk "$sn"; rm "$sn/scripts/factory-stack.sh"; ( cd "$sn" && git -c commit.gpgsign=false commit -qam rm ) >/dev/null 2>&1; printf 'const y = 1;\n' >> "$sn/src/app.ts"
+  sck "stack: no scripts/factory-stack.sh does nothing" 0 "" "$sn" "" STUB_FAIL=1
+  # wrapper: the other tools' end-of-turn events run the same check
+  printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
+  sw() { out=$(printf '%s' "$2" | env -u CLAUDE_PROJECT_DIR -u GEMINI_PROJECT_DIR PATH="$sstub:$PATH" XDG_RUNTIME_DIR="$sxdg" STUB_LOG="$SLOG" STUB_FAIL=1 bash "$ROOT/.agents/hooks/factory-guard.sh" "$1" stack 2>"$tmp/sw.err"); rc=$?; err=$(cat "$tmp/sw.err"); }
+  sw codex "{\"hook_event_name\":\"Stop\",\"cwd\":\"$sp\"}"
+  [ "$rc" = 2 ] && printf '%s' "$err" | grep -q "stack checks failed" && ok "stack wrapper: codex Stop blocks a TS lint failure" || bad "stack wrapper codex" "rc=$rc $err"
+  sw gemini "{\"hook_event_name\":\"AfterAgent\",\"cwd\":\"$sp\"}"
+  [ "$rc" = 2 ] && ok "stack wrapper: gemini AfterAgent blocks" || bad "stack wrapper gemini" "rc=$rc $err"
+  sw cursor "{\"hook_event_name\":\"stop\",\"workspace_roots\":[\"$sp\"],\"status\":\"completed\",\"loop_count\":0}"
+  [ "$rc" = 0 ] && [[ $out =~ followup_message ]] && ok "stack wrapper: cursor stop returns followup_message" || bad "stack wrapper cursor" "rc=$rc out=$out"
+  ( cd "$sp" && git checkout -q -- src ) >/dev/null 2>&1
+  sw codex "{\"hook_event_name\":\"Stop\",\"cwd\":\"$sp\"}"
+  [ "$rc" = 0 ] && [ -z "$out" ] && ok "stack wrapper: clean tree passes silently" || bad "stack wrapper clean" "rc=$rc out=$out $err"
+  rm -rf "$sxdg"
+else echo "skip  stack-check cases (git not available)"; fi
+
 # ------------------------------------------------------------ settings wiring
 SJ="$ROOT/.claude/settings.json"
 jq -e . "$SJ" >/dev/null && ok "settings.json is valid JSON" || bad "settings.json valid" "parse error"
@@ -581,7 +672,7 @@ jq -e '.version == 1 and .hooks.preToolUse[0].failClosed == true and .hooks.befo
 jq -e '.version == 1 and .hooks.preToolUse[0].bash' "$ROOT/adapters/hooks/copilot/.github/hooks/open-factory.json" >/dev/null && ok "copilot config shape" || bad "copilot config" "shape"
 # installer: other tools get config + wrapper + the guard scripts, and the installed copy works end to end
 inst="$tmp/inst"; mkdir -p "$inst"
-if bash "$ROOT/install.sh" --tool codex,cursor,gemini,copilot "$inst" >/dev/null 2>&1 && [ -f "$inst/.codex/hooks.json" ] && [ -f "$inst/.cursor/hooks.json" ] && [ -f "$inst/.gemini/settings.json" ] && [ -f "$inst/.github/hooks/open-factory.json" ] && [ -x "$inst/.agents/hooks/factory-guard.sh" ] && [ -x "$inst/.agents/hooks/secret-guard.sh" ] && [ -f "$inst/.agents/hooks/rust-panic-check.sh" ] && [ -f "$inst/.agents/hooks/fmt-check.sh" ]; then ok "installer lays down hook configs and scripts"; else bad "installer hook layout" "files missing"; fi
+if bash "$ROOT/install.sh" --tool codex,cursor,gemini,copilot "$inst" >/dev/null 2>&1 && [ -f "$inst/.codex/hooks.json" ] && [ -f "$inst/.cursor/hooks.json" ] && [ -f "$inst/.gemini/settings.json" ] && [ -f "$inst/.github/hooks/open-factory.json" ] && [ -x "$inst/.agents/hooks/factory-guard.sh" ] && [ -x "$inst/.agents/hooks/secret-guard.sh" ] && [ -f "$inst/.agents/hooks/rust-panic-check.sh" ] && [ -f "$inst/.agents/hooks/fmt-check.sh" ] && [ -f "$inst/.agents/hooks/stack-check.sh" ]; then ok "installer lays down hook configs and scripts"; else bad "installer hook layout" "files missing"; fi
 err=$(printf '{"tool_name":"Write","tool_input":{"file_path":"%s/.env","content":"x"}}' "$inst" | CLAUDE_PROJECT_DIR="$inst" bash "$inst/.agents/hooks/factory-guard.sh" cursor secret 2>&1); rc=$?
 [ "$rc" = 2 ] && ok "installed wrapper blocks .env from the installed scripts" || bad "installed wrapper" "rc=$rc $err"
 # the in-repo wrapper falls back to .claude/hooks when scripts are not beside it

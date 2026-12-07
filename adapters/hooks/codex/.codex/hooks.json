@@ -36,6 +36,16 @@
             "timeout": 330
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.agents/hooks/factory-guard.sh\" codex stack",
+            "statusMessage": "Open Factory stack check",
+            "timeout": 330
+          }
+        ]
       }
     ]
   }

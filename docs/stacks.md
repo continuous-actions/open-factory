@@ -30,6 +30,16 @@ A `package.json` that is not valid JSON, or whose `scripts` is not an object, pr
 
 A stack with no checks to run (for example a Python repo with no configured tool) counts as not detected.
 
+## End-of-turn feedback (hooks)
+
+`.claude/hooks/stack-check.sh` runs these checks when an agent tries to finish a turn, so TypeScript, Python, Go and Java edits get lint and typecheck feedback before the agent stops, not only in CI. When files changed since `HEAD` (tracked diff plus untracked files) include source or manifests for a stack that `--list` detects (or `stack.conf` adds a custom check), it runs `bash scripts/factory-stack.sh --run --quick --no-rust` and, if a check fails, blocks the stop and sends the last 40 lines to the agent. Only `--quick` checks run (no tests, `mvn verify` or `gradle check`); the script never installs anything. Claude Code runs it as a Stop hook; Codex (Stop), Gemini CLI (AfterAgent) and Cursor (stop) run it through `.agents/hooks/factory-guard.sh <tool> stack`. Copilot has no end-of-turn hook.
+
+- The hook runs the working copy of `scripts/factory-stack.sh`, but refuses (exit 0, with the reason) when that script or `.factory/stack.conf` is new, changed, deleted or uncommitted, so an agent cannot weaken the check it is judged by in the same change. It does not protect `package.json` scripts or linter configs (see Trust limits below).
+- `OPEN_FACTORY_STOP_TIMEOUT` (seconds, default 300) caps the run; a timeout is reported and never blocks.
+- After 3 blocks in a row the agent is let stop (same bound as `fmt-check.sh`).
+- `OPEN_FACTORY_STOP_CHECKS` (shared with `fmt-check.sh`) defaults to `test stack`; a list without `stack`, `none` or an empty value turns it off.
+- Tests: `bash tests/hooks/run.sh` (stack-check section, stub `npm`).
+
 ## Override file
 
 `.factory/stack.conf` holds one `name=command` per line (`#` comments). A name from the table (including a sub-project name such as `node-lint:apps/web`) replaces that check in both `--list` and `--run`; a new name adds a `custom` check. Names may use `A-Za-z0-9_.:/@+-` and cannot start with `-`. Commands run through `bash -c` in the project root. An empty command is rejected: a check cannot be disabled silently (delete the line you do not want only by replacing it with a real command, for example `go-vet=go vet -tags ci ./...`).

@@ -84,7 +84,7 @@ Still read [unattended.md](unattended.md) on sandboxes and prompt injection: run
 ## Tamper checks and hardening
 
 - Every git call the runner makes uses `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, so hooks or an fsmonitor an agent wrote into `.git` never run in the runner.
-- The runner hashes `.git/config`, the `.git/hooks` and `.git/info` listings (with file hashes) and `refs/remotes` before and after the run. A change gives outcome `git_state_modified` (exit 3) and the next run is refused with a message until you inspect `.git`, repair it and delete `.factory/runs/.guard.json`. The guard file lives where an agent can write, so this is detection, not a sandbox.
+- The runner hashes `.git/config`, the `.git/hooks` and `.git/info` listings (with file hashes) before and after the run (not `refs/remotes`: an allowed push, or another lane's push in a shared git dir, updates it). A change gives outcome `git_state_modified` (exit 3) and the next run is refused with a message until you inspect `.git`, repair it and delete `.factory/runs/.guard.json`. The guard file lives where an agent can write, so this is detection, not a sandbox.
 - The `gh` entry is the single exact `Bash(gh pr create --draft --fill)` (no `--repo`, `--body-file` or other flags). `--allow-cmd` refuses a comma, since commas separate allow-list entries.
 - The lock takeover compares pid, host and process start time of the renamed stale lock with what was judged stale and restores it if they differ. Process start time prefers `/proc` on Linux, else `LC_ALL=C TZ=UTC ps`. `.factory` and `.factory/runs` are re-checked for symlinks before every write.
 - Without `timeout(1)` (stock macOS) a background kill timer bounds the stack script and `git ls-remote`.

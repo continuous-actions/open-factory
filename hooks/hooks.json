@@ -52,6 +52,15 @@
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/fmt-check.sh"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/stack-check.sh",
+            "timeout": 330
+          }
+        ]
       }
     ]
   }

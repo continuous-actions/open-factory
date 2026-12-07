@@ -556,7 +556,7 @@ if ($sel -contains 'copilot') { Copy-Tree 'dist\copilot\.github' '.github' }
 $hookTools = @(@('codex', 'cursor', 'gemini', 'copilot') | Where-Object { $sel -contains $_ })
 foreach ($t in $hookTools) { Copy-Tree "adapters\hooks\$t" '' }
 if ($hookTools.Count -gt 0) {
-  foreach ($h in 'secret-guard', 'rust-panic-check', 'fmt-check', 'audit-log') { Copy-Kit ".claude\hooks\$h.sh" ".agents\hooks\$h.sh" }
+  foreach ($h in 'secret-guard', 'rust-panic-check', 'fmt-check', 'stack-check', 'audit-log') { Copy-Kit ".claude\hooks\$h.sh" ".agents\hooks\$h.sh" }
   if (-not (Get-Command jq -ErrorAction SilentlyContinue)) { $warnings.Add('jq is required by the hook guards; install it (without it the secret guard blocks file access, and on Copilot every tool call).') }
   $cfg = @{ codex = '.codex/hooks.json'; cursor = '.cursor/hooks.json'; gemini = '.gemini/settings.json'; copilot = '.github/hooks/open-factory.json' }
   foreach ($t in $hookTools) {

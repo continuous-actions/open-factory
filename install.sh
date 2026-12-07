@@ -381,7 +381,7 @@ for t in codex cursor gemini copilot; do
   if has "$t"; then hook_tools="$hook_tools $t"; copy_tree "adapters/hooks/$t" ""; fi
 done
 if [ -n "$hook_tools" ]; then
-  for h in secret-guard rust-panic-check fmt-check audit-log; do copy ".claude/hooks/$h.sh" ".agents/hooks/$h.sh"; done
+  for h in secret-guard rust-panic-check fmt-check stack-check audit-log; do copy ".claude/hooks/$h.sh" ".agents/hooks/$h.sh"; done
   for h in "$dst"/.agents/hooks/*.sh; do safe_exec ".agents/hooks/${h##*/}"; done
   command -v jq >/dev/null || warn "jq is required by the hook guards; install it (without it the secret guard blocks file access, and on Copilot every tool call)."
 fi

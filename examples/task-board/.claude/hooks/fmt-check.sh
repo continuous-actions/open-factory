@@ -2,7 +2,8 @@
 # Stop: when Rust files changed, require `cargo fmt --check` to pass (exit 2 returns stderr to Claude).
 # Diff-aware: only formatting hunks on lines changed since HEAD (or in untracked files) block; OPEN_FACTORY_FULL_SCAN=1 checks whole changed files.
 # Also runs `cargo test` (scoped to the crates whose files changed) by default.
-# OPEN_FACTORY_STOP_CHECKS is a space separated list: default "test"; add clippy ("test clippy"); "" or "none" opts out.
+# OPEN_FACTORY_STOP_CHECKS is a space separated list shared with stack-check.sh: default "test stack"; add clippy ("test stack clippy");
+#   a list without "test" skips the tests here; "" or "none" opts out of both hooks' extra checks.
 # OPEN_FACTORY_STOP_TIMEOUT (seconds, default 300): a test run that takes longer is reported but never blocks.
 command -v jq >/dev/null || { echo "open-factory hook: jq is missing, so the Stop-time fmt check did not run" >&2; exit 0; }
 in=$(cat)
@@ -96,7 +97,13 @@ mkdir -m 700 "$od" 2>/dev/null || true
 if [ -d "$od" ] && [ ! -L "$od" ] && [ -O "$od" ]; then cnt="$od/stop-$(printf '%s' "$PWD" | cksum | cut -d' ' -f1)"; else cnt=""; fi
 n=0; [ -n "$cnt" ] && [ -f "$cnt" ] && [ ! -L "$cnt" ] && n=$(cat "$cnt" 2>/dev/null)
 case "$n" in ''|*[!0-9]*) n=0;; esac
-block() { [ -n "$cnt" ] && [ ! -L "$cnt" ] && echo $((n + 1)) > "$cnt" 2>/dev/null; fail "$1" "$2"; }
+# A retry whose block cannot be counted (counter write failed) is let through, so it can never block forever.
+# stack-check.sh keeps its own counter: failures that alternate between the two hooks are bounded per hook (3 blocks each).
+block() {
+  if ! { [ -n "$cnt" ] && [ ! -L "$cnt" ] && { echo $((n + 1)) > "$cnt"; } 2>/dev/null; } && [ "$active" = "true" ]; then
+    echo "open-factory hook: $1 failed, but the retry counter could not be written, so the stop is not blocked. Report the failure to the user." >&2; exit 0
+  fi
+  fail "$1" "$2"; }
 # A first stop starts a fresh count, so blocks left over from an interrupted session cannot cut this one short.
 [ "$active" = "true" ] || { n=0; [ -n "$cnt" ] && rm -f "$cnt" "$cnt.told"; }
 # Packages that own the changed .rs files; fall back to the whole workspace when any file is not in a package.

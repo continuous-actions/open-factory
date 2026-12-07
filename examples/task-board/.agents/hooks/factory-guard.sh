@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Open Factory guard wrapper for Codex, Cursor, Gemini CLI and Copilot.
-# Usage: factory-guard.sh <codex|cursor|gemini|copilot> <secret|panic|fmt|audit>   (hook payload on stdin)
+# Usage: factory-guard.sh <codex|cursor|gemini|copilot> <secret|panic|fmt|stack|audit>   (hook payload on stdin)
 # Normalizes each tool's hook payload and block protocol, then runs the same scripts Claude Code uses
-# (secret-guard.sh, rust-panic-check.sh, fmt-check.sh), found beside this file or in ../../.claude/hooks.
+# (secret-guard.sh, rust-panic-check.sh, fmt-check.sh, stack-check.sh), found beside this file or in ../../.claude/hooks.
 #   secret : before a file read/edit; blocks .env access and obvious secrets in written content
 #   panic  : after a file edit; flags unwrap/expect/panic!/todo!/unimplemented! in production Rust
 #   fmt    : at end of turn; requires `cargo fmt --check` to pass when Rust files changed
+#   stack  : at end of turn; runs the fast non-Rust checks (scripts/factory-stack.sh --run --quick) when TS/Python/Go/Java files changed
 #   audit  : opt-in; normalises the payload into a Claude-shaped one and pipes it to audit-log.sh (pre or post by event).
 #            Never blocks: always exits 0. On allow prints only what the tool needs (Cursor: {"permission":"allow"}; others nothing).
 tool=${1:-}; check=${2:-}
 case "$tool" in codex|cursor|gemini|copilot) ;; *) echo "factory-guard: unknown tool '$tool'" >&2; exit 1;; esac
-case "$check" in secret|panic|fmt|audit) ;; *) echo "factory-guard: unknown check '$check'" >&2; exit 1;; esac
+case "$check" in secret|panic|fmt|stack|audit) ;; *) echo "factory-guard: unknown check '$check'" >&2; exit 1;; esac
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 hd=$here; [ -f "$hd/secret-guard.sh" ] || hd="$here/../../.claude/hooks"
 in=$(cat)
@@ -129,9 +130,13 @@ case "$check" in
       printf '{"additional_context":%s}\n' "$(json_str "$out")"; exit 0
     fi
     printf '%s\n' "$out" >&2; exit 2;;
-  fmt)
+  fmt|stack)
+    script=fmt-check.sh; [ "$check" = stack ] && script=stack-check.sh
+    if [ "$check" = stack ] && [ ! -f "$hd/$script" ]; then echo "factory-guard: $script not found (looked in $hd); end-of-turn $check check skipped" >&2; exit 0; fi
     active=$(printf '%s' "$in" | jq -r '(.stop_hook_active // ((.loop_count // 0) > 0)) | tostring' 2>/dev/null)
-    msg=$(printf '{"stop_hook_active":%s}' "${active:-false}" | bash "$hd/fmt-check.sh" 2>&1 >/dev/null) && exit 0
+    msg=$(printf '{"stop_hook_active":%s}' "${active:-false}" | bash "$hd/$script" 2>&1 >/dev/null); rc=$?
+    # only exit 2 means "block"; 0 or any other code (a crash, a refusal) is reported on stderr and never blocks
+    if [ "$rc" != 2 ]; then [ -n "$msg" ] && printf '%s\n' "$msg" >&2; exit 0; fi
     [ -n "$msg" ] || exit 0
     if [ "$tool" = cursor ]; then
       printf '{"followup_message":%s}\n' "$(json_str "$msg")"; exit 0

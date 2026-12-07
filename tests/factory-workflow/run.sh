@@ -33,6 +33,26 @@ mutant "codex write token"          '/^  codex:/,/^  publish:/s/^      contents:
 mutant "codex unpinned"             's/codex-action@[0-9a-f]{40}/codex-action@v1/'
 mutant "codex full access"          's/sandbox: workspace-write/sandbox: danger-full-access/'
 mutant "codex unsafe"               's/safety-strategy: drop-sudo/safety-strategy: unsafe/'
+mutant "plain git status after agent" '0,/gs status --porcelain/s//git status --porcelain/'
+mutant "codex plain git add"         's/^          gs add -A$/          git add -A/'
+mutant "nested .git check removed"   '0,/nested=\$\(find \. -mindepth 2 -name \.git[^)]*\)/s//nested=""/'
+mutant "upload follows the checkout" '0,/path: \$\{\{ runner.temp \}\}\/factory-upload\//s//path: factory-out\//'
+mutant "long retention"              '0,/retention-days: 1$/s//retention-days: 7/'
+mutant "symlink check removed"       '0,/\[ -f "\$src" \] && \[ ! -L "\$src" \]/s//[ -f "$src" ]/'
+mutant "claude action unpinned"      's/claude-code-action@[0-9a-f]{40}/claude-code-action@v1/'
+mutant "upload unpinned"             '0,/upload-artifact@[0-9a-f]{40}/s//upload-artifact@v4/'
+mutant "concurrency removed"         '/^concurrency:$/,/^  cancel-in-progress: false$/d'
+mutant "concurrency cancels"         's/^  cancel-in-progress: false$/  cancel-in-progress: true/'
+# behavior mutants: the fixture tests must fail when the guards are removed from the real step text
+bmutant() { # name sed-expr
+  sed -E "$2" "$f" > "$d/b.yml"
+  if cmp -s "$f" "$d/b.yml"; then echo "FAIL behavior mutant '$1' changed nothing"; fail=1; return; fi
+  if bash tests/factory-workflow/collect.sh "$d/b.yml" > "$d/b.out" 2>&1; then echo "FAIL behavior mutant '$1' was not caught"; fail=1; else echo "ok   caught (fixture): $1"; fi
+}
+bmutant "no nested check, plain git" 's/nested=\$\(find[^)]*\)/nested=""/; s/gs\(\) \{ git -c core.fsmonitor=false -c core.hooksPath=\/dev\/null -c submodule.recurse=false/gs() { git/; s/--ignore-submodules=all//'
+bmutant "symlinks copied"            's/cp -P -- /cp -L -- /; s/\[ -f "\$src" \] && \[ ! -L "\$src" \]/[ -f "$src" ]/; s/\[ -L "\$out\/\$f" \] \|\| //'
+bmutant "claude config not restored" 's/^          rm -f \.git\/config && cp .*$/          true/; s/-c core.fsmonitor=false //'
+bash tests/factory-workflow/collect.sh || fail=1
 bash tests/factory-workflow/allowlist.sh || fail=1
 bash tests/factory-workflow/publish.sh || fail=1
 exit $fail

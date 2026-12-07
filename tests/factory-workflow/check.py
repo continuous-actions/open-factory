@@ -57,7 +57,37 @@ need("codex-args" not in cw, "no extra codex args")
 need(not re.search(r"event\.issue\.(title|body)", str(cw)), "issue text must not reach the codex prompt inline")
 need("id-token" not in raw, "no id-token permission")
 need(isinstance(a.get("timeout-minutes"), int), "agent needs timeout-minutes")
-need("concurrency" in a, "agent needs concurrency")
+cc = w.get("concurrency") or {}
+need("github.event.issue.number" in str(cc.get("group", "")) and cc.get("cancel-in-progress") is False, "workflow needs a per-issue concurrency group with cancel-in-progress: false")
+need(not any("concurrency" in j for j in jobs.values()), "no job-level concurrency (it would deadlock on the workflow group)")
+for name, j in jobs.items():
+    for st in j.get("steps", []):
+        if "uses" in st:
+            need(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", str(st["uses"])) is not None, f"{name}: action {st['uses']} must be pinned by full commit SHA")
+GIT = re.compile(r"(?:^|[\s;(|&`$])git\s")
+for name, j, agent_prefix in (("agent", a, "anthropics/claude-code-action"), ("codex", cx, "openai/codex-action")):
+    steps = j.get("steps", [])
+    idx = [i for i, st in enumerate(steps) if str(st.get("uses", "")).startswith(agent_prefix)]
+    after = steps[idx[0] + 1:] if idx else []
+    post = "\n".join(str(st.get("run", "")) for st in after)
+    need("find . -mindepth 2 -name .git" in post, f"{name}: must fail on a nested .git before running git")
+    need(post.count("gs() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null") >= 1, f"{name}: post-agent git must use the hardened wrapper")
+    for line in post.splitlines():
+        code = re.sub(r'echo "[^"]*"', 'echo', line.split(" # ")[0]) if not line.strip().startswith("#") else ""
+        if GIT.search(code):
+            need(line.strip().startswith("gs() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null"), f"{name}: plain git after the agent: {line.strip()}")
+    if "find . -mindepth 2" in post and "gs " in post:
+        need(post.index("find . -mindepth 2") < post.index("gs ", post.index("print -quit")), f"{name}: nested-repo check must run before git")
+    need("status" not in post or "--ignore-submodules=all" in post, f"{name}: status must ignore submodules")
+    ups = [st for st in after if str(st.get("uses", "")).startswith("actions/upload-artifact")]
+    need(len(ups) == 1, f"{name}: exactly one upload after the agent")
+    uw = ups[0].get("with", {}) if ups else {}
+    need(uw.get("path") == "${{ runner.temp }}/factory-upload/" and uw.get("retention-days") == 1, f"{name}: upload only the fresh dir under runner.temp, retention-days: 1")
+    need('mkdir "$out"' in post and 'rm -rf "$out"' in post, f"{name}: the upload dir must be created fresh after the agent")
+    need('[ ! -L "$src" ]' in post and "cp -P" in post and '[ -L "$out/$f" ]' in post and "65536" in post, f"{name}: outputs must be regular, non-symlink, size-capped files")
+    need("factory-out/result.bundle" not in post, f"{name}: the bundle must be written outside the checkout")
+need(any("GIT_DIR" in (st.get("env") or {}) and "runner.temp" in str((st.get("env") or {}).get("GIT_DIR")) for st in cx.get("steps", [])), "codex post-agent git must use the .git snapshot from before Codex ran")
+need("git-config" in str(a.get("steps", [])), "claude job must restore .git/config from before the agent ran")
 need(p.get("needs") == ["allowlist", "agent", "codex"], "publish must need allowlist, agent and codex")
 for name, j in jobs.items():
     if name != "publish":
@@ -97,5 +127,6 @@ need("--no-renames" in sp and "-z" in sp and "protected paths" in sp, "publish m
 need("pr create --draft" in sp, "PRs must be drafts")
 need(not re.search(r"pr merge|--force|--no-verify", raw + sp), "no merge or force")
 need("is-ancestor" in sp and "fsckObjects" in sp, "publish must verify the bundle")
+need("160000" in sp, "publish must refuse gitlinks (mode 160000)")
 for e in errs: print("FAIL", e)
 sys.exit(1 if errs else 0)

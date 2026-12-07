@@ -7,7 +7,7 @@
 #                    uncommitted and untracked files: for repos with old panics you have not cleaned up yet (use in CI)
 #   --quick          skip clippy and the slow stack checks (tests, mvn verify, gradle check); the skipped checks are printed
 #   --max-allow N    fail if the project holds more than N `factory:allow-panic` markers
-#   --require-checks exit 1 when no check actually ran or stack checks were skipped (default: print NOTHING CHECKED / WARNING and exit 0)
+#   --require-checks exit 1 when no check actually ran, stack checks were skipped, or stack detection was incomplete (cap, skipped dirs, symlinked manifests) (default: print NOTHING CHECKED / WARNING and exit 0)
 #   --install-hook   write .git/hooks/pre-commit that runs `--staged --quick` (never overwrites an existing hook)
 # --changed and --staged scope only the panic scan; fmt and clippy always cover the whole workspace (use --quick to skip clippy).
 #   In CI, --changed needs history back to the base (fetch-depth: 0); on pushes to main use --changed HEAD^.
@@ -92,7 +92,10 @@ stk="$here/factory-stack.sh"
 if [ -f "$stk" ]; then
   stkargs="--no-rust"; [ "$quick" = 1 ] && stkargs="--no-rust --quick"
   # shellcheck disable=SC2086  # fixed flags, word splitting intended
-  rows=$(bash "$stk" --list $stkargs) || { echo "FAIL: factory-stack.sh could not read its configuration" >&2; fail=1; rows=""; }
+  rcflag=""; [ "$reqchecks" = 1 ] && rcflag="--require-complete"
+  rows=$(bash "$stk" --list $stkargs $rcflag); src=$?
+  if [ "$src" = 3 ]; then echo "FAIL: stack detection incomplete (--require-checks): projects were skipped or dropped, see warnings" >&2; fail=1
+  elif [ "$src" != 0 ]; then echo "FAIL: factory-stack.sh could not read its configuration" >&2; fail=1; rows=""; fi
   if [ "$quick" = 1 ]; then
     allrows=$(bash "$stk" --list --no-rust 2>/dev/null | cut -f2) || allrows=""
     keptrows=$(printf '%s\n' "$rows" | cut -f2)

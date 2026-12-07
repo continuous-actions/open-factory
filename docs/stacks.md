@@ -5,6 +5,7 @@
 ```
 scripts/factory-stack.sh --list [--no-rust] [--quick]   # stack<TAB>name<TAB>command
 scripts/factory-stack.sh --run  [--no-rust] [--quick]   # run them; exit 1 if any fails
+#   add --require-complete to exit 3 when detection was incomplete (factory-check.sh --require-checks does this)
 scripts/factory-stack.sh --init                         # write a commented .factory/stack.conf if none exists
 ```
 
@@ -12,9 +13,9 @@ A missing tool or a failing command is a FAIL (a missing tool exits 127 and is r
 
 ## Detection
 
-Manifests are looked for in the root and at depth 1 and 2 (`web/package.json`, `services/api/pyproject.toml`). These directories are skipped: `node_modules`, `.git`, `target`, `vendor`, `dist`, `build`, `.venv`, `.factory`. A sub-project's checks are named `<check>:<dir>` (for example `node-lint:web`), listed as `cd <dir> && <command>` and run inside that directory. At most 12 sub-projects are checked; if more exist a warning names how many were left out (add them to `stack.conf`). Directory names with characters outside `A-Za-z0-9_./@+-` are skipped with a warning. `Cargo.toml` is root-only: the Rust gate never changes, but `factory-check.sh` prints `factory-check: WARNING found Cargo.toml in <dir>, not checked by the Rust gate` for a nested one.
+Manifests are looked for in the root and at depth 1 and 2 (`web/package.json`, `services/api/pyproject.toml`). These directories are skipped: `node_modules`, `.git`, `target`, `vendor`, `dist`, `build`, `.venv`, `.factory`. A sub-project's checks are named `<check>:<dir>` (for example `node-lint:web`), listed as `cd <dir> && <command>` and run inside that directory. At most 12 sub-projects that produce at least one check are checked, in sorted order; directories with no check do not count toward the cap. If more exist a warning names how many were left out (add them to `stack.conf`). Directory names with characters outside `A-Za-z0-9_./@+-` (spaces, newlines) are skipped with a warning, a directory that cannot be entered is a FAIL, and a manifest under `.venv` or `.factory` is reported as skipped (`node_modules`, `target`, `vendor`, `dist`, `build` are skipped silently). Manifests that are symlinks are never read and are reported. Every one of these warnings (cap, skipped directory, unsupported name, symlinked manifest) makes `factory-check.sh --require-checks` exit 1 (`stack detection incomplete`); without it they stay warnings. `Cargo.toml` is root-only: the Rust gate never changes, but `factory-check.sh` prints `factory-check: WARNING found Cargo.toml in <dir>, not checked by the Rust gate` for a nested one.
 
-For root Python checks the kit's own files (`scripts/factory-*.py`, `evals`, `.factory`, `.claude`, `.agents`) are excluded from ruff, mypy and pytest by command-line flags; your config files are not touched.
+For root Python checks only the three files the installer copies (`scripts/factory-memory.py`, `scripts/factory-insights.py`, `scripts/factory-skills.py`) are excluded from ruff (`--extend-exclude`) and mypy (anchored `--exclude`); pytest ignores nothing. Your own code in `scripts/`, `evals/` or anywhere else is checked. Your config files are not touched.
 
 | Manifest | Checks (name: command) |
 | --- | --- |
@@ -31,7 +32,7 @@ A stack with no checks to run (for example a Python repo with no configured tool
 
 ## Override file
 
-`.factory/stack.conf` holds one `name=command` per line (`#` comments). A name from the table replaces that check; a new name adds a `custom` check. Commands run through `bash -c` in the project root. An empty command is rejected: a check cannot be disabled silently (delete the line you do not want only by replacing it with a real command, for example `go-vet=go vet -tags ci ./...`).
+`.factory/stack.conf` holds one `name=command` per line (`#` comments). A name from the table (including a sub-project name such as `node-lint:apps/web`) replaces that check in both `--list` and `--run`; a new name adds a `custom` check. Names may use `A-Za-z0-9_.:/@+-` and cannot start with `-`. Commands run through `bash -c` in the project root. An empty command is rejected: a check cannot be disabled silently (delete the line you do not want only by replacing it with a real command, for example `go-vet=go vet -tags ci ./...`).
 
 **Trust limits.** In CI take `.factory/stack.conf` from the default branch, not from the pull request under test, so a PR cannot swap every check for `true`. That is all it does. It does not stop a PR from editing `package.json` scripts, removing `[tool.ruff]` from `pyproject.toml`, deleting `tests/`, or swapping `./gradlew` for its own script: the gate runs whatever the PR's own files say. Running `factory-check.sh` on an untrusted PR executes PR code, exactly like any CI test run, so do it in a sandbox (no secrets, no write token). Also make `.factory/stack.conf` a protected path in `pr-guard-paths.sh`; that follow-up is owned by another thread and is not done here.
 

@@ -174,7 +174,7 @@ eq cap-count "$(cd "$p" && stack --list 2>/dev/null | grep -c go-fmt)" 12
 # kit files excluded from ruff/mypy/pytest on detection
 p=$(newproj kitex); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n' > "$p/pyproject.toml"
 out=$(cd "$p" && stack --list)
-has kit-ruff "$out" "ruff check . --extend-exclude scripts/factory-memory.py"; has kit-mypy "$out" "mypy . --exclude"; has kit-pytest "$out" "pytest --ignore=scripts"
+has kit-ruff "$out" "ruff check . --extend-exclude scripts/factory-memory.py"; has kit-mypy "$out" "mypy . --exclude"; eq kit-pytest "$(printf '%s\n' "$out" | grep -c "ignore")" 0
 (cd "$p" && stack --run >/dev/null 2>&1); eq kit-run $? 0
 # --init writes a template once and never overwrites
 p=$(newproj init); (cd "$p" && stack --init >/dev/null); [ -f "$p/.factory/stack.conf" ] && ok || bad "init no file"
@@ -188,6 +188,72 @@ kit "hint"; echo 'print(1)' > "$p/app.py"
 out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); eq hint-rc $? 0; has hint "$out" "factory-stack.sh --init"; has hint-nc "$out" "NOTHING CHECKED"
 kit "mono check"; mkdir "$p/web"; echo '{"scripts":{"lint":"l"}}' > "$p/web/package.json"
 out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); eq monochk-rc $? 0; has monochk "$out" "factory-check: ok"
+
+# --- review fixes ---
+# HIGH1: override of a sub-project check applies to list AND run; names may contain / @ + .
+p=$(newproj ovrsub); mkdir -p "$p/apps/web" "$p/.factory"; echo '{"scripts":{"lint":"l"}}' > "$p/apps/web/package.json"
+printf 'node-lint:apps/web=echo OVERRIDDEN >> %s\n' "$tmp/ovrlog" > "$p/.factory/stack.conf"
+: > "$tmp/ovrlog"; : > "$tmp/log"; export STUB_LOG="$tmp/log"
+has ovrsub-list "$(cd "$p" && stack --list)" "OVERRIDDEN"
+(cd "$p" && stack --run >/dev/null 2>&1); eq ovrsub-run $? 0
+has ovrsub-ran "$(cat "$tmp/ovrlog")" "OVERRIDDEN"
+case "$(cat "$tmp/log")" in *"npm run lint"*) bad "ovrsub ran the built-in";; *) ok;; esac
+for okn in 'a/b@c+d.e=true'; do printf '%s\n' "$okn" > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq "name-ok[$okn]" $? 0; done
+for badn in '-x=true' 'a b=true' '==true'; do printf '%s\n' "$badn" > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq "name-bad[$badn]" $? 2; done
+
+# HIGH2: only the kit's exact files are excluded; user evals/ and scripts/ code is still checked
+p=$(newproj usercode); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n' > "$p/pyproject.toml"
+mkdir "$p/evals" "$p/scripts"; echo 'import os' > "$p/evals/x.py"; echo 'def test_a(): pass' > "$p/scripts/test_a.py"
+out=$(cd "$p" && stack --list)
+case "$out" in *evals*|*"--ignore"*|*.factory*|*.claude*|*.agents*) bad "user dirs excluded: $out";; *) ok;; esac
+has kit-exact "$out" "scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py"
+has kit-mypy-anchor "$out" "^scripts/factory-(memory|insights|skills)\\.py\$"
+cat > "$tmp/ruffreal" <<'S'
+#!/bin/bash
+# stub ruff that reports any unexcluded evals/x.py
+case " $* " in *" evals"*) exit 0;; esac
+[ -f evals/x.py ] && { echo "evals/x.py: F401" >&2; exit 1; }
+exit 0
+S
+mkdir "$tmp/rf"; cp "$tmp/ruffreal" "$tmp/rf/ruff"; chmod +x "$tmp/rf/ruff"
+(cd "$p" && PATH="$tmp/rf:$PATH" stack --run >/dev/null 2>&1); eq user-evals-checked $? 1
+
+# MED3: newline / leading-dash / unsupported names
+p=$(newproj oddnames); mkdir -p "$p/-dash" "$p/good"; echo module > "$p/-dash/go.mod"; echo module > "$p/good/go.mod"
+mkdir -p "$p/$(printf 'a\nb')"; echo module > "$p/$(printf 'a\nb')/go.mod"; mkdir "$p/sp ace"; echo module > "$p/sp ace/go.mod"
+out=$(cd "$p" && stack --list 2>"$tmp/err"); err=$(cat "$tmp/err")
+has odd-warn "$err" "unsupported characters"; has odd-dash "$out" "go-vet:-dash	cd ./-dash && go vet"; has odd-good "$out" "go-vet:good"
+eq odd-lines "$(printf '%s\n' "$out" | grep -vc '	')" 0
+(cd "$p" && stack --run >/dev/null 2>&1); eq odd-run $? 0
+# a directory that cannot be entered is a FAIL
+p=$(newproj noenter); mkdir "$p/locked"; echo module > "$p/locked/go.mod"
+if [ "$(id -u)" != 0 ]; then chmod 000 "$p/locked"; (cd "$p" && stack --run >/dev/null 2>&1); eq noenter-rc $? 1; chmod 755 "$p/locked"; fi
+
+# MED4: cap counts only directories that produce a check; dropped projects fail --require-checks
+p=$(newproj capnoise); for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do mkdir "$p/n$i"; echo requests > "$p/n$i/requirements.txt"; done
+for i in 1 2 3; do mkdir "$p/z$i"; echo module > "$p/z$i/go.mod"; done
+eq cap-noise "$(cd "$p" && stack --list 2>/dev/null | grep -c go-fmt)" 3
+p=$(newproj many2); for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do mkdir "$p/s$i"; echo module > "$p/s$i/go.mod"; done
+(cd "$p" && stack --list --require-complete >/dev/null 2>&1); eq cap-complete-rc $? 3
+(cd "$p" && stack --list >/dev/null 2>&1); eq cap-default-rc $? 0
+kit "capreq"; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do mkdir "$p/s$i"; echo module > "$p/s$i/go.mod"; done
+out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); eq capreq-default $? 0
+out=$(cd "$p" && bash scripts/factory-check.sh --require-checks 2>&1); eq capreq-fail $? 1; has capreq-msg "$out" "detection incomplete"
+kit "skipreq"; mkdir -p "$p/.venv/x" "$p/ok"; echo module > "$p/ok/go.mod"; echo '[tool.ruff]' > "$p/.venv/x/pyproject.toml"
+out=$(cd "$p" && bash scripts/factory-check.sh --require-checks 2>&1); eq skipreq-fail $? 1; has skipreq-warn "$out" "under a skipped directory"
+kit "buildok"; mkdir -p "$p/build" "$p/ok"; echo module > "$p/ok/go.mod"; echo module > "$p/build/go.mod"
+out=$(cd "$p" && bash scripts/factory-check.sh --require-checks 2>&1); eq buildok $? 0
+
+# LOW7: --init refuses symlinks (including dangling) and never writes through them
+p=$(newproj initlink); ln -s "$tmp/outside" "$p/.factory"
+(cd "$p" && stack --init >/dev/null 2>&1); eq initlink-dir $? 1; [ ! -e "$tmp/outside" ] && ok || bad "init wrote through .factory symlink"
+p=$(newproj initlink2); mkdir "$p/.factory"; ln -s "$tmp/victim" "$p/.factory/stack.conf"
+(cd "$p" && stack --init >/dev/null 2>&1); eq initlink-file $? 1; [ ! -e "$tmp/victim" ] && ok || bad "init wrote through stack.conf symlink"
+
+# LOW8: symlinked manifests are never read (a /dev/zero link must not hang) and are reported
+p=$(newproj symman); ln -s /dev/zero "$p/pyproject.toml"; ln -s /dev/zero "$p/requirements.txt"
+out=$(cd "$p" && timeout 20 bash "$repo/scripts/factory-stack.sh" --list 2>&1); eq symman-rc $? 0; has symman-warn "$out" "symlinked manifest"
+(cd "$p" && stack --list --require-complete >/dev/null 2>&1); eq symman-complete $? 3
 
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

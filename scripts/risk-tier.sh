@@ -4,7 +4,10 @@
 # objects (never checks anything out, never runs gh, never evals). Run the BASE branch's copy for a PR you do not trust.
 # Output, first lines: TIER=T0|T1|T2|T3, REVIEW=none|one-narrow|two-narrow|human, then one REASON= line per trigger.
 # Git mode without --head classifies committed changes AND the working tree (staged, unstaged, untracked non-ignored).
-# With --head it classifies only base...head. Zero changed files is never T0 (fail closed: T3, exit 1) unless --allow-empty.
+# With --head it classifies only base...head. In git mode an empty diff (base resolved, git diff succeeded) is T0;
+# an empty --files-from list is T3 (exit 1) unless --allow-empty, since it can mean the producer failed.
+# A fresh kit install whose files all match .open-factory/manifest.json is T2 (see kit_install_ok).
+# Every fail-closed exit prints a NEXT= line: the one step that gets a real tier.
 # A missing or empty TIER= line means T3: callers must treat it so.
 # Exit 0 = computed; 1 = could not compute (a TIER=T3 line is still printed, fail closed); 2 = usage.
 # --files-from takes one path per line (a PR's `gh pr diff --name-only`), or `STATUS<TAB>path` / `Rnn<TAB>old<TAB>new`.
@@ -86,7 +89,7 @@ normalize() { # normalize <dir> <target>: resolve ./ and ../ lexically; nothing 
   [ "$noglob" = 1 ] && set +f
   printf '%s' "$out"
 }
-sl_path=(); sl_tgt=(); ALIASES=$'\n'
+sl_path=(); sl_tgt=(); ALIASES=$'\n' ALIAS_T3=0
 load_symlinks() { # load_symlinks <tree-ish or empty for the index>
   local rec sha lp tgt dir
   if [ -n "$1" ]; then
@@ -116,13 +119,13 @@ resolve_aliases() {
       l=${sl_path[$i]}
       [ -n "$(name_t3 "$l")" ] || [ -n "$(name_t3 "$l/")" ] || alias_hit "$l" || continue
       a=${sl_tgt[$i]}
-      [ -n "$a" ] || { raise 3; add_reason "T3 symlink $(san "$l") resolves to the repo root or outside the repo"; continue; }
+      [ -n "$a" ] || { raise 3; ALIAS_T3=1; add_reason "T3 symlink $(san "$l") resolves to the repo root or outside the repo"; continue; }
       case "$ALIASES" in *$'\n'"$a"$'\n'*) ;; *) ALIASES="$ALIASES$a"$'\n'; changed=1;; esac
     done
   done
 }
 
-TIER=0; REASONS=(); FILES=()
+TIER=0; REASONS=(); FILES=(); WHYS=()   # WHYS[i]: why FILES[i] got its tier, "; " separated (shown by --explain)
 add_reason() { # add_reason <reason>: de-duplicated
   local r
   for r in "${REASONS[@]+"${REASONS[@]}"}"; do [ "$r" = "$1" ] && return; done
@@ -165,6 +168,28 @@ classify() {
     *-macros/*|*_macros/*|*-derive/*|*_derive/*|*proc-macro*|*proc_macro*|*/macros/*) r 2 "proc-macro or macro crate";;
     *config*.json|*config*.yaml|*config*.yml|*config*.toml|*/config/*|*.ini|*.cfg|*.conf|*/.env.example|*.properties|*/tsconfig*.json|*/.eslintrc*|*/.editorconfig|*/rustc-wrapper*|*/.config/*) r 2 "config keys";;
   esac
+  # T2: business-sensitive surface (money, schema, infrastructure, customer-facing text, financial data). Case-insensitive,
+  # any depth, substring matches on purpose: a false positive costs a second reviewer, a miss lets a refund rule through.
+  local bn=${lc##*/}
+  case "/$lc" in
+    *payment*|*billing*|*checkout*|*invoice*|*stripe*|*paypal*|*subscription*|*refund*|*payroll*) r 2 "payments, billing or money path";;
+  esac
+  case "/$lc" in
+    */migrations/*|*/migrate/*|*/alembic/*|*/flyway/*|*/liquibase/*|*.sql|*/schema.rb|*/schema.prisma) r 2 "database migration or schema";;
+  esac
+  case "/$lc" in
+    *.tf|*.tfvars|*.tf.json|*.hcl|*/terraform/*|*/k8s/*|*/kubernetes/*|*/kustomization.yaml|*/kustomization.yml|*/helm/*|*/chart.yaml|*/charts/*.yaml|*/charts/*.yml|*/charts/*.tpl|\
+    */dockerfile*|*/containerfile*|*/docker-compose*|*/compose.yaml|*/compose.yml|*/pulumi.*|*/cloudformation/*|*/ansible/*|*/procfile|*/fly.toml|*/netlify.toml|*/vercel.json|*/serverless.yml|*/serverless.yaml) r 2 "infrastructure or deployment config";;
+  esac
+  case "/$lc" in
+    */templates/email*|*/templates/mail*|*/emails/*|*/email-templates/*|*/email_templates/*|*/mail/templates/*|*/mailers/*|*/locales/*|*/locale/*|*/i18n/*|*/l10n/*|*/translations/*|*.po|*.pot|*.xliff|*.xlf) r 2 "customer-facing text: email template or translation";;
+  esac
+  case "$bn" in
+    terms|terms[._-]*|privacy|privacy[._-]*|tos|tos.*|eula|eula[._-]*|*policy*.md|*policy*.mdx|*policy*.txt|*policy*.html|*policy*.htm|*policy*.rst|*policy*.adoc) r 2 "customer-facing text: legal or policy page";;
+  esac
+  case "/$lc" in
+    */finance/*|*/accounting/*|*/ledger/*|*/ledgers/*) case "$bn" in *.csv|*.tsv|*.xlsx|*.xlsm|*.xls|*.ods|*.parquet|*.json) r 2 "financial data file";; esac;;
+  esac
   # tests: a deleted test removes a safeguard; any other test change (new files too) is run by cargo test: T1
   local is_test=0
   # shellcheck disable=SC2221,SC2222  # harmless overlap: /test_* is covered by */test_*, same arm and result; mirrors pr-guard-paths.sh
@@ -204,14 +229,74 @@ record() { # record <path> <status> <oldmode> <newmode> [<oldpath>]
     case "$2" in R*|C*) [ "$best" -ge 3 ] && bw="$bw${bw:+$'\n'}rename or copy touching a T3 path";; esac
   fi
   raise "$best"
-  FILES+=("T$best $(san "$1")")
+  local wj="" wl
+  while IFS= read -r wl; do [ -n "$wl" ] && wj="$wj${wj:+; }$wl"; done <<<"$bw"
+  FILES+=("T$best $(san "$1")"); WHYS+=("$(san "$wj")")
   [ "$best" -ge 2 ] && while IFS= read -r t; do [ -n "$t" ] && add_reason "T$best $(san "$1"): $t"; done <<<"$bw"
   return 0
 }
 
-fail_closed() { # fail_closed <message>
-  echo "risk-tier: $1" >&2
-  echo "TIER=T3"; echo "REVIEW=human"; echo "REASON=could not compute the tier: $1"; exit 1
+je() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+fail_closed() { # fail_closed <message> <next step, one line>: T3, exit 1, and say how to get a real tier
+  echo "risk-tier: $1. Next: $2" >&2
+  if [ "$json" = 1 ]; then
+    printf '{"tier":"T3","review":"human","reasons":["could not compute the tier: %s"],"next":"%s","files":[]}\n' "$(je "$1")" "$(je "$2")"
+  else
+    echo "TIER=T3"; echo "REVIEW=human"; echo "REASON=could not compute the tier: $1"; echo "NEXT=$2"
+  fi
+  exit 1
+}
+
+# Kit install check (git mode). The manifest's hashes are written by the installer in the same change, so a match
+# proves the files were not edited after the installer ran, not that they are the genuine kit: hence T2, not T0/T1,
+# and only for a FRESH install (no manifest at the merge base). Updates of an installed kit stay T3.
+sha256_of() { # stdin -> sha256 hex with CR bytes removed (the installer's hash)
+  if command -v sha256sum >/dev/null 2>&1; then tr -d '\r' | sha256sum | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then tr -d '\r' | shasum -a 256 | cut -d' ' -f1
+  else return 1; fi
+}
+kit_path() { # only paths install.sh writes (mirrors valid_rel there), plain characters only
+  case "$1" in ""|/*|*..*|*//*|*[!A-Za-z0-9._/-]*) return 1;; esac
+  case "$1" in
+    AGENTS.md|CLAUDE.md|GEMINI.md|.agents/*|.claude/*|.codex/*|.cursor/*|.gemini/*|rules-src/*) return 0;;
+    .github/instructions/*|.github/agents/*|.github/hooks/*|.github/workflows/factory.yml) return 0;;
+    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/reviewer-trust.sh|scripts/factory-stack.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/safe-merge.sh) return 0;;
+  esac
+  return 1
+}
+head_blob() { # head_blob <path>: the changed content (the working tree file in default mode)
+  if [ "$wt" = 1 ]; then [ -f "$1" ] && [ ! -L "$1" ] && cat -- "$1"; else git cat-file blob "$h:$1" 2>/dev/null; fi
+}
+gitignore_ok() { # gitignore_ok <ignored lines>: base lines kept, every other line one the manifest says the installer added
+  local l old new
+  old=$(git cat-file blob "$mb:.gitignore" 2>/dev/null | tr -d '\r')
+  new=$(head_blob .gitignore | tr -d '\r') || return 1
+  while IFS= read -r l; do [ -z "$l" ] && continue; printf '%s\n' "$new" | grep -Fxq -- "$l" || return 1; done <<<"$old"
+  while IFS= read -r l; do
+    [ -z "$l" ] && continue
+    printf '%s\n' "$old" | grep -Fxq -- "$l" && continue
+    printf '%s\n' "$1" | grep -Fxq -- "$l" || return 1
+  done <<<"$new"
+}
+kit_install_ok() {
+  local mf=.open-factory/manifest.json man files ign i p hv saw=0 kt
+  [ "${#chg_p[@]}" -ge 2 ] && [ "$ALIAS_T3" = 0 ] || return 1
+  git cat-file -e "$mb:$mf" 2>/dev/null && return 1   # the base already has the kit: an update, not a fresh install
+  man=$(head_blob "$mf" | tr -d '\r') || return 1
+  printf '%s\n' "$man" | grep -qx '  "kit": "open-factory",' || return 1
+  files=$'\n'$(printf '%s\n' "$man" | sed -n 's/^    "\([^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1 \2/p')$'\n'
+  ign=$(printf '%s\n' "$man" | awk '/^  "ignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); print l}')
+  kt=$(mktemp) || return 1
+  for i in "${!chg_p[@]}"; do
+    p=${chg_p[$i]}
+    case "${chg_nm[$i]}" in 100644|100755) ;; *) rm -f "$kt"; return 1;; esac
+    if [ "$p" = "$mf" ]; then [ "${chg_st[$i]}" = A ] || { rm -f "$kt"; return 1; }; saw=1; continue; fi
+    if [ "$p" = .gitignore ]; then gitignore_ok "$ign" || { rm -f "$kt"; return 1; }; continue; fi
+    { [ "${chg_st[$i]}" = A ] && kit_path "$p" && head_blob "$p" >"$kt" && hv=$(sha256_of <"$kt"); } || { rm -f "$kt"; return 1; }
+    case "$files" in *$'\n'"$p $hv"$'\n'*) ;; *) rm -f "$kt"; return 1;; esac
+  done
+  rm -f "$kt"
+  [ "$saw" = 1 ]
 }
 
 n=0
@@ -235,17 +320,17 @@ if [ -n "$ffrom" ]; then
     record "$a" "$st" "" "" "$b"
   done
 else
-  [ -n "$top" ] || fail_closed "not a git repository (use --files-from)"
+  [ -n "$top" ] || fail_closed "not a git repository" "run it inside the repository, or pass the changed paths with --files-from"
   cd "$top" || exit 1
   wt=0; [ -n "$head" ] || { head=HEAD; wt=1; }
   if [ -z "$base" ]; then
     for c in origin/main main origin/master master; do git rev-parse --verify -q "$c^{commit}" >/dev/null 2>&1 && { base=$c; break; }; done
-    [ -n "$base" ] || fail_closed "no origin/main or main to compare against (use --base)"
+    [ -n "$base" ] || fail_closed "no origin/main, main, origin/master or master to compare against" "run git fetch origin, or pass --base <branch or commit>"
   fi
-  b=$(git rev-parse --verify -q "$base^{commit}") || fail_closed "unknown base rev"
-  h=$(git rev-parse --verify -q "$head^{commit}") || fail_closed "unknown head rev"
-  bases=$(git merge-base --all "$b" "$h" 2>/dev/null) || fail_closed "no merge base"
-  case "$bases" in ""|*$'\n'*) fail_closed "no single merge base";; esac
+  b=$(git rev-parse --verify -q "$base^{commit}") || fail_closed "base $(san "$base") is not a commit here" "run git fetch origin, or pass --base <an existing branch or commit>"
+  h=$(git rev-parse --verify -q "$head^{commit}") || fail_closed "head $(san "$head") is not a commit here" "fetch the PR head (git fetch origin pull/<n>/head:<ref>) or pass --head <an existing commit>"
+  bases=$(git merge-base --all "$b" "$h" 2>/dev/null) || fail_closed "base and head share no history" "in a shallow clone run git fetch --unshallow (or --deepen), then retry"
+  case "$bases" in ""|*$'\n'*) fail_closed "base and head have no single merge base (criss-cross merges)" "pass --base <the exact commit the branch started from>";; esac
   mb=$bases
   export GIT_LITERAL_PATHSPECS=1
   G=(git -c core.quotepath=off -c diff.relative=false)
@@ -254,38 +339,48 @@ else
   load_symlinks "$mb"; [ "$wt" = 1 ] && load_symlinks ""; [ "$wt" = 0 ] && load_symlinks "$h"
   resolve_aliases
   tmp=$(mktemp) || exit 1; trap 'rm -f "$tmp"' EXIT
-  gdiff -M --raw -z >"$tmp" 2>/dev/null || fail_closed "git diff failed"
-  rs=()
+  gdiff -M --raw -z >"$tmp" 2>/dev/null || fail_closed "git diff failed" "run git diff $(san "$base") by hand to see the error (corrupt or missing objects?)"
+  rs=(); chg_p=(); chg_st=(); chg_nm=()
   while IFS= read -r -d '' meta; do
-    IFS= read -r -d '' p1 || fail_closed "malformed git output"
-    [ "${meta#:}" != "$meta" ] || fail_closed "malformed git output"
+    IFS= read -r -d '' p1 || fail_closed "malformed git output" "upgrade git, or run with --files-from and report the issue"
+    [ "${meta#:}" != "$meta" ] || fail_closed "malformed git output" "upgrade git, or run with --files-from and report the issue"
     # shellcheck disable=SC2086
     set -- ${meta#:}
     om=${1:-} nm=${2:-} st=${5:-M} p2=""
-    case "$st" in R*|C*) IFS= read -r -d '' p2 || fail_closed "malformed git output"; { t=$p1; p1=$p2; p2=$t; };; esac
+    case "$st" in R*|C*) IFS= read -r -d '' p2 || fail_closed "malformed git output" "upgrade git, or run with --files-from and report the issue"; { t=$p1; p1=$p2; p2=$t; };; esac
     n=$((n+1))
     record "$p1" "$st" "$om" "$nm" "$p2"
+    chg_p+=("$p1"); chg_st+=("$st"); chg_nm+=("$nm")
     case "$(lower "$p1")" in *.rs) rs+=("$p1");; esac
   done <"$tmp"
   # untracked, non-ignored files in the working tree (default mode only)
   ut=()
   if [ "$wt" = 1 ]; then
     : >"$tmp"
-    "${G[@]}" ls-files -z -o --exclude-standard >"$tmp" 2>/dev/null || fail_closed "git ls-files failed"
+    "${G[@]}" ls-files -z -o --exclude-standard >"$tmp" 2>/dev/null || fail_closed "git ls-files failed" "run git status by hand to see the error"
     while IFS= read -r -d '' p1; do
       n=$((n+1)); nm=100644
       if [ -L "$p1" ]; then nm=120000; elif [ -d "$p1" ]; then nm=160000; fi
       record "$p1" A "" "$nm" ""
+      chg_p+=("$p1"); chg_st+=(A); chg_nm+=("$nm")
       [ "$nm" = 100644 ] && ut+=("$p1")
       case "$(lower "$p1")" in *.rs) [ "$nm" = 100644 ] && rs+=("$p1");; esac
     done <"$tmp"
   fi
+  # fresh kit install: every changed file is byte-identical to what the manifest added in this same change records
+  sm_diff='^[+-].*self-merge:' sm_file='self-merge:'
+  if [ "$TIER" -ge 3 ] && kit_install_ok; then
+    TIER=2; REASONS=(); add_reason "T2 kit install: all ${#chg_p[@]} changed files are Open Factory kit files whose sha256 matches .open-factory/manifest.json, and the base has no manifest (a fresh install). Next: review the install summary (kit version, tools, .gitignore lines), not each file"
+    i=0; while [ "$i" -lt "${#FILES[@]}" ]; do FILES[$i]="T2 ${FILES[$i]#T* }"; case "${chg_p[$i]}" in .open-factory/manifest.json) WHYS[$i]="the install manifest";; .gitignore) WHYS[$i]="only ignore lines the manifest records";; *) WHYS[$i]="kit file: sha256 matches the manifest";; esac; i=$((i+1)); done
+    # kit docs mention `Self-merge:` mid-line; a standing Self-merge: line (what land-pr reads) still makes it T3
+    sm_diff='^[+-][[:space:]>*_-]*self-merge:' sm_file='^[[:space:]>*_-]*self-merge:'
+  fi
   # content triggers
-  if gdiff -U0 2>/dev/null | grep -aiqE '^[+-].*self-merge:'; then
+  if gdiff -U0 2>/dev/null | grep -aiqE "$sm_diff"; then
     raise 3; add_reason "T3 diff: touches a Self-merge: line"
   fi
   for p in "${ut[@]+"${ut[@]}"}"; do
-    grep -aiq 'self-merge:' -- "$p" 2>/dev/null && { raise 3; add_reason "T3 diff: touches a Self-merge: line"; }
+    grep -aiqE "$sm_file" -- "$p" 2>/dev/null && { raise 3; add_reason "T3 diff: touches a Self-merge: line"; }
   done
   for p in "${rs[@]+"${rs[@]}"}"; do
     if [ -f "$p" ] && ! git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then
@@ -301,13 +396,18 @@ else
     fi
   done
 fi
-if [ "$n" -eq 0 ] && [ "$allow_empty" != 1 ]; then
-  echo "TIER=T3"; echo "REVIEW=human"; echo "REASON=no changed files could be read (fail closed)"; exit 1
+if [ "$n" -eq 0 ]; then
+  if [ -z "$ffrom" ]; then
+    # git mode: the base resolved and git diff succeeded, so an empty diff is truly empty
+    add_reason "T0 no changes vs base $(san "$base"): nothing to review"
+  elif [ "$allow_empty" = 1 ]; then
+    add_reason "T0 no changed files (--allow-empty)"
+  else
+    fail_closed "no changed paths on the input (an empty list can mean the command that produced it failed)" "check that command's output (e.g. gh pr diff <n> --name-only), use git mode (--base/--head), or pass --allow-empty if the change is truly empty"
+  fi
 fi
-[ "$n" -eq 0 ] && add_reason "T0 no changed files (--allow-empty)"
 case $TIER in 0) review=none;; 1) review=one-narrow;; 2) review=two-narrow;; *) review=human;; esac
 if [ "$json" = 1 ]; then
-  je() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
   printf '{"tier":"T%s","review":"%s","reasons":[' "$TIER" "$review"
   sep=""; for r in "${REASONS[@]+"${REASONS[@]}"}"; do printf '%s"%s"' "$sep" "$(je "$r")"; sep=","; done
   printf '],"files":['
@@ -317,6 +417,6 @@ else
   echo "TIER=T$TIER"; echo "REVIEW=$review"
   for r in "${REASONS[@]+"${REASONS[@]}"}"; do echo "REASON=$r"; done
   [ "$TIER" -le 1 ] && [ "${#REASONS[@]}" -eq 0 ] && echo "REASON=highest tier among $n changed file(s): ordinary source, docs or assets"
-  if [ "$explain" = 1 ]; then for f in "${FILES[@]+"${FILES[@]}"}"; do echo "FILE=$f"; done; fi
+  if [ "$explain" = 1 ]; then i=0; while [ "$i" -lt "${#FILES[@]}" ]; do echo "FILE=${FILES[$i]}${WHYS[$i]:+ (${WHYS[$i]})}"; i=$((i+1)); done; fi
 fi
 exit 0

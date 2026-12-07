@@ -56,6 +56,48 @@ want "credential glob T3"          T3 src/credentials.rs
 want "token glob T3"               T3 src/token_store.rs
 want "highest wins"                T3 README.md src/a.rs Cargo.toml AGENTS.md
 want "highest wins T2"             T2 README.md src/a.rs Cargo.toml
+# business-sensitive surface: T2 at any depth, any case
+want "payments stripe T2"          T2 app/payments/stripe.py
+want "billing dir T2"              T2 services/Billing/handler.go
+want "checkout T2"                 T2 web/src/Checkout.tsx
+want "invoice T2"                  T2 src/invoice_render.rs
+want "paypal T2"                   T2 lib/PayPal/client.rb
+want "subscription T2"             T2 api_v2/subscriptions.ts
+want "refund T2"                   T2 src/refunds.py
+want "migrations dir T2"           T2 backend/migrations/0001_init.py
+want "alembic versions T2"         T2 alembic/versions/001.py
+want "rails db/migrate T2"         T2 db/migrate/20240101_add_users.rb
+want "prisma migrations T2"        T2 prisma/migrations/20240101/migration.sql
+want "sql schema T2"               T2 db/Schema.SQL
+want "terraform T2"                T2 infra/terraform/main.tf
+want "tfvars T2"                   T2 prod.tfvars
+want "k8s T2"                      T2 deploy/k8s/deployment.yaml
+want "helm chart T2"               T2 charts/api/Chart.yaml
+want "helm values T2"              T2 charts/api/values.yaml
+want "ui charts code not infra"    T1 src/components/charts/Bar.tsx
+want "nested Dockerfile T2"        T2 services/api/Dockerfile
+want "docker-compose T2"           T2 docker-compose.prod.yml
+want "email template T2"           T2 app/templates/email/welcome.html
+want "emails dir T2"               T2 emails/receipt.mjml
+want "locales T2"                  T2 web/public/locales/de/common.json
+want "i18n T2"                     T2 src/i18n/fr.ts
+want "refund policy md T2"         T2 docs/refund-policy.md
+want "policy md T2"                T2 docs/Cancellation_Policy.md
+want "terms page T2"               T2 site/content/terms.md
+want "privacy page T2"             T2 PRIVACY.html
+want "termsize not legal"          T1 src/termsize.rs
+want "finance csv T2"              T2 data/finance/q1.csv
+want "finance xlsx T2"             T2 Finance/Budget.XLSX
+want "invoices csv T2"             T2 exports/invoices.csv
+want "payroll T2"                  T2 data/payroll_2024.xlsx
+want "plain csv stays T1"          T1 data/cities.csv
+want "workflows still T3"          T3 .github/workflows/deploy.yml
+want "auth still T3 in payments"   T3 app/payments/auth.py
+want "secrets still T3 in infra"   T3 infra/terraform/secrets.tf
+out=$(printf '%s\n' app/payments/stripe.py docs/a.md | bash "$RT" --files-from - --explain)
+echo "$out" | grep -qx 'FILE=T2 app/payments/stripe.py (payments, billing or money path)' && ok "--explain shows why per file" || bad "--explain why" "$out"
+echo "$out" | grep -qx 'REASON=T2 app/payments/stripe.py: payments, billing or money path' && ok "reason names the category" || bad "reason category" "$out"
+out=$(printf '%s\n' alembic/versions/001.py | bash "$RT" --files-from - --explain); echo "$out" | grep -q '^FILE=T2 alembic/versions/001.py (database migration or schema)' && ok "--explain migration why" || bad "--explain migration" "$out"
 # hostile paths
 want "uppercase .CLAUDE T3"        T3 .CLAUDE/settings.json
 want "mixed case .Github T3"       T3 .GitHub/Workflows/x.yml
@@ -93,8 +135,10 @@ done
 [ "$mism" = 0 ] && ok "guard paths are all T3" || bad "guard paths are all T3"
 
 # empty input never yields T0
-out=$(printf '' | bash "$RT" --files-from -); rc=$?; [ "$rc" = 1 ] && [ "$(printf '%s\n' "$out" | sed -n 1p)" = TIER=T3 ] && echo "$out" | grep -q 'REASON=no changed files could be read (fail closed)' && ok "empty input fails closed T3" || bad "empty input fails closed" "rc=$rc $out"
-out=$(printf '\n\n' | bash "$RT" --files-from -); [ "${out%%$'\n'*}" = TIER=T3 ] && ok "blank lines fail closed T3" || bad "blank lines" "$out"
+out=$(printf '' | bash "$RT" --files-from - 2>/dev/null); rc=$?; [ "$rc" = 1 ] && [ "$(printf '%s\n' "$out" | sed -n 1p)" = TIER=T3 ] && echo "$out" | grep -q '^REASON=could not compute the tier: no changed paths on the input' && ok "empty input fails closed T3" || bad "empty input fails closed" "rc=$rc $out"
+echo "$out" | grep -q '^NEXT=.*--allow-empty' && [ "$(echo "$out" | grep -c '^NEXT=')" = 1 ] && ok "empty input says what to do next (one NEXT line)" || bad "empty input NEXT" "$out"
+out=$(printf '' | bash "$RT" --files-from - --json 2>/dev/null); case "$out" in '{"tier":"T3","review":"human",'*'"next":"'*) ok "fail closed --json carries next";; *) bad "fail closed --json" "$out";; esac
+out=$(printf '\n\n' | bash "$RT" --files-from - 2>/dev/null); [ "${out%%$'\n'*}" = TIER=T3 ] && ok "blank lines fail closed T3" || bad "blank lines" "$out"
 out=$(printf '' | bash "$RT" --files-from - --allow-empty); rc=$?; [ "$rc" = 0 ] && [ "${out%%$'\n'*}" = TIER=T0 ] && ok "--allow-empty prints T0" || bad "--allow-empty" "rc=$rc $out"
 
 # overrides: raise only, malformed ignored
@@ -141,14 +185,16 @@ R9="$OF_TMP/nl"; mkrepo "$R9"; nlp=$'docs/a\nb.md'; echo x >"$R9/$nlp"; cm "$R9"
 t=$(rt_in "$R9" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "git newline in path T3" || bad "git newline in path T3" "$t"
 R10="$OF_TMP/up"; mkrepo "$R10"; echo x >"$R10/docs/My Notes.md"; echo y >"$R10/docs/.CLAUDE.md"; mkdir -p "$R10/.CLAUDE"; echo z >"$R10/.CLAUDE/x"; cm "$R10"
 t=$(rt_in "$R10" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "git uppercase .CLAUDE/ T3" || bad "git uppercase .CLAUDE" "$t"
-t=$(rt_in "$R10" --base nonexistent 2>/dev/null | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "bad base fails closed" || bad "bad base fails closed" "$t"
+out=$(rt_in "$R10" --base nonexistent 2>/dev/null); rc=$?; [ "$rc" = 1 ] && [ "${out%%$'\n'*}" = TIER=T3 ] && ok "bad base fails closed" || bad "bad base fails closed" "rc=$rc $out"
+echo "$out" | grep -q '^NEXT=run git fetch origin, or pass --base' && ok "bad base says what to do next" || bad "bad base NEXT" "$out"
+err=$(rt_in "$R10" --base nonexistent 2>&1 >/dev/null); case "$err" in *"Next: run git fetch origin"*) ok "bad base next step on stderr";; *) bad "bad base stderr" "$err";; esac
 # working tree: uncommitted work is classified, never T0 by omission
 W="$OF_TMP/wt"; mkrepo "$W"
-t=$(rt_in "$W" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "clean tree, no changes fails closed" || bad "clean tree no changes" "$t"
+out=$(rt_in "$W" --base main); rc=$?; [ "$rc" = 0 ] && [ "${out%%$'\n'*}" = TIER=T0 ] && echo "$out" | grep -q '^REASON=T0 no changes vs base main: nothing to review' && ok "clean tree, empty diff vs resolved base is T0" || bad "clean tree no changes" "rc=$rc $out"
 echo more >>"$W/docs/a.md"; t=$(rt_in "$W" --base main | sed -n 's/^TIER=//p'); [ "$t" = T0 ] && ok "unstaged doc edit T0" || bad "unstaged doc edit" "$t"
 echo '[x]' >>"$W/Cargo.toml"; git -C "$W" add Cargo.toml; t=$(rt_in "$W" --base main | sed -n 's/^TIER=//p'); [ "$t" = T2 ] && ok "staged Cargo.toml T2" || bad "staged Cargo.toml" "$t"
 mkdir -p "$W/.claude"; echo x >"$W/.claude/a"; t=$(rt_in "$W" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "untracked .claude file T3" || bad "untracked .claude" "$t"
-t=$(rt_in "$W" --base main --head HEAD 2>/dev/null | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "--head ignores the working tree (empty => T3)" || bad "--head ignores wt" "$t"
+t=$(rt_in "$W" --base main --head HEAD 2>/dev/null | sed -n 's/^TIER=//p'); [ "$t" = T0 ] && ok "--head ignores the working tree (empty diff => T0)" || bad "--head ignores wt" "$t"
 W2="$OF_TMP/wt2"; mkrepo "$W2"; printf 'fn b() { unsafe { x() } }\n' >"$W2/src/new.rs"
 out=$(rt_in "$W2" --base main); echo "$out" | grep -q '^TIER=T2' && ok "untracked rs with unsafe T2" || bad "untracked unsafe" "$out"
 W3="$OF_TMP/wt3"; mkrepo "$W3"; printf '#![forbid(unsafe_code)]\n' >"$W3/src/a.rs"
@@ -158,7 +204,48 @@ t=$(rt_in "$W4" --base main | sed -n 's/^TIER=//p'); [ "$t" = T1 ] && ok "git ne
 W5="$OF_TMP/wt5"; mkrepo "$W5"; ln -s ../.claude/x "$W5/docs/l" 2>/dev/null; mkdir -p "$W5/.claude"; echo 1 >"$W5/.claude/x"; git -C "$W5" add -A; git -C "$W5" commit -q -m b; git -C "$W5" branch -f main
 mkdir -p "$W5/tools"; echo t >"$W5/tools/real.md"; ln -s ../tools/real.md "$W5/CLAUDE.md"; git -C "$W5" add -A; git -C "$W5" commit -q -m sym; git -C "$W5" branch -f main
 echo edit >>"$W5/tools/real.md"; t=$(rt_in "$W5" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "target of CLAUDE.md symlink T3" || bad "symlink alias" "$t"
-out=$(cd "$OF_TMP" && bash "$RT" --base x 2>/dev/null); case "$out" in TIER=T3*) ok "not a repo fails closed";; *) bad "not a repo fails closed" "$out";; esac
+out=$(cd "$OF_TMP" && bash "$RT" --base x 2>/dev/null); case "$out" in TIER=T3*NEXT=*--files-from*) ok "not a repo fails closed, with next step";; *) bad "not a repo fails closed" "$out";; esac
+NB="$OF_TMP/nobase"; git init -q "$NB"; git -C "$NB" config user.email t@t; git -C "$NB" config user.name t; git -C "$NB" checkout -q -b work 2>/dev/null
+echo x >"$NB/a.rs"; git -C "$NB" add -A; git -C "$NB" commit -q -m a
+out=$(rt_in "$NB" 2>/dev/null); rc=$?; [ "$rc" = 1 ] && echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -q '^NEXT=run git fetch origin, or pass --base' && ok "no default base: T3 with next step" || bad "no default base" "rc=$rc $out"
+OR="$OF_TMP/orphan"; mkrepo "$OR"; git -C "$OR" checkout -q --orphan lone; echo y >"$OR/b.rs"; git -C "$OR" add -A; git -C "$OR" commit -q -m lone
+out=$(rt_in "$OR" --base main --head lone 2>/dev/null); rc=$?; [ "$rc" = 1 ] && echo "$out" | grep -q '^NEXT=.*unshallow' && ok "unrelated history: T3 with next step" || bad "unrelated history" "rc=$rc $out"
+
+# fresh kit install: T2 only when every changed file matches the manifest added in the same change
+if command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1; then
+  K="$OF_TMP/kit"; mkrepo "$K"
+  bash "$ROOT/install.sh" --tool all "$K" >/dev/null 2>&1 || bad "kit: installer ran"
+  out=$(rt_in "$K" --base main --explain); rc=$?
+  [ "$rc" = 0 ] && [ "${out%%$'\n'*}" = TIER=T2 ] && echo "$out" | grep -q '^REASON=T2 kit install: .*Next: review the install summary' && ok "kit install (working tree) T2 with next step" || bad "kit install wt" "rc=$rc $(echo "$out" | head -5)"
+  echo "$out" | grep -q '^FILE=T2 .claude/settings.json (kit file: sha256 matches the manifest)' && ok "kit install --explain says why" || bad "kit explain" "$(echo "$out" | grep settings.json)"
+  cm "$K"; t=$(rt_in "$K" --base main --head feat | sed -n 's/^TIER=//p'); [ "$t" = T2 ] && ok "kit install (committed) T2" || bad "kit install committed" "$t"
+  echo '# x' >>"$K/.claude/hooks/secret-guard.sh"; t=$(rt_in "$K" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "kit file edited after install T3" || bad "kit edited" "$t"
+  git -C "$K" checkout -q -- .claude/hooks/secret-guard.sh
+  echo 'fn x() {}' >"$K/src/extra.rs"; t=$(rt_in "$K" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "kit install plus a non-kit file T3" || bad "kit plus extra" "$t"
+  rm -f "$K/src/extra.rs"
+  echo 'node_modules/' >>"$K/.gitignore"; t=$(rt_in "$K" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "kit install plus own .gitignore line T3" || bad "kit gitignore" "$t"
+  git -C "$K" checkout -q -- .gitignore
+  echo 'Self-merge: on' >>"$K/AGENTS.md"
+  # re-hash AGENTS.md in the manifest so only the Self-merge line differs
+  hv=$(tr -d '\r' <"$K/AGENTS.md" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)
+  sed "s|^    \"AGENTS.md\": \"[0-9a-f]*\"|    \"AGENTS.md\": \"$hv\"|" "$K/.open-factory/manifest.json" >"$OF_TMP/m" && cat "$OF_TMP/m" >"$K/.open-factory/manifest.json"
+  t=$(rt_in "$K" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "kit install with a standing Self-merge: line T3" || bad "kit self-merge" "$t"
+  git -C "$K" checkout -q -- AGENTS.md .open-factory/manifest.json
+  ln -s AGENTS.md "$K/.claude/link.md"; t=$(rt_in "$K" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "kit install plus a symlink T3" || bad "kit symlink" "$t"
+  rm -f "$K/.claude/link.md"
+  git -C "$K" branch -q kitbase; echo '# edit' >>"$K/.claude/hooks/secret-guard.sh"
+  hv=$(tr -d '\r' <"$K/.claude/hooks/secret-guard.sh" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)
+  sed "s|^    \".claude/hooks/secret-guard.sh\": \"[0-9a-f]*\"|    \".claude/hooks/secret-guard.sh\": \"$hv\"|" "$K/.open-factory/manifest.json" >"$OF_TMP/m" && cat "$OF_TMP/m" >"$K/.open-factory/manifest.json"
+  t=$(rt_in "$K" --base kitbase | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "kit update (manifest at base) stays T3 even with matching hashes" || bad "kit update" "$t"
+  git -C "$K" checkout -q -- .
+  K2="$OF_TMP/kit2"; mkrepo "$K2"; mkdir -p "$K2/.claude/hooks" "$K2/.open-factory"; echo 'evil' >"$K2/.claude/hooks/x.sh"
+  printf '{\n  "kit": "open-factory",\n  "files": {\n    ".claude/hooks/x.sh": "%s"\n  }\n}\n' "0000000000000000000000000000000000000000000000000000000000000000" >"$K2/.open-factory/manifest.json"
+  t=$(rt_in "$K2" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "manifest hash mismatch T3" || bad "manifest mismatch" "$t"
+  rm -f "$K2/.open-factory/manifest.json"; t=$(rt_in "$K2" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "kit files without a manifest T3" || bad "no manifest" "$t"
+  printf '.claude/hooks/x.sh\n.open-factory/manifest.json\n' >"$OF_TMP/kl"; t=$(bash "$RT" --files-from "$OF_TMP/kl" | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "kit paths via --files-from stay T3 (no content to hash)" || bad "kit files-from" "$t"
+else
+  echo "skip kit install tests (no sha256sum or shasum)"
+fi
 
 [ "$fail" = 0 ] && echo "all risk-tier tests passed" || echo "risk-tier tests FAILED"
 exit "$fail"

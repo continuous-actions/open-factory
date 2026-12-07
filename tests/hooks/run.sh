@@ -713,6 +713,7 @@ for ev in docs/evals/x.md crates/evals/src/lib.rs tests/eval-compare-old/x.md; d
   pgit checkout -q --detach base; mkdir -p "$pgr/$(dirname "$ev")"; echo e > "$pgr/$ev"; pgit add -A; pgit commit -qm evalneg; pgcase "unrelated $ev is not caught" 0 ''
 done
 pgit checkout -q --detach base; mkdir -p "$pgr/Evals"; echo e > "$pgr/Evals/Compare.py"; pgit add -A; pgit commit -qm evalcase; pgcase "Evals/ case variant is caught" 1 'PROTECTED'
+pgit checkout -q --detach base; mkdir -p "$pgr/.factory"; echo c > "$pgr/.factory/stack.conf"; pgit add -A; pgit commit -qm stackconf; pgcase ".factory/stack.conf is caught" 1 'PROTECTED.*stack\.conf'
 pgit checkout -q --detach base; mkdir -p "$pgr/tests/eval-compare/fixtures"; echo e > "$pgr/tests/eval-compare/fixtures/x.json"; pgit add -A; pgit commit -qm evaltests; pgcase "tests/eval-compare is caught" 1 'PROTECTED.*tests/eval-compare'
 pgit checkout -q --detach base; mkdir -p "$pgr/.open-factory"; echo t > "$pgr/.open-factory/x.conf"; pgit add -A; pgit commit -qm of; pgcase ".open-factory tree is caught" 1 'PROTECTED.*\.open-factory'
 pgit checkout -q --detach base; echo sub >> "$pgr/AGENTS.md"; pgit commit -qam subdir

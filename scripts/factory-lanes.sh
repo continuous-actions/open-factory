@@ -2,9 +2,10 @@
 # factory-lanes.sh: parallel lanes via git worktrees, tool-neutral.
 #   plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] FILE | run --tool T [caps] [--dry-run]
 #   | rerun LANE [--yes] [run options] | check [LANE...] | merge [gate options] [LANE...]
-#   | publish [--dry-run] [--no-checks] [--base BRANCH] [LANE...] | drop LANE --yes | clean [--force]
-# merge gates every lane at a pinned sha: scripts/factory-check.sh --require-checks inside the lane worktree
-# and scripts/risk-tier.sh, both copied from the main checkout's HEAD. A lane that fails checks is refused;
+#   | publish [--dry-run] [--no-checks] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes | clean [--force]
+# merge gates every lane at a pinned sha: scripts/factory-check.sh --require-checks in a fresh detached
+# worktree of that sha (after any --setup commands) and scripts/risk-tier.sh, both copied from the main
+# checkout's HEAD, against the lane's merge-base with the tip it lands on. A lane that fails checks is refused;
 # a T3 lane is refused unless --accept-t3 LANE. Lanes merge into the integration branch lanes/<plan>,
 # never into the checked-out branch unless --into-default.
 # Manifest line: `lane-name: glob glob ...` (# comments and blank lines ok).
@@ -15,10 +16,12 @@
 # crosses `/`; a trailing `/` means everything below. A worktree is NOT a
 # sandbox: `check` detects out-of-lane edits after the fact, it does not stop them.
 # Manifest text is data: it is never eval'd or run, and glob expansion is off.
-# Run state (base sha, owned globs, main head) lives in <git-common-dir>/factory-lanes/,
-# never inside a lane worktree. Every git call disables hooks and fsmonitor, because a
-# lane can write to the shared .git. Protected paths (see protected_path) are never
-# lane-ownable, whatever the manifest globs match.
+# Run state (base sha, owned globs, main head, integration tip, config fingerprint) is written to a
+# private mode-700 dir outside the repo, ${XDG_STATE_HOME:-~/.local/state}/open-factory/lanes/<repo-hash>/,
+# which is the copy every decision reads, and mirrored to <git-common-dir>/factory-lanes/ (never inside
+# a lane worktree). A lane can write the shared .git, so check, merge and publish refuse when the two
+# copies differ. Every git call disables hooks and fsmonitor, for the same reason. Protected paths (see
+# protected_path) are never lane-ownable, whatever the manifest globs match.
 set -u
 set -f
 export LC_ALL=C
@@ -31,8 +34,10 @@ die() { echo "factory-lanes: $*" >&2; exit 1; }
 g() { git -c core.hooksPath=/dev/null -c core.fsmonitor= "$@"; }
 
 TMPF=$(mktemp "${TMPDIR:-/tmp}/factory-lanes.XXXXXX") || exit 1
-PRIV=""; RUNLOCK=""
+PRIV=""; RUNLOCK=""; GATEWT=""; GATEPG=""
 on_exit() {
+  [ -z "$GATEPG" ] || kill -s KILL -- "-$GATEPG" 2>/dev/null
+  if [ -n "$GATEWT" ]; then g worktree remove --force "$GATEWT" >/dev/null 2>&1; g worktree prune >/dev/null 2>&1; fi
   rm -f "$TMPF"; [ -z "$PRIV" ] || rm -rf "${PRIV:?}"
   [ -z "$RUNLOCK" ] || { rm -f "$RUNLOCK/pid"; rmdir "$RUNLOCK" 2>/dev/null; }
 }
@@ -200,30 +205,74 @@ need_main_worktree() {
   cd "$TOP" || die "cannot enter $TOP"
   LDIR="$TOP/.factory/lanes"
   SD="$GC/factory-lanes"
+  priv_state_dir
 }
 
-state_get() { sed -n "s/^$1=//p" "$SD/run" 2>/dev/null | head -n 1; }
-# State files are rewritten through a fresh mktemp file and a rename, so a symlink planted in the
-# shared .git is replaced, never written through.
-state_set() { # state_set KEY VALUE: replaces KEY, keeps every other key
+# PS: this repo's private state dir, outside the repo and outside the shared .git.
+PS=""
+priv_state_dir() {
+  local root h
+  root=${XDG_STATE_HOME:-}
+  case $root in /*) ;; *) [ -n "${HOME:-}" ] || die "neither XDG_STATE_HOME nor HOME is set"; root="$HOME/.local/state" ;; esac
+  h=$(printf '%s' "$GC" | sha256) && [ -n "$h" ] || die "cannot hash the repo path (needs sha256sum or shasum)"
+  PS="$root/open-factory/lanes/$(printf '%s' "$h" | cut -c1-32)"
+}
+ps_create() { # a fresh, empty private state dir for a new run
+  [ ! -L "$PS" ] || die "$PS is a symlink; remove it first"
+  rm -rf "${PS:?}"
+  mkdir -p "$(dirname "$PS")" || die "cannot create $(dirname "$PS")"
+  mkdir -m 700 "$PS" || die "cannot create $PS"
+  printf '%s\n' "$GC" > "$PS/repo" || die "cannot write $PS/repo"
+}
+ps_ok() { [ -d "$PS" ] && [ ! -L "$PS" ] && [ -O "$PS" ] && [ -f "$PS/run" ]; }
+mirror() { # NAME: copy $PS/NAME over $SD/NAME through a fresh file and a rename (never writes through a symlink)
   local t
-  t=$(mktemp "$SD/run.XXXXXX") || die "cannot write run state"
-  { printf '%s=%s\n' "$1" "$2"; grep -v "^$1=" "$SD/run" 2>/dev/null || true; } > "$t" && mv -f "$t" "$SD/run" \
-    || { rm -f "$t"; die "cannot write run state"; }
+  t=$(mktemp "$SD/mirror.XXXXXX") || die "cannot write run state"
+  cp "$PS/$1" "$t" && mv -f "$t" "$SD/$1" || { rm -f "$t"; die "cannot write run state"; }
+}
+ps_write() { # NAME (content on stdin): private copy first, then the mirror in .git
+  local t
+  t=$(mktemp "$PS/w.XXXXXX") || die "cannot write private run state"
+  cat > "$t" && mv -f "$t" "$PS/$1" || { rm -f "$t"; die "cannot write private run state"; }
+  mirror "$1"
+}
+same_file() { # both absent, or both regular files with the same bytes
+  if [ ! -e "$1" ] && [ ! -L "$1" ] && [ ! -e "$2" ] && [ ! -L "$2" ]; then return 0; fi
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -f "$2" ] && [ ! -L "$2" ] && cmp -s "$1" "$2"
+}
+# state_verify WHAT: the .git copy of the run state must equal the private copy, file by file.
+state_verify() {
+  local l f diff=""
+  ps_ok || die "refusing to $1: the private copy of the run state ($PS) is missing; the run was started by an older factory-lanes.sh, by another user or with another HOME/XDG_STATE_HOME. Clean the run (clean --force) and start again"
+  for f in run order; do same_file "$PS/$f" "$SD/$f" || diff="$diff $f"; done
+  for l in "${LANES[@]}"; do same_file "$PS/$l.owned" "$SD/$l.owned" || diff="$diff $l.owned"; done
+  [ -z "$diff" ] || die "refusing to $1: the run state in $SD differs from the private copy in $PS (changed:$diff). A lane can write the shared .git; review the lanes, then clean the run and start again"
+}
+
+# Reads come from the private copy only. State files are rewritten through a fresh mktemp file and a
+# rename, so a symlink planted in the shared .git is replaced, never written through.
+state_get() { sed -n "s/^$1=//p" "$PS/run" 2>/dev/null | head -n 1; }
+state_set() { # state_set KEY VALUE: replaces KEY, keeps every other key
+  { printf '%s=%s\n' "$1" "$2"; grep -v "^$1=" "$PS/run" 2>/dev/null || true; } | ps_write run
 }
 state_put() { # state_put run base mainhead; other keys (plan, branch, itip, cfg) are kept
   state_set run "$1"; state_set base "$2"; state_set mainhead "$3"
 }
 state_add() { state_set "$1" "$2"; }
-load_order() { # fills LANES from the stored order
+load_order() { # [gitcopy]: fills LANES from the private stored order (clean alone may fall back to .git's)
   LANES=()
   [ -f "$SD/run" ] && [ -f "$SD/order" ] || die "no active run (use start first)"
-  local l
+  local l src="$PS/order"
+  if ! ps_ok || [ ! -f "$PS/order" ]; then
+    [ "${1-}" = gitcopy ] || die "the private copy of the run state ($PS) is missing; the run was started by an older factory-lanes.sh, by another user or with another HOME/XDG_STATE_HOME. Clean the run (clean --force) and start again"
+    echo "factory-lanes: WARNING no private copy of the run state in $PS; clean reads the copy in $SD" >&2
+    src="$SD/order"; PS="$SD"
+  fi
   while IFS= read -r l || [ -n "$l" ]; do
     [ -n "$l" ] || continue
     case $l in -*|*[!a-z0-9-]*) die "corrupt run state: bad lane name" ;; esac
     LANES+=("$l")
-  done < "$SD/order"
+  done < "$src"
 }
 
 in_owned() { # in_owned file path -> 0 only if a glob matches and the path is not protected
@@ -250,12 +299,15 @@ lane_dirty() {
 }
 
 state_remove() {
+  # the run lock lives in $SD; a command that holds it releases it here
+  [ -z "$RUNLOCK" ] || { rm -f "$RUNLOCK/pid"; rmdir "$RUNLOCK" 2>/dev/null; RUNLOCK=""; }
   # globbing is off script-wide (set -f); turn it on just for these patterns
   set +f
-  rm -f "${SD:?}/order" "${SD:?}/run" "${SD:?}"/run.?????? "${SD:?}"/order.?????? "${SD:?}"/*.owned "${SD:?}"/*.task.md
+  rm -f "${SD:?}/order" "${SD:?}/run" "${SD:?}"/run.?????? "${SD:?}"/order.?????? "${SD:?}"/mirror.?????? "${SD:?}"/*.owned "${SD:?}"/*.task.md
   set -f
   rm -rf "${SD:?}/logs"
   rmdir "$SD" 2>/dev/null
+  if [ -n "$PS" ] && [ "$PS" != "$SD" ] && [ -d "$PS" ] && [ ! -L "$PS" ]; then rm -rf "${PS:?}"; fi
   return 0
 }
 
@@ -269,9 +321,6 @@ cfg_verify() { # what
   want=$(state_get cfg)
   [ -n "$want" ] || die "run state has no git config fingerprint (started by an older factory-lanes.sh); clean the run and start again"
   [ "$(cfg_hash)" = "$want" ] || die "refusing to $1: $GC/config changed since the run started (a lane can write the shared .git). Review it (git config --list --show-origin); if every change is yours, clean the run and start again"
-}
-no_run_lock() { # what
-  [ ! -e "$SD/run.lock" ] || die "refusing to $1: a 'run' holds $SD/run.lock (lanes may still be changing their branches); wait for it to finish, or remove that directory if no run is active"
 }
 
 # ---- subcommands ------------------------------------------------------------
@@ -351,11 +400,11 @@ cmd_start() {
   # State first, so an interrupted start can still be cleaned; roll back on failure.
   [ ! -L "$SD" ] || die "$SD is a symlink; remove it first"
   mkdir -p "$SD" "$LDIR" || die "cannot create state directories"
-  rm -f "$SD/order"; : > "$SD/order"
+  ps_create
+  for i in "${!LANES[@]}"; do printf '%s\n' "${LANES[$i]}"; done | ps_write order
   for i in "${!LANES[@]}"; do
-    rm -f "$SD/${LANES[$i]}.owned" "$SD/${LANES[$i]}.task.md"
-    printf '%s' "${GLOBS[$i]}" > "$SD/${LANES[$i]}.owned"
-    printf '%s\n' "${LANES[$i]}" >> "$SD/order"
+    rm -f "$SD/${LANES[$i]}.task.md"
+    printf '%s' "${GLOBS[$i]}" | ps_write "${LANES[$i]}.owned"
     if [ -n "${TASKSRC[$i]}" ]; then
       cp "${TASKSRC[$i]}" "$SD/${LANES[$i]}.task.md" || { start_rollback; die "cannot copy task for ${LANES[$i]}; start rolled back"; }
     fi
@@ -392,15 +441,15 @@ lane_violations() {
   [ "$head" = "$br" ] || { echo "  worktree is on $head, not on its lane branch $br"; return 1; }
   g diff --name-only -z --no-renames "$base" "$tip" -- > "$TMPF" || { echo "  git diff failed for $br"; return 1; }
   while IFS= read -r -d '' f; do
-    in_owned "$SD/$lane.owned" "$f" || { echo "  $f"; bad=1; }
+    in_owned "$PS/$lane.owned" "$f" || { echo "  $f"; bad=1; }
   done < "$TMPF"
   g -C "$wt" diff --name-only -z --no-renames HEAD -- > "$TMPF" || { echo "  git diff failed in worktree"; return 1; }
   while IFS= read -r -d '' f; do
-    in_owned "$SD/$lane.owned" "$f" || { echo "  $f (uncommitted)"; bad=1; }
+    in_owned "$PS/$lane.owned" "$f" || { echo "  $f (uncommitted)"; bad=1; }
   done < "$TMPF"
   g -C "$wt" ls-files --others --exclude-standard -z > "$TMPF" || { echo "  git ls-files failed in worktree"; return 1; }
   while IFS= read -r -d '' f; do
-    in_owned "$SD/$lane.owned" "$f" || { echo "  $f (untracked)"; bad=1; }
+    in_owned "$PS/$lane.owned" "$f" || { echo "  $f (untracked)"; bad=1; }
   done < "$TMPF"
   return $bad
 }
@@ -420,9 +469,34 @@ select_lanes() {
   done
 }
 
-# check_lanes LANE...: the main checkout's state, then each lane. Prints a report; returns 1 on any FAIL.
+# The base a lane is gated against is never read from stored state alone: it is the merge-base of the
+# lane's commit and the tip it would land on, and the recorded base must be that commit or an ancestor.
+# lane_base SHA TARGET -> prints that merge-base; returns 1 (with a reason on stderr) otherwise.
+lane_base() {
+  local rb mb
+  rb=$(state_get base)
+  case $rb in ''|-*) echo "run state has no valid base" >&2; return 1 ;; esac
+  g cat-file -e "$rb^{commit}" 2>/dev/null || { echo "base $rb is not a commit" >&2; return 1; }
+  mb=$(g merge-base "$2" "$1" 2>/dev/null) && [ -n "$mb" ] || { echo "the lane shares no history with the target" >&2; return 1; }
+  is_ancestor "$rb" "$mb" || { echo "its merge-base with the target (${mb:0:12}) is older than the run's base ${rb:0:12}" >&2; return 1; }
+  printf '%s' "$mb"
+}
+# The tip check and merge compare against: lanes/<plan> when it is this run's (at the base or at the
+# integration tip this run recorded), else the main checkout's HEAD.
+check_target() {
+  local plan ex itip base
+  plan=$(state_get plan); [ -n "$plan" ] || plan="run-$(state_get run)"
+  base=$(state_get base); itip=$(state_get itip)
+  if ex=$(g rev-parse --verify -q "refs/heads/lanes/$plan^{commit}"); then
+    if [ "$ex" = "$base" ] || { [ -n "$itip" ] && [ "$ex" = "$itip" ]; }; then printf '%s' "$ex"; return 0; fi
+  fi
+  g rev-parse --verify 'HEAD^{commit}' || die "cannot read main HEAD"
+}
+
+# check_lanes TARGET LANE...: the main checkout's state, then each lane. Prints a report; returns 1 on any FAIL.
 check_lanes() {
-  local base run lane fail=0 out rc st head want
+  local base run lane fail=0 out rc st head want target=$1 tip lb why
+  shift
   base=$(state_get base); run=$(state_get run); want=$(state_get mainhead)
   head=$(g rev-parse --verify 'HEAD^{commit}') || die "cannot read main HEAD"
   if [ "$head" != "$want" ]; then
@@ -433,7 +507,14 @@ check_lanes() {
     echo "FAIL main checkout has uncommitted changes:"; printf '%s\n' "$st" | sed 's/^/  /'; fail=1
   fi
   for lane in "$@"; do
-    out=$(lane_violations "$lane" "$base" "$run"); rc=$?
+    lb=$base
+    if tip=$(g rev-parse --verify -q "refs/heads/factory/$run/$lane^{commit}") && g merge-base --is-ancestor "$base" "$tip" 2>/dev/null; then
+      if ! lb=$(lane_base "$tip" "$target" 2>"$TMPF"); then
+        why=$(cat "$TMPF")
+        echo "FAIL lane $lane: not verifiable against the target ${target:0:12}: $why"; fail=1; continue
+      fi
+    fi
+    out=$(lane_violations "$lane" "$lb" "$run"); rc=$?
     if [ "$rc" -ne 0 ] || [ -n "$out" ]; then
       echo "FAIL lane $lane (outside owned globs, protected, or not verifiable):"; echo "$out"; fail=1
     else
@@ -473,30 +554,39 @@ cmd_check() {
   local a
   for a in "$@"; do case $a in -*) die "usage: check [LANE...]" ;; esac; done
   need_main_worktree; load_order
+  state_verify check
   select_lanes "$@"
-  check_lanes "${SEL[@]}" || { migration_warning "${LANES[@]}"; exit 1; }
+  check_lanes "$(check_target)" "${SEL[@]}" || { migration_warning "${LANES[@]}"; exit 1; }
   migration_warning "${LANES[@]}"
   echo "check OK"
 }
 
-# ---- merge gate: factory-check.sh in the lane, risk-tier.sh from the main checkout's HEAD ----
-# Lane code runs during the checks (its tests), so nothing the gate trusts is read from a working tree
-# at call time: gate_prepare copies the gate scripts out of HEAD's blobs into a private mode-700 dir
-# outside the repo, every lane's tier is computed before any lane check runs, and gate_verify_after
-# refuses when the main checkout or the copies changed while the checks ran. A gate is not a sandbox.
-NOCHECKS=0; GATE_CHECK=""; GATE_TIER=""; GATE_REVIEW=""; GATE_LOG=""; GSNAP=""; GSNAPSUM=""; GLOGS=""
+# ---- merge gate: factory-check.sh in a fresh tree of the lane's commit, risk-tier.sh from HEAD ----
+# Lane code runs during the checks (its tests, build scripts), so nothing the gate trusts is read from a
+# working tree at call time: gate_prepare copies the gate scripts and .factory/stack.conf out of HEAD's
+# blobs into a private mode-700 dir outside the repo, and every lane's tier is computed before any lane
+# check runs. Each lane is checked in a fresh detached worktree of its pinned commit (never the live lane
+# worktree, whose ignored files and earlier writes the gate cannot see), in its own process group that is
+# killed when the check ends, and the tree is removed before the next lane. After EACH lane,
+# gate_verify_after refuses when the main checkout, the private copies, the run state or the git config
+# changed. A fresh tree has no ignored dependencies (node_modules, .venv): checks that need them need
+# --setup 'CMD' (run in the gate tree first, like run's --setup). A gate is not a sandbox.
+NOCHECKS=0; GATE_CHECK=""; GATE_TIER=""; GATE_REVIEW=""; GATE_LOG=""; GSNAP=""; GSNAPSUM=""; GLOGS=""; GATE_WHAT=""
+GATE_SETUPS=(); GATE_NOTE=""
 hard_env() {
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
     GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null \
     GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1= "$@"
 }
 # Files factory-check.sh and risk-tier.sh run or source from the kit (factory-check finds its hooks at
-# ../.claude/hooks or ../.agents/hooks next to itself). The lane's own scripts/factory-memory.py and
-# stack config still run in the lane, like its tests.
+# ../.claude/hooks or ../.agents/hooks next to itself, and only then in the tree it checks).
+# The lane's own scripts/factory-memory.py still runs in the gate tree, like its tests.
 GATE_FILES="scripts/factory-check.sh scripts/factory-stack.sh scripts/risk-tier.sh .claude/hooks/rust-panic-check.sh .agents/hooks/rust-panic-check.sh"
-snap_sum() { # hash of every snapshot file, in a fixed order
+# Everything in the snapshot, hashed in a fixed order: the copies, the stack wrapper and stack.conf.
+SNAP_FILES="$GATE_FILES scripts/factory-stack.real.sh stack.conf"
+snap_sum() {
   local f
-  for f in $GATE_FILES; do
+  for f in $SNAP_FILES; do
     if [ -f "$GSNAP/$f" ]; then printf '%s %s\n' "$f" "$(g hash-object --no-filters "$GSNAP/$f")"; else printf '%s -\n' "$f"; fi
   done
 }
@@ -513,13 +603,34 @@ gate_prepare() { # [nologs]: private dirs, snapshot of the gate scripts from HEA
     mkdir -p "$GSNAP/$(dirname "$f")" || die "cannot create $GSNAP"
     g show "$h:$f" > "$GSNAP/$f" || die "cannot read $f from HEAD"
   done
+  # The panic hook comes from HEAD or not at all: without one, factory-check would fall back to the
+  # copy in the tree it checks (the lane's own). A placeholder that says so stands in for it.
+  GATE_NOTE=""
+  if [ -f "$GSNAP/scripts/factory-check.sh" ] && [ ! -f "$GSNAP/.claude/hooks/rust-panic-check.sh" ] && [ ! -f "$GSNAP/.agents/hooks/rust-panic-check.sh" ]; then
+    mkdir -p "$GSNAP/.claude/hooks" || die "cannot create $GSNAP"
+    printf '#!/usr/bin/env bash\necho "factory-lanes: rust-panic-check.sh is not committed at the main checkout HEAD; panic scan skipped (the lane copy is never used)" >&2\nexit 0\n' > "$GSNAP/.claude/hooks/rust-panic-check.sh"
+    GATE_NOTE="rust-panic-check.sh is not committed at HEAD: the Rust panic scan is skipped (the lane's own copy is never used)"
+  fi
+  # Stack overrides come from HEAD's .factory/stack.conf (empty when HEAD has none), never from the gate
+  # tree, where a build script could rewrite it mid-check: factory-stack.sh is wrapped to pass --config.
+  if g cat-file -e "$h:.factory/stack.conf" 2>/dev/null; then
+    g show "$h:.factory/stack.conf" > "$GSNAP/stack.conf" || die "cannot read .factory/stack.conf from HEAD"
+  else
+    : > "$GSNAP/stack.conf" || die "cannot write $GSNAP/stack.conf"
+  fi
+  if [ -f "$GSNAP/scripts/factory-stack.sh" ]; then
+    mv "$GSNAP/scripts/factory-stack.sh" "$GSNAP/scripts/factory-stack.real.sh" || die "cannot snapshot factory-stack.sh"
+    printf '#!/usr/bin/env bash\nexec bash %s "$@" --config %s\n' "$(printf '%q' "$GSNAP/scripts/factory-stack.real.sh")" "$(printf '%q' "$GSNAP/stack.conf")" > "$GSNAP/scripts/factory-stack.sh" \
+      || die "cannot write the factory-stack.sh wrapper"
+  fi
   GSNAPSUM=$(snap_sum)
+  [ -z "$GATE_NOTE" ] || echo "note: $GATE_NOTE"
   [ "${1-}" != nologs ] || return 0
   # logs live outside the repo and outside the shared .git, in a fresh mode-700 dir that is kept
   GLOGS=$(mktemp -d "${TMPDIR:-/tmp}/factory-lanes-logs.XXXXXX") || die "mktemp failed"
   chmod 700 "$GLOGS" || die "cannot chmod $GLOGS"
 }
-gate_verify_after() { # what: the main checkout and the gate snapshot must be exactly as before the checks
+gate_verify_after() { # what: the main checkout, the gate snapshot, the run state and git config are as before the checks
   local h st
   h=$(g rev-parse --verify 'HEAD^{commit}') || die "cannot read main HEAD"
   st=$(g status --porcelain) || die "cannot read main worktree status"
@@ -528,20 +639,44 @@ gate_verify_after() { # what: the main checkout and the gate snapshot must be ex
     die "refusing to $1: the main checkout changed while lane checks ran (a lane's tests wrote outside their worktree); nothing was ${1}d. Restore it (git status), review the lanes, then try again"
   fi
   [ "$(snap_sum)" = "$GSNAPSUM" ] || die "refusing to $1: the private copy of the gate scripts changed while lane checks ran; nothing was ${1}d"
+  state_verify "$1"
+  cfg_verify "$1"
 }
-gate_checks() { # lane base sha -> GATE_CHECK pass|fail|skipped|missing|moved; returns 1 unless pass or skipped
-  local lane=$1 base=$2 sha=$3 wt="$LDIR/$1"
+gate_checks() { # lane base sha -> GATE_CHECK pass|fail|skipped|missing|moved|notree; returns 1 unless pass or skipped
+  local lane=$1 base=$2 sha=$3 gt rc
   GATE_LOG=""
   if [ "$NOCHECKS" -eq 1 ]; then GATE_CHECK=skipped; return 0; fi
   if [ ! -f "$GSNAP/scripts/factory-check.sh" ]; then GATE_CHECK=missing; return 1; fi
   GATE_LOG="$GLOGS/$lane.check.log"
   if ! lane_at "$lane" "$sha"; then GATE_CHECK=moved; return 1; fi
-  if (cd "$wt" && hard_env bash "$GSNAP/scripts/factory-check.sh" --require-checks --changed "$base") < /dev/null > "$GATE_LOG" 2>&1; then
-    GATE_CHECK=pass
-  else
-    GATE_CHECK=fail
-  fi
-  # the checks ran on $sha only if the lane did not move under them
+  mkdir -p "$PRIV/gate" || die "cannot create $PRIV/gate"
+  gt="$PRIV/gate/$lane"
+  if ! g worktree add -q --detach "$gt" "$sha" > "$GATE_LOG" 2>&1; then GATE_CHECK=notree; return 1; fi
+  GATEWT=$gt
+  set -m
+  (
+    set +m   # the check and everything it starts stay in this job's process group
+    trap - EXIT
+    cd "$gt" || exit 1
+    for s in ${GATE_SETUPS[@]+"${GATE_SETUPS[@]}"}; do
+      # validated plain command (plain_cmd); set -f is on and it holds no tabs or newlines
+      # shellcheck disable=SC2206
+      argv=($s)
+      echo "== setup: $s"
+      hard_env "${argv[@]}" || { echo "factory-lanes: setup failed: $s"; exit 1; }
+    done
+    hard_env bash "$GSNAP/scripts/factory-check.sh" --require-checks --changed "$base"
+  ) < /dev/null >> "$GATE_LOG" 2>&1 &
+  GATEPG=$!
+  set +m
+  wait "$GATEPG"; rc=$?
+  # nothing the check started outlives it into the next lane's check
+  kill -s KILL -- "-$GATEPG" 2>/dev/null; GATEPG=""
+  if [ "$rc" -eq 0 ]; then GATE_CHECK=pass; else GATE_CHECK=fail; fi
+  g worktree remove --force "$gt" >/dev/null 2>&1 || { rm -rf "${gt:?}"; g worktree prune >/dev/null 2>&1; }
+  GATEWT=""
+  gate_verify_after "$GATE_WHAT"
+  # the gate tree was the pinned sha; the lane must still be there for that result to be the lane's
   lane_at "$lane" "$sha" || GATE_CHECK=moved
   [ "$GATE_CHECK" = pass ]
 }
@@ -565,24 +700,27 @@ gate_check_desc() {
     pass) echo "pass (scripts/factory-check.sh --require-checks)" ;;
     fail) echo "FAILED (scripts/factory-check.sh --require-checks)" ;;
     moved) echo "NOT TRUSTED (the lane branch or worktree moved while it was gated)" ;;
+    notree) echo "NOT RUN (could not create the gate worktree; see the log)" ;;
     skipped) echo "SKIPPED (--no-checks)" ;;
     missing) echo "NOT RUN (scripts/factory-check.sh not committed at the main checkout's HEAD)" ;;
     *) echo "$GATE_CHECK" ;;
   esac
 }
 # Pins every selected lane: TIPS[i] is its branch tip, read once; everything after uses the sha.
-TIPS=(); TIERS=(); REVIEWS=()
-pin_and_tier() { # base
-  local i lane
-  TIPS=(); TIERS=(); REVIEWS=()
+# LBASES[i] is the lane's own base: its merge-base with the target tip, at or after the recorded base.
+TIPS=(); TIERS=(); REVIEWS=(); LBASES=()
+pin_and_tier() { # target-tip
+  local i lane why
+  TIPS=(); TIERS=(); REVIEWS=(); LBASES=()
   for i in "${!SEL[@]}"; do
     lane=${SEL[$i]}
     TIPS[$i]=$(g rev-parse --verify "refs/heads/factory/$(state_get run)/$lane^{commit}") || die "cannot read lane $lane's branch"
     lane_at "$lane" "${TIPS[$i]}" || die "lane $lane's worktree HEAD is not its branch tip; commit in the lane, then retry"
+    LBASES[$i]=$(lane_base "${TIPS[$i]}" "$1" 2>"$TMPF") || { why=$(cat "$TMPF"); die "refusing to gate lane $lane: $why"; }
   done
   # every tier before any lane's checks run, so no lane's tests can influence another lane's tier
   for i in "${!SEL[@]}"; do
-    gate_tier "$1" "${TIPS[$i]}"; TIERS[$i]=$GATE_TIER; REVIEWS[$i]=$GATE_REVIEW
+    gate_tier "${LBASES[$i]}" "${TIPS[$i]}"; TIERS[$i]=$GATE_TIER; REVIEWS[$i]=$GATE_REVIEW
   done
 }
 nochecks_warning() {
@@ -608,24 +746,40 @@ default_branch_ref() { # prints refs/heads/<default> when one exists locally
 }
 
 cmd_merge() {
-  local into=0 a args=() accept=() ready=() readysha=() run lane br chk mo files base cur target tref plan refused="" hit i sha itip ex now
+  local into=0 a args=() accept=() ready=() readysha=() run lane br chk mo files base cur target tref ttip plan refused="" hit i sha itip ex now
   NOCHECKS=0
   while [ $# -gt 0 ]; do
     case $1 in
       --no-checks) NOCHECKS=1; shift ;;
       --into-default) into=1; shift ;;
       --accept-t3) [ $# -ge 2 ] || die "--accept-t3 needs a lane name"; accept+=("$2"); shift 2 ;;
-      -*) die "usage: merge [--no-checks] [--accept-t3 LANE]... [--into-default] [LANE...]" ;;
+      --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
+      -*) die "usage: merge [--no-checks] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done
   need_main_worktree; load_order
-  no_run_lock merge
+  take_run_lock merge
+  state_verify merge
   cfg_verify merge
   for a in ${accept[@]+"${accept[@]}"}; do select_lanes "$a"; done
   select_lanes ${args[@]+"${args[@]}"}
   run=$(state_get run); base=$(state_get base)
-  if ! chk=$(check_lanes "${SEL[@]}" 2>&1); then
+  cur=$(g symbolic-ref -q --short HEAD) || die "main checkout HEAD is detached; check out a branch first"
+  plan=$(state_get plan); [ -n "$plan" ] || plan="run-$run"
+  if [ "$into" -eq 1 ]; then target=$cur; else target="lanes/$plan"; fi
+  tref=HEAD
+  if [ "$target" != "$cur" ] && ex=$(g rev-parse --verify -q "refs/heads/$target^{commit}"); then
+    # reuse lanes/<plan> only when it is this run's: still at the base, or at a merge this run recorded
+    # (itip comes from the private copy of the run state, never from the shared .git)
+    itip=$(state_get itip)
+    if [ "$ex" != "$base" ] && { [ -z "$itip" ] || [ "$ex" != "$itip" ]; }; then
+      die "branch $target exists but is not this run's integration branch (its tip is neither the run's base nor a merge this run made); delete it (git branch -D $target) or start the run with --name NAME"
+    fi
+    tref="refs/heads/$target"
+  fi
+  ttip=$(g rev-parse --verify "$tref^{commit}") || die "cannot read $tref"
+  if ! chk=$(check_lanes "$ttip" "${SEL[@]}" 2>&1); then
     printf '%s\n' "$chk" >&2
     die "refusing to merge: check failed (see above)"
   fi
@@ -634,33 +788,25 @@ cmd_merge() {
     if lane_dirty "$lane"; then die "refusing to merge: lane $lane has uncommitted or untracked changes; commit them in the lane first"; fi
   done
   [ "$NOCHECKS" -eq 0 ] || nochecks_warning
-  cur=$(g symbolic-ref -q --short HEAD) || die "main checkout HEAD is detached; check out a branch first"
-  plan=$(state_get plan); [ -n "$plan" ] || plan="run-$run"
-  if [ "$into" -eq 1 ]; then target=$cur; else target="lanes/$plan"; fi
-  tref=HEAD
-  if [ "$target" != "$cur" ] && ex=$(g rev-parse --verify -q "refs/heads/$target^{commit}"); then
-    # reuse lanes/<plan> only when it is this run's: still at the base, or at a merge this run recorded
-    itip=$(state_get itip)
-    if [ "$ex" != "$base" ] && { [ -z "$itip" ] || [ "$ex" != "$itip" ]; }; then
-      die "branch $target exists but is not this run's integration branch (its tip is neither the run's base nor a merge this run made); delete it (git branch -D $target) or start the run with --name NAME"
-    fi
-    tref="refs/heads/$target"
-  fi
+  GATE_WHAT=merge
   if [ "$NOCHECKS" -eq 1 ]; then gate_prepare nologs; else gate_prepare; fi
-  pin_and_tier "$base"
-  # Then the checks, lane by lane (lane worktrees only); the main checkout moves only if one passes.
+  pin_and_tier "$ttip"
+  # Then the checks, lane by lane, each in a fresh tree of its pinned commit; the main checkout moves only if one passes.
   for i in "${!SEL[@]}"; do
     lane=${SEL[$i]}; sha=${TIPS[$i]}
     if is_ancestor "$sha" "$tref"; then
       echo "skip $lane (nothing to merge)"; continue
     fi
-    gate_checks "$lane" "$base" "$sha"
+    gate_checks "$lane" "${LBASES[$i]}" "$sha"
     GATE_TIER=${TIERS[$i]}; GATE_REVIEW=${REVIEWS[$i]}
     echo "lane $lane: checks $(gate_check_desc), tier $GATE_TIER (review: $GATE_REVIEW)"
     case $GATE_CHECK in
       fail)
-        echo "refuse $lane: checks failed in the lane worktree (full log: $GATE_LOG):"
+        echo "refuse $lane: checks failed in a fresh tree of ${sha:0:12} (full log: $GATE_LOG):"
         tail -n 15 "$GATE_LOG" | sed 's/^/  | /'
+        refused="$refused $lane"; continue ;;
+      notree)
+        echo "refuse $lane: could not create a gate worktree for ${sha:0:12} (log: $GATE_LOG)"
         refused="$refused $lane"; continue ;;
       moved)
         echo "refuse $lane: its branch or worktree moved away from ${sha:0:12} while it was gated; merge again to gate the new commits"
@@ -680,7 +826,6 @@ cmd_merge() {
     ready+=("$lane"); readysha+=("$sha")
   done
   gate_verify_after merge
-  cfg_verify merge
   if [ "${#ready[@]}" -gt 0 ]; then
     if [ "$into" -eq 1 ]; then
       if is_default_branch "$cur"; then echo "merging into the default branch $cur (--into-default)"; else echo "merging into the current branch $cur (--into-default)"; fi
@@ -737,7 +882,7 @@ cmd_drop() {
   done
   [ -n "$lane" ] || die "usage: drop LANE --yes"
   need_main_worktree; load_order; select_lanes "$lane"
-  no_run_lock "drop a lane"
+  take_run_lock "drop a lane"
   run=$(state_get run); br="factory/$run/$lane"; wt="$LDIR/$lane"
   if [ "$yes" -eq 0 ]; then
     echo "drop $lane would remove worktree $wt and delete branch $br; commits not merged into HEAD are lost"
@@ -748,11 +893,10 @@ cmd_drop() {
   if g show-ref --verify --quiet "refs/heads/$br"; then g branch -q -D "$br" || die "cannot delete $br"; fi
   # listed one by one: globbing is off script-wide (set -f)
   rm -f "${SD:?}/$lane.owned" "${SD:?}/$lane.task.md" "${SD:?}/logs/$lane.setup.log" "${SD:?}/logs/$lane.run.log" "${SD:?}/logs/$lane.check.log"
-  ord=$(mktemp "$SD/order.XXXXXX") || die "cannot write run state"
-  for l in "${LANES[@]}"; do [ "$l" = "$lane" ] || printf '%s\n' "$l"; done > "$ord" && mv -f "$ord" "$SD/order" \
-    || { rm -f "$ord"; die "cannot write run state"; }
+  rm -f "${PS:?}/$lane.owned"
+  for l in "${LANES[@]}"; do [ "$l" = "$lane" ] || printf '%s\n' "$l"; done | ps_write order
   echo "dropped $lane"
-  if [ ! -s "$SD/order" ]; then state_remove; g worktree prune; echo "no lanes left; run state removed"; fi
+  if [ ! -s "$PS/order" ]; then state_remove; g worktree prune; echo "no lanes left; run state removed"; fi
 }
 
 lane_title() { # first non-blank line of the lane's task, without leading #, control characters or trailing space
@@ -787,19 +931,21 @@ origin_repo() {
 }
 
 cmd_publish() {
-  local dry=0 basebr="" args=() run base plan lane br chk body title out ghok=0 failed=0 i sha hostarg=() checks=() logs=()
+  local dry=0 basebr="" args=() run base plan ptip lane br chk body title out ghok=0 failed=0 i sha hostarg=() checks=() logs=()
   NOCHECKS=0
   while [ $# -gt 0 ]; do
     case $1 in
       --dry-run) dry=1; shift ;;
       --no-checks) NOCHECKS=1; shift ;;
       --base) [ $# -ge 2 ] || die "--base needs a branch"; basebr=$2; shift 2 ;;
-      -*) die "usage: publish [--dry-run] [--no-checks] [--base BRANCH] [LANE...]" ;;
+      --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
+      -*) die "usage: publish [--dry-run] [--no-checks] [--setup 'CMD']... [--base BRANCH] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done
   need_main_worktree; load_order
-  no_run_lock publish
+  take_run_lock publish
+  state_verify publish
   g remote get-url origin >/dev/null 2>&1 || die "no git remote named origin; add one first"
   cfg_verify publish
   select_lanes ${args[@]+"${args[@]}"}
@@ -808,7 +954,10 @@ cmd_publish() {
   [ -n "$basebr" ] || die "the run started on a detached HEAD; pass --base BRANCH (the branch the PRs target)"
   case $basebr in -*) die "invalid --base '$basebr'" ;; esac
   g check-ref-format --branch "$basebr" >/dev/null 2>&1 || die "invalid --base '$basebr'"
-  if ! chk=$(check_lanes "${SEL[@]}" 2>&1); then
+  # the PRs land on $basebr: lanes are gated against its local tip, else origin's, else HEAD
+  ptip=$(g rev-parse --verify -q "refs/heads/$basebr^{commit}") || ptip=$(g rev-parse --verify -q "refs/remotes/origin/$basebr^{commit}") \
+    || ptip=$(g rev-parse --verify 'HEAD^{commit}') || die "cannot read a tip for $basebr"
+  if ! chk=$(check_lanes "$ptip" "${SEL[@]}" 2>&1); then
     printf '%s\n' "$chk" >&2
     die "refusing to publish: check failed (see above)"
   fi
@@ -825,16 +974,17 @@ cmd_publish() {
     fi
   fi
   [ "$dry" -eq 0 ] || echo "dry run: nothing is pushed or opened, and checks are not run"
+  GATE_WHAT=publish
   if [ "$dry" -eq 1 ] || [ "$NOCHECKS" -eq 1 ]; then gate_prepare nologs; else gate_prepare; fi
-  pin_and_tier "$base"
+  pin_and_tier "$ptip"
   # checks for every lane, then one verification of the main checkout, then push the gated commits
   for i in "${!SEL[@]}"; do
     checks[$i]=""; logs[$i]=""
     [ "${TIPS[$i]}" != "$base" ] || continue
-    if [ "$dry" -eq 1 ]; then GATE_CHECK="not run (dry run)"; else gate_checks "${SEL[$i]}" "$base" "${TIPS[$i]}" || true; fi
+    if [ "$dry" -eq 1 ]; then GATE_CHECK="not run (dry run)"; else gate_checks "${SEL[$i]}" "${LBASES[$i]}" "${TIPS[$i]}" || true; fi
     checks[$i]=$GATE_CHECK; logs[$i]=$GATE_LOG
   done
-  if [ "$dry" -eq 0 ]; then gate_verify_after publish; cfg_verify publish; fi
+  if [ "$dry" -eq 0 ]; then gate_verify_after publish; fi
   for i in "${!SEL[@]}"; do
     lane=${SEL[$i]}; sha=${TIPS[$i]}; br="factory/$run/$lane"
     if [ "$sha" = "$base" ]; then echo "skip $lane (no commits beyond the base)"; continue; fi
@@ -886,7 +1036,8 @@ cmd_clean() {
   local force=0 run lane br left=0 wt wthead tip unmerged
   case ${1-} in --force) force=1; shift ;; esac
   [ $# -eq 0 ] || die "usage: clean [--force]"
-  need_main_worktree; load_order
+  need_main_worktree; load_order gitcopy
+  take_run_lock clean
   run=$(state_get run)
   for lane in "${LANES[@]}"; do
     br="factory/$run/$lane"; wt="$LDIR/$lane"; unmerged=""
@@ -910,7 +1061,7 @@ cmd_clean() {
       if [ "$force" -eq 1 ]; then g branch -q -D "$br" || { left=1; continue; }
       else g branch -q -d "$br" || { echo "keep $lane: git refused to delete $br" >&2; left=1; continue; }; fi
     fi
-    rm -f "${SD:?}/$lane.owned" "${SD:?}/$lane.task.md"; echo "cleaned $lane"
+    rm -f "${SD:?}/$lane.owned" "${SD:?}/$lane.task.md" "${PS:?}/$lane.owned"; echo "cleaned $lane"
   done
   if [ "$left" -eq 0 ]; then state_remove; g worktree prune; echo "clean OK"; else exit 1; fi
 }
@@ -954,13 +1105,15 @@ snapshot_runner() { # dest
   [ -s "$1" ] || die "runner snapshot is empty"
 }
 
-# mkdir lock in the state dir: two concurrent `run`s would launch every lane twice.
-take_run_lock() {
-  local lk="$SD/run.lock" p
+# mkdir lock in the state dir, held by run, rerun, merge, publish, drop and clean for their whole life
+# (released on exit): two concurrent `run`s would launch every lane twice, and merge, publish or clean
+# while lanes still change their branches would act on moving state.
+take_run_lock() { # [what]
+  local lk="$SD/run.lock" p what=${1:-run}
   if ! mkdir "$lk" 2>/dev/null; then
     p=$(cat "$lk/pid" 2>/dev/null)
-    case $p in ''|*[!0-9]*) die "another 'factory-lanes.sh run' is active for this repo (lock $lk). If none is running, remove that directory and retry" ;; esac
-    kill -0 "$p" 2>/dev/null && die "another 'factory-lanes.sh run' (pid $p) is active for this repo (lock $lk); wait for it or stop it first"
+    case $p in ''|*[!0-9]*) die "refusing to $what: another factory-lanes.sh command (run, merge, publish, drop or clean) holds $lk. If none is running, remove that directory and retry" ;; esac
+    kill -0 "$p" 2>/dev/null && die "refusing to $what: another factory-lanes.sh command (pid $p) holds $lk (a run may still be changing the lane branches); wait for it or stop it first"
     rm -f "$lk/pid"; rmdir "$lk" 2>/dev/null
     mkdir "$lk" 2>/dev/null || die "cannot take over the stale run lock $lk; remove it by hand"
     echo "factory-lanes: took over a stale run lock (pid $p is gone)" >&2
@@ -1270,5 +1423,5 @@ case $cmd in
   check) cmd_check "$@" ;;
   merge) cmd_merge "$@" ;;
   clean) cmd_clean "$@" ;;
-  *) echo "usage: factory-lanes.sh plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] FILE | run --tool claude|codex|gemini [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--accept-t3 LANE]... [--into-default] [LANE...] | publish [--dry-run] [--no-checks] [--base BRANCH] [LANE...] | drop LANE --yes | clean [--force]" >&2; exit 2 ;;
+  *) echo "usage: factory-lanes.sh plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] FILE | run --tool claude|codex|gemini [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...] | publish [--dry-run] [--no-checks] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes | clean [--force]" >&2; exit 2 ;;
 esac

@@ -13,9 +13,11 @@
 # OPEN_FACTORY_STOP_TIMEOUT (seconds, default 300, capped at 320 to stay inside the 330 s hook timeout): a longer run is
 #   killed (its whole process group) and reported, never blocks.
 # Tamper resistance: the script and .factory/stack.conf are taken from the merge-base of HEAD with the default branch
-# (origin/HEAD, else origin/main or origin/master), extracted with `git show` into a private temp dir, and the conf copy
-# is passed with --config, so the working-tree (or branch-committed) stack.conf is never read. An edited, committed,
-# deleted or skip-worktree'd copy of either is never what runs. With no default branch the hook refuses (and says why).
+# (origin/HEAD, else origin/main or origin/master; with no origin, a local main or master that is not the current
+# branch), extracted with `git show` into a private temp dir, and the conf copy is passed with --config, so the
+# working-tree (or branch-committed) stack.conf is never read. An edited, committed, deleted or skip-worktree'd copy of
+# either is never what runs. Working directly on a local-only main/master (no other base): the HEAD commit's copy runs,
+# against uncommitted changes only, and a systemMessage says the protection is weaker. No commit at all: it refuses.
 # Non-blocking reports go to stderr and, for Claude Code, as {"systemMessage": ...} on stdout.
 # Retry bound as in fmt-check.sh: after 3 blocks in a row (stop_hook_active) the agent is let stop. Each hook keeps its own
 # counter, so failures that alternate between this hook and fmt-check.sh are bounded per hook (at most 3 blocks each).
@@ -42,13 +44,24 @@ T() { G -C "$top" "$@"; }
 
 # The reviewed base: the merge-base of HEAD with the default branch (found quietly here; refusals come later, and only
 # when a stack actually changed).
-def=""
+# No origin (a local-only repo): a local branch named exactly main or master that is not the current branch; when the
+# current branch is itself main/master (or there is no such branch), the HEAD commit's copy (headonly=1, weaker: a copy
+# committed on this branch is what runs, and the user is told so).
+def=""; headonly=0
 if T rev-parse --verify -q HEAD >/dev/null 2>&1; then
   dref=$(T symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null)
   for r in "$dref" refs/remotes/origin/main refs/remotes/origin/master; do
     [ -n "$r" ] && T rev-parse -q --verify "$r^{commit}" >/dev/null 2>&1 && { def=$r; break; }
   done
+  if [ -z "$def" ]; then
+    cur=$(T symbolic-ref -q HEAD 2>/dev/null)
+    for r in refs/heads/main refs/heads/master; do
+      [ "$r" != "$cur" ] && T rev-parse -q --verify "$r^{commit}" >/dev/null 2>&1 && { def=$r; break; }
+    done
+    [ -n "$def" ] || { def=HEAD; headonly=1; }
+  fi
 fi
+deflabel=${def#refs/remotes/}; deflabel=${deflabel#refs/heads/}
 base=""; [ -n "$def" ] && base=$(T merge-base HEAD "$def" 2>/dev/null)
 
 # Changed paths (relative to the repo top), NUL separated so no file name can split or inject: the working tree against
@@ -90,20 +103,22 @@ done
 # The reviewed copy: scripts/factory-stack.sh and .factory/stack.conf from the base.
 S="${pre}scripts/factory-stack.sh"; C="${pre}.factory/stack.conf"
 mode_at() { T ls-tree --full-tree -z "$1" -- "$2" 2>/dev/null | { IFS= read -r -d '' r && printf '%s' "${r%% *}"; }; }
-if [ -z "$def" ]; then
-  [ -e scripts/factory-stack.sh ] || [ -n "$(mode_at HEAD "$S")" ] || exit 0   # not installed at all: stay quiet
-  report "stack check not run: no default branch found (origin/HEAD, origin/main or origin/master), so there is no reviewed copy of scripts/factory-stack.sh to run. Fetch the default branch (git fetch origin) to enable it."
+if [ -z "$def" ]; then   # no commit at all
+  [ -e scripts/factory-stack.sh ] || exit 0   # not installed at all: stay quiet
+  report "stack check not run: this repository has no commit yet, so there is no committed copy of scripts/factory-stack.sh to run. Commit it (with .factory/stack.conf) to enable the check."
 fi
-[ -n "$base" ] || report "stack check not run: HEAD has no merge-base with ${def#refs/remotes/}, so there is no reviewed copy of scripts/factory-stack.sh to run."
+[ -n "$base" ] || report "stack check not run: HEAD has no merge-base with $deflabel, so there is no reviewed copy of scripts/factory-stack.sh to run."
 smode=$(mode_at "$base" "$S")
 note=""
+[ "$headonly" = 1 ] && note="no default branch to compare with (no origin/HEAD, origin/main or origin/master, and no local main or master other than the current branch), so the stack check ran the copy of scripts/factory-stack.sh and .factory/stack.conf committed at HEAD: weaker tamper protection than a reviewed default-branch copy, and only uncommitted changes are checked. "
 case "$smode" in
   100644|100755) ;;
   '') [ -e scripts/factory-stack.sh ] || [ -L scripts/factory-stack.sh ] || exit 0   # not installed anywhere: nothing to do
-      report "stack check not run: scripts/factory-stack.sh is not on the default branch (merge-base ${base:0:12}) yet; the hook only runs a reviewed copy. Have a human review and merge it.";;
+      [ "$headonly" = 1 ] && report "stack check not run: scripts/factory-stack.sh is not committed yet; the hook only runs a committed copy. Commit it to enable the check."
+      report "stack check not run: scripts/factory-stack.sh is not on the default branch ($deflabel, merge-base ${base:0:12}) yet; the hook only runs a reviewed copy. Have a human review and merge it.";;
   *) report "stack check not run: scripts/factory-stack.sh on the default branch is not a regular file (mode $smode).";;
 esac
-[ -f scripts/factory-stack.sh ] && [ ! -L scripts/factory-stack.sh ] || note="scripts/factory-stack.sh is missing (deleted?) from the working tree; the copy from the default branch was run. "
+[ -f scripts/factory-stack.sh ] && [ ! -L scripts/factory-stack.sh ] || note="${note}scripts/factory-stack.sh is missing (deleted?) from the working tree; the copy from the default branch was run. "
 priv=$(mktemp -d "${TMPDIR:-/tmp}/open-factory-stack.XXXXXX" 2>/dev/null) || report "mktemp failed, so the Stop-time stack check did not run"
 trap 'rm -rf "$priv"' EXIT
 T show "$base:$S" > "$priv/factory-stack.sh" 2>/dev/null || report "stack check not run: could not extract scripts/factory-stack.sh from ${base:0:12}."
@@ -206,7 +221,7 @@ for f in "${changed[@]}"; do
 done
 if [ -z "$hitf" ]; then
   [ -n "$cnt" ] && rm -f "$cnt"
-  report "${note}stack checks fail, but the output names none of the files you changed, so the stop is not blocked (an older problem or a missing tool). ${fails:+$(printf '%s' "$fails" | head -n 10 | tr '\n' ' ')}Run bash scripts/factory-stack.sh --run --quick --no-rust to see it."
+  report "${note}stack checks fail, but the output names none of the files you changed, so the stop is not blocked (an older problem or a missing tool). ${fails:+$(printf '%s\n' "$fails" | head -n 10 | tr '\n' ' ')}Run bash scripts/factory-stack.sh --run --quick --no-rust to see it."
 fi
 # Count this block. On a retry, a count that cannot be written could block forever, so let the agent stop instead.
 if ! { [ -n "$cnt" ] && [ ! -L "$cnt" ] && { echo $((n + 1)) > "$cnt"; } 2>/dev/null; }; then

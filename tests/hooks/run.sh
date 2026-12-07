@@ -167,6 +167,27 @@ done
 for cmd in "cat .env.example" "cat .env.sample" "git add .env.example" "grep -r process.env src" "cat prod.env.ts" "ls -la" "cargo test" "echo environment" "cat id_rsa.pub" "grep envelope README.md"; do
   t "bash allows: $cmd" $S "$(bj "$cmd")" 0
 done
+# cloud and registry credential stores (round-5): paths for the file tools and the same names in Bash commands
+for p in /h/.kube/config /h/.docker/config.json /h/.gradle/gradle.properties /h/.pypirc /home/u/.npmrc /root/.npmrc /Users/u/.npmrc "C:/Users/u/.npmrc" \
+         /h/.config/gcloud/application_default_credentials.json /h/.config/gcloud/credentials.db /h/.config/gcloud/access_tokens.db /h/.config/gcloud/legacy_credentials/u@x/adc.json /proc/self/environ /proc/1/environ; do
+  t "block credential store $p" $S "$(fp "$p")" 2 "off-limits"
+done
+t "block ~/.npmrc under the running HOME" $S "$(fp "$tmp/home/.npmrc")" 2 "npmrc" HOME="$tmp/home"
+for p in /home/u/proj/.npmrc /p/.npmrc /p/web/.npmrc /p/gradle.properties /p/config.json /p/docs/kube/config.md /p/.kube/config.example /p/docs/security.md /p/k8s/config /p/src/docker/config.ts; do
+  t "allow path $p" $S "$(fp "$p")" 0
+done
+for cmd in "cat ~/.kube/config" "kubectl --kubeconfig ~/.kube/config get pods" "cat ~/.docker/config.json" "cat ~/.gradle/gradle.properties" "cat ~/.npmrc" "cat \$HOME/.npmrc" "cat ~/.pypirc" \
+           "cat ~/.config/gcloud/application_default_credentials.json" "sqlite3 ~/.config/gcloud/credentials.db .dump" "sqlite3 ~/.config/gcloud/access_tokens.db" "cat /proc/self/environ" "tr '\\0' '\\n' < /proc/1/environ"; do
+  t "bash blocks: $cmd" $S "$(bj "$cmd")" 2 "off-limits"
+done
+# whole-environment dumps: env vars hold tokens
+for cmd in "env" "env | grep TOKEN" "env|sort" "printenv" "printenv | grep -i key" "printenv GITHUB_TOKEN" "printenv AWS_SECRET_ACCESS_KEY" "export -p" "export" "declare -x" "declare -p" "typeset -x" "set" "echo \$(env)" "x=\$(printenv)" "FOO=1 env" "sudo env" "/usr/bin/env -0" "cd /p && env > /tmp/e.txt" "ls; set | grep -i pass"; do
+  t "bash blocks env dump: $cmd" $S "$(bj "$cmd")" 2 "environment variables"
+done
+for cmd in "env FOO=1 cargo test" "env -u X npm test" "/usr/bin/env python3 -V" "printenv PATH" "printenv HOME SHELL" "grep -rn printenv docs" "grep -n 'env | grep' README.md" "git commit -m 'document env and printenv'" \
+           "export FOO=1" "export PATH=\$PATH:/x" "set -euo pipefail" "set -x" "declare -a arr" "declare -f" "npm run env" "cargo test env" "cat .npmrc" "cat web/.npmrc" "git config user.name" "kubectl config view --minify" "cat docs/kube/config.md" "cat ~/.kube/config.example" "echo '#!/usr/bin/env bash' > x.sh"; do
+  t "bash allows: $cmd" $S "$(bj "$cmd")" 0
+done
 # follow-up gaps
 mkfx() { printf '%b' "$2" > "$FX/$1"; }
 mkfx oneline_mod.rs '#[cfg(test)] mod t { fn p() { a.unwrap(); } } fn prod() { y.unwrap(); }\n'
@@ -461,6 +482,7 @@ STUB
   ( cd "$sp" && git checkout -q -- src ) >/dev/null 2>&1; printf 'export const n = 1;\n' > "$sp/src/new.ts"
   sck "stack: old error in old.ts + clean new.ts does not block" 0 "names none of the files you changed" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old problem"
   sysm "stack: the unrelated failure reaches the user as systemMessage" "names none of the files.*FAIL: node-lint"
+  printf '%s' "$err" | grep -Eq 'exited [0-9]+ Run bash' && ! printf '%s' "$err" | grep -Eq 'exited [0-9]+Run' && ok "stack: the FAIL list and the Run hint are spaced apart" || bad "stack: message spacing" "$err"
   sck "stack: error in new.ts blocks" 2 "stack checks failed on files you changed" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/new.ts:1:14 error bad"
   sck "stack: an absolute path to new.ts blocks" 2 "stack checks failed" "$sp" "" STUB_FAIL=1 "STUB_OUT=$sp/src/new.ts"
   sck "stack: a longer name (src/new.tsx) is not new.ts" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/new.tsx:1:1 error"
@@ -532,8 +554,31 @@ STUB
   sck "stack: a skip-worktree'd TS edit still triggers the check" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
   ( cd "$sp" && git update-index --no-skip-worktree src/app.ts ) >/dev/null 2>&1
   ( cd "$sp" && git update-ref -d refs/remotes/origin/main ) >/dev/null 2>&1
-  sck "stack: no default branch refuses with a reason" 0 "no default branch found" "$sp" "" STUB_FAIL=1
-  sysm "stack: the no-default-branch refusal is a systemMessage" "no default branch"
+  # no origin (local-only repo): on main/master itself, the HEAD commit's copy runs and the user is told it is weaker
+  ( cd "$sp" && git branch -qM main ) >/dev/null 2>&1
+  sck "stack: no origin, on local main: the HEAD copy runs and blocks" 2 "stack checks failed.*committed at HEAD" "$sp" "" STUB_FAIL=1
+  sck "stack: no origin, on local main: a pass says the copy is a committed one" 0 "weaker tamper protection" "$sp"
+  sysm "stack: the committed-copy note is a systemMessage" "committed at HEAD"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$sp/scripts/factory-stack.sh"
+  sck "stack: no origin, on local main: an uncommitted weakened factory-stack.sh is not what runs" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git checkout -q -- scripts ) >/dev/null 2>&1
+  # no origin, on a feature branch: the merge-base with the local main is the reviewed base
+  ( cd "$sp" && git stash -q && git checkout -q -b feat && git stash pop -q && gc commit -qam "feat work" ) >/dev/null 2>&1
+  [ -z "$(cd "$sp" && git status --porcelain)" ] && ok "stack: (setup) feature commit on a local-only repo" || bad "stack: local feat setup" "$(cd "$sp" && git status --porcelain)"
+  sck "stack: no origin, feature branch: a change committed since local main blocks" 2 "stack checks failed on files you changed \(first: src/app.ts" "$sp" "" STUB_FAIL=1
+  ! grep -q "committed at HEAD" "$SOUT" && ! printf '%s' "$err" | grep -q "committed at HEAD" && ok "stack: a local main base gives no weaker-copy note" || bad "stack: local main note" "$err"
+  ( cd "$sp" && printf '#!/usr/bin/env bash\nexit 0\n' > scripts/factory-stack.sh && gc commit -qm weaken -- scripts ) >/dev/null 2>&1
+  sck "stack: no origin, feature branch: a weakened factory-stack.sh committed on the branch is not what runs" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git checkout -q main && git branch -qD feat && git branch -qm master 2>/dev/null; git checkout -q -b feat2 ) >/dev/null 2>&1
+  printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
+  sck "stack: no origin, a local master (not current) is the base too" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  printf '%s' "$err" | grep -q "committed at HEAD" && bad "stack: local master note" "$err" || ok "stack: a local master base gives no weaker-copy note"
+  ( cd "$sp" && git checkout -q -- src && git checkout -q master && git branch -qD feat2 && git branch -qm main ) >/dev/null 2>&1
+  printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
+  snc="$tmp/snc"; mkdir -p "$snc/scripts" "$snc/src"; cp "$ROOT/scripts/factory-stack.sh" "$snc/scripts/"; printf '{"scripts":{"lint":"eslint ."}}\n' > "$snc/package.json"; printf 'export const a = 1;\n' > "$snc/src/app.ts"
+  ( cd "$snc" && git init -q . ) >/dev/null 2>&1
+  sck "stack: a repo with no commit at all refuses with a reason" 0 "no commit yet" "$snc" "" STUB_FAIL=1
+  sysm "stack: the no-commit refusal is a systemMessage" "no commit yet"
   ( cd "$sp" && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
   ( cd "$sp" && git checkout -q -- src ) >/dev/null 2>&1
   printf 'pub fn f() {}\npub fn g() {}\n' > "$sp/src/lib.rs"
@@ -806,6 +851,11 @@ printf 'fn a() { b.unwrap(); } // factory:allow-panic: set by new()\n' > "$fcp/s
 fc --all;      [ "$rc" = 0 ] && printf '%s' "$fcout" | grep -q 'markers: 1' && ok "factory-check counts justified allow-panic markers" || bad "factory-check markers" "rc=$rc $fcout"
 fc --all --max-allow 0; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'exceed' && ok "factory-check --max-allow enforces a budget" || bad "factory-check --max-allow" "rc=$rc $fcout"
 fc --bogus;    [ "$rc" = 1 ] && ok "factory-check rejects unknown options" || bad "factory-check bogus option" "rc=$rc"
+fc --all --max-allow 0; printf '%s' "$fcout" | grep -q 'in plain words:' && ok "factory-check prints a plain-English hint after a FAIL" || bad "factory-check FAIL hint" "$fcout"
+fc --all;      ! printf '%s' "$fcout" | grep -q 'in plain words:' && ok "factory-check prints no FAIL hint when it passes" || bad "factory-check hint on pass" "$fcout"
+fcn="$tmp/fcn"; mkdir -p "$fcn"; ( cd "$fcn" && git init -q . && printf 'print(1)\n' > app.py && git add -A ) >/dev/null 2>&1
+fcnout=$(cd "$fcn" && bash "$FC" --all 2>&1)
+! printf '%s' "$fcnout" | grep -Eq 'panic scan|Rust file|allow-panic markers|cargo checks' && ok "factory-check prints no Rust lines in a repo without Rust files" || bad "factory-check Rust lines in a non-Rust repo" "$fcnout"
 mkdir -p "$fcp/scripts"; cp "$FC" "$fcp/scripts/factory-check.sh"; mkdir -p "$fcp/.claude/hooks"; cp "$H"/*.sh "$fcp/.claude/hooks/"
 fc --install-hook; [ "$rc" = 0 ] && [ -x "$fcp/.git/hooks/pre-commit" ] && ok "factory-check --install-hook writes an executable pre-commit hook" || bad "install-hook" "rc=$rc $fcout"
 printf 'fn a() { b.unwrap(); }\n' > "$fcp/src/new.rs"; ( cd "$fcp" && git add src/new.rs )

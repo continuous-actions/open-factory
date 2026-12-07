@@ -6,14 +6,14 @@
   <img src="assets/banner.png" alt="Open Factory: a drop-in kit that turns your AI into a task-autonomous engineering team lead." width="100%">
 
 [![Status][status-shield]][repo-url]
-[![Rust and WASM][rust-shield]][repo-url]
+[![Stacks][stacks-shield]][repo-url]
 [![Agents][agents-shield]][repo-url]
 [![License][license-shield]][license-url]
 
   <p align="center">
     A drop-in kit that turns your AI into a task-autonomous engineering team lead.
     <br />
-    <sub><b>In plain words:</b> you describe a change; AI agents plan it, build it, check it, have a separate AI review it and report back, usually as a pull request. Built for Rust projects. A developer installs it once. Alpha, MIT licensed (see <a href="#license">License</a>).</sub>
+    <sub><b>In plain words:</b> you describe a change; AI agents plan it, build it, check it, have a separate AI review it and report back, usually as a pull request. Works with Rust, TypeScript, Python, Go and Java projects. A developer installs it once. Alpha, MIT licensed (see <a href="#license">License</a>).</sub>
     <br />
     <a href="docs/README.md"><strong>Explore the docs »</strong></a>
     <br />
@@ -183,7 +183,7 @@ Hooks on the other tools run the same guard scripts through a small wrapper, but
 ### Built With
 
 * Markdown, Bash, Python 3 (the adapter generator) and [jq](https://jqlang.org/) (the hook guards)
-* Targets [![Rust][rust-badge]][rust-url] and WASM workspaces
+* Targets [![Rust][rust-badge]][rust-url] (including WASM), TypeScript/JavaScript, Python, Go and Java repos (per-stack checks from `scripts/factory-stack.sh`)
 * [AGENTS.md](https://agents.md) and [Agent Skills](https://agentskills.io) formats, with generated adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot
 * GitHub Actions for CI
 
@@ -314,7 +314,7 @@ Project link: [github.com/continuous-actions/open-factory](https://github.com/co
 <!-- MARKDOWN LINKS & IMAGES -->
 [repo-url]: https://github.com/continuous-actions/open-factory
 [status-shield]: https://img.shields.io/badge/status-alpha-F59E0B?style=flat
-[rust-shield]: https://img.shields.io/badge/Rust%20%2B%20WASM-ready-DEA584?style=flat&logo=rust&logoColor=black
+[stacks-shield]: https://img.shields.io/badge/works%20with-Rust%20%7C%20TypeScript%20%7C%20Python%20%7C%20Go%20%7C%20Java-informational?style=flat
 [agents-shield]: https://img.shields.io/badge/agents-8-8B5CF6?style=flat
 [license-url]: https://github.com/continuous-actions/open-factory/blob/main/LICENSE
 [license-shield]: https://img.shields.io/badge/license-MIT-3DA639?style=flat

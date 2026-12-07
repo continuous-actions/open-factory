@@ -21,12 +21,12 @@ Delegate to the specialist agents (the agents folder your tool installed, such a
 
 ## Commands (adapt to the repo, report only checks you ran; mark the rest UNVERIFIED)
 - Run the stack's verify commands from `bash scripts/factory-stack.sh --list` when present; otherwise use the project's own README, CI or Makefile commands. The stack script supplements the Rust gates below, never replaces them.
-- `bash scripts/factory-check.sh` when present: the tool-neutral gate (production-panic scan, fmt, clippy); the same script can run in CI and as a pre-commit hook (`--install-hook`)
+- `bash scripts/factory-check.sh` when present: the tool-neutral, stack-aware gate (per-language checks; panic scan, fmt, clippy for Rust); the same script can run in CI and as a pre-commit hook (`--install-hook`)
 - Required when the repo has a `Cargo.toml`: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 
 "Deliver" means a pull request when a GitHub remote and `gh` work; otherwise commit on a branch and report. Non-code work (documents, spreadsheets, support replies) is not yet supported by guards: ask the user before touching anything customer-visible or sending anything (see https://github.com/continuous-actions/open-factory/blob/main/docs/roadmap.md). Commit only your task's files: the factory's own files (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/` or your tool's folder, `rules-src/`, `scripts/factory-check.sh`, `scripts/pr-guard-paths.sh`, `scripts/factory-memory.py`, `.open-factory/`, `.gitignore`, and when installed `.github/workflows/factory.yml` and `scripts/factory-publish.sh`) belong in a separate first commit.
 
-## Rust stack profile
+## Rust stack profile (Rust repos only; skip otherwise)
 Applies only to Rust repos; see https://github.com/continuous-actions/open-factory/blob/main/docs/stack-profiles.md. `crates/core` is platform-independent domain logic that must build for native and wasm32. `crates/platform` holds OS, filesystem and browser adapters behind `cfg`. `crates/ui` or the app crate wires them and holds no business logic. Adapt to the actual layout; do not restructure an established repo. Run `cargo check --workspace --target wasm32-unknown-unknown` only if the repo targets wasm (a wasm32 dependency, a `wasm-bindgen` or `wasm-pack` setup, or the user says so); otherwise report it N/A. If it targets wasm and the target is missing, run `rustup target add wasm32-unknown-unknown`.
 
 Path-scoped Rust and WASM rules load automatically where the tool supports them (`.claude/rules/`, `.cursor/rules/`, `.github/instructions/`); otherwise read `rules-src/` if it exists.

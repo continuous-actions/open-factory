@@ -5,7 +5,7 @@
 #   --list      print one line per check: stack<TAB>name<TAB>command
 #   --run       run every check; a missing tool or a failing command is a FAIL (exit 1), never a silent skip
 #   --no-rust   leave out the Rust row (factory-check.sh runs cargo itself)
-#   --quick     leave out slow checks (tests, mvn verify, gradle check)
+#   --quick     leave out slow checks (tests, mvn verify, gradle check) and run the quick Java compile checks instead
 #   --require-complete  exit 3 when detection was incomplete (projects over the cap, skipped directories or symlinked manifests)
 #   --config PATH  read overrides from PATH instead of .factory/stack.conf (which is then ignored); PATH must be a regular file
 # Detection looks at the root and manifests up to 2 directories deep, at most 12 projects (see docs/stacks.md). `.factory/stack.conf` (`name=command` lines) overrides or extends the
@@ -75,6 +75,38 @@ while IFS= read -r d; do [ -n "$d" ] && dirs+=("$d"); done <<EOF2
 $(printf '%s' "$list" | LC_ALL=C sort -u)
 EOF2
 
+# upfind TEST: walk from the current directory up to the repo root ($start); print the relative prefix ("" here, "../", ...)
+# of the nearest directory where `TEST <dir>` succeeds; non-zero when none does
+upfind() {
+  local dir=$PWD pre=""
+  while :; do
+    if "$1" "$dir"; then printf '%s' "$pre"; return 0; fi
+    [ "$dir" != "$start" ] || return 1
+    case "$dir" in "$start"/*) ;; *) return 1;; esac
+    dir=${dir%/*}; pre="../$pre"
+  done
+}
+lockpm() { # DIR -> the package manager its lockfile names, or nothing
+  if [ -f "$1/pnpm-lock.yaml" ]; then echo pnpm; elif [ -f "$1/yarn.lock" ]; then echo yarn
+  elif [ -f "$1/bun.lockb" ] || [ -f "$1/bun.lock" ]; then echo bun
+  elif [ -f "$1/package-lock.json" ] || [ -f "$1/npm-shrinkwrap.json" ]; then echo npm; fi
+}
+haslock() { [ -n "$(lockpm "$1")" ]; }
+fieldpm() { # package.json -> manager from its packageManager field (npm|pnpm|yarn|bun[@version]), or nothing
+  local v
+  mfok "$1" && command -v jq >/dev/null || return 0
+  v=$(jq -r '.packageManager // empty | strings' "$1" 2>/dev/null) || return 0
+  case "$v" in npm|npm@*) echo npm;; pnpm|pnpm@*) echo pnpm;; yarn|yarn@*) echo yarn;; bun|bun@*) echo bun;; esac
+}
+nodepm() { # nearest lockfile up to the repo root, else packageManager (this package.json, then the root one), else npm
+  local pre p
+  if pre=$(upfind haslock); then lockpm "./$pre"; return 0; fi
+  p=$(fieldpm package.json); [ -n "$p" ] || [ "$cur" = . ] || p=$(fieldpm "$start/package.json")
+  echo "${p:-npm}"
+}
+hasuvlock() { [ -f "$1/uv.lock" ]; }
+hasgradlew() { [ -x "$1/gradlew" ] && [ -f "$1/gradlew" ]; }
+
 mfok() { [ -f "$1" ] && [ ! -L "$1" ]; }   # a symlinked manifest is never read (it could point at /dev/zero)
 has() { [ ! -L "$1" ] && grep -qE "$2" "$1" 2>/dev/null; }
 
@@ -88,8 +120,7 @@ done
 
 # Node / TypeScript: only scripts the package.json actually defines, run through the package manager the lockfile names.
 if mfok package.json; then
-  pm=npm
-  if [ -f pnpm-lock.yaml ]; then pm=pnpm; elif [ -f yarn.lock ]; then pm=yarn; elif [ -f bun.lockb ] || [ -f bun.lock ]; then pm=bun; fi
+  pm=$(nodepm)
   if ! command -v jq >/dev/null; then
     add node node-jq-missing 'echo "factory-stack: jq is required to read package.json scripts" >&2; exit 1'
   elif ! jq -e '(.scripts // {}) | type == "object"' package.json >/dev/null 2>&1; then
@@ -117,9 +148,11 @@ if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; the
     kitmypy="--exclude '^scripts/factory-(memory|insights|skills)\\.py\$'"
   fi
   inreq() { [ -n "$reqs" ] && printf '%s\n' "$reqs" | while IFS= read -r r; do grep -qiE "^[[:space:]]*$1([[:space:]]|[<>=!~\[;#]|\$)" "$r" && echo y; done | grep -q y; }
-  if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "ruff check .${kitruff:+ $kitruff}"; fi
-  if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy' || inreq mypy; then add python python-mypy "mypy .${kitmypy:+ $kitmypy}"; fi
-  if [ -f pytest.ini ] || [ -f conftest.py ] || { [ -d tests ] && [ ! -f Cargo.toml ]; } || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest "pytest" 1; fi
+  # uv projects (uv.lock here or in a parent up to the repo root, or [tool.uv] in pyproject.toml) run the tools through `uv run`
+  uvr=""; if upfind hasuvlock >/dev/null || has pyproject.toml '^\[tool\.uv'; then uvr="uv run "; fi
+  if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "${uvr}ruff check .${kitruff:+ $kitruff}"; fi
+  if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy' || inreq mypy; then add python python-mypy "${uvr}mypy .${kitmypy:+ $kitmypy}"; fi
+  if [ -f pytest.ini ] || [ -f conftest.py ] || { [ -d tests ] && [ ! -f Cargo.toml ]; } || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest "${uvr}pytest" 1; fi
 fi
 
 # Go
@@ -129,10 +162,13 @@ if mfok go.mod; then
   add go go-test 'go test ./...' 1
 fi
 
-# Java
-mfok pom.xml && add java java-maven 'mvn -q verify' 1
+# Java: the full check (slow) and a compile-only check that runs ONLY under --quick (quick feedback; verify/check compile anyway)
+if mfok pom.xml; then add java java-maven 'mvn -q verify' 1; add java java-maven-compile 'mvn -q compile' 2; fi
 if mfok build.gradle || mfok build.gradle.kts; then
-  if [ -x ./gradlew ]; then add java java-gradle './gradlew check' 1; else add java java-gradle 'gradle check' 1; fi
+  # the wrapper here, else the repo root's wrapper (multi-project builds keep gradlew at the root), else gradle on PATH
+  gw=gradle
+  if gpre=$(upfind hasgradlew); then if [ -z "$gpre" ]; then gw=./gradlew; else gw="${gpre}gradlew"; fi; fi
+  add java java-gradle "$gw check" 1; add java java-gradle-compile "$gw -q compileJava" 2
 fi
 
 }
@@ -191,7 +227,9 @@ fi
 
 i=0; total=0; failed=0
 while [ "$i" -lt "${#nm[@]}" ]; do
+  # sl: 0 always, 1 slow (left out by --quick), 2 quick-only (left out without --quick: the slow check covers it)
   if [ "$quick" = 1 ] && [ "${sl[$i]}" = 1 ]; then i=$((i+1)); continue; fi
+  if [ "$quick" = 0 ] && [ "${sl[$i]}" = 2 ]; then i=$((i+1)); continue; fi
   total=$((total+1))
   if [ "$mode" = list ]; then printf '%s\t%s\t%s\n' "${st[$i]}" "${nm[$i]}" "${cm[$i]}"
   else

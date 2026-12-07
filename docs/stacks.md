@@ -10,7 +10,7 @@ scripts/factory-stack.sh --run  [--no-rust] [--quick]   # run them; exit 1 if an
 scripts/factory-stack.sh --init                         # write a commented .factory/stack.conf if none exists
 ```
 
-A missing tool or a failing command is a FAIL (a missing tool exits 127 and is reported as such). Nothing is skipped silently. `--quick` drops the slow checks (tests, `mvn verify`, `gradle check`), matching `factory-check.sh --quick`, so the pre-commit hook stays fast.
+A missing tool or a failing command is a FAIL (a missing tool exits 127 and is reported as such). Nothing is skipped silently. `--quick` drops the slow checks (tests, `mvn verify`, `gradle check`), matching `factory-check.sh --quick`, so the pre-commit hook stays fast. For Java it runs a compile-only check in their place (`mvn -q compile`, `./gradlew -q compileJava` or `gradle -q compileJava`), so the Stop hook and pre-commit still give Java feedback; these compile checks are listed and counted only under `--quick` (the full list keeps `verify`/`check`, which compile anyway).
 
 ## Detection
 
@@ -21,11 +21,11 @@ For root Python checks only the three files the installer copies (`scripts/facto
 | Manifest | Checks (name: command) |
 | --- | --- |
 | `Cargo.toml` | handled by `factory-check.sh` itself (`--no-rust` hides it from the stack script) |
-| `package.json` | for each script it defines among `lint`, `typecheck`, `test`, `format:check`: `node-<script>: <pm> run <script>`. `<pm>` is pnpm (`pnpm-lock.yaml`), yarn (`yarn.lock`), bun (`bun.lockb`/`bun.lock`), else npm. npm's placeholder "no test specified" script is ignored. Needs `jq`. |
-| `pyproject.toml`, `requirements*.txt`, `setup.cfg`, `setup.py` | `python-ruff: ruff check .` if ruff is configured (`[tool.ruff]`, `ruff.toml`) or in a requirements file; `python-mypy: mypy .` likewise; `python-pytest: pytest` if configured, in requirements, or a `tests/` dir (not when `Cargo.toml` exists) or `conftest.py` exists |
+| `package.json` | for each script it defines among `lint`, `typecheck`, `test`, `format:check`: `node-<script>: <pm> run <script>`. `<pm>` comes from the nearest lockfile in the project directory or a parent up to the repo root (never above it): pnpm (`pnpm-lock.yaml`), yarn (`yarn.lock`), bun (`bun.lockb`/`bun.lock`), npm (`package-lock.json`/`npm-shrinkwrap.json`); with no lockfile, from the `packageManager` field (`pnpm@9`, `yarn@4`, `bun@1`, `npm@10`) of this `package.json`, then of the root one; else npm. So a pnpm, yarn or bun workspace member with no lockfile of its own uses the workspace's manager. Any other `packageManager` value is ignored. npm's placeholder "no test specified" script is ignored. Needs `jq`. |
+| `pyproject.toml`, `requirements*.txt`, `setup.cfg`, `setup.py` | `python-ruff: ruff check .` if ruff is configured (`[tool.ruff]`, `ruff.toml`) or in a requirements file; `python-mypy: mypy .` likewise; `python-pytest: pytest` if configured, in requirements, or a `tests/` dir (not when `Cargo.toml` exists) or `conftest.py` exists In a uv project (`uv.lock` in the project directory or a parent up to the repo root, or `[tool.uv]` in `pyproject.toml`) each one runs through `uv run` (`uv run ruff check .`, `uv run mypy .`, `uv run pytest`). |
 | `go.mod` | `go-fmt` (fails if `gofmt -l .` lists files), `go-vet: go vet ./...`, `go-test: go test ./...` |
-| `pom.xml` | `java-maven: mvn -q verify` |
-| `build.gradle(.kts)` | `java-gradle: ./gradlew check` if `gradlew` is executable, else `gradle check` |
+| `pom.xml` | `java-maven: mvn -q verify`; under `--quick` only, `java-maven-compile: mvn -q compile` instead |
+| `build.gradle(.kts)` | `java-gradle: ./gradlew check` if `gradlew` is executable in the project directory, else the nearest executable `gradlew` in a parent up to the repo root (`../../gradlew check`, for multi-project builds), else `gradle check`; under `--quick` only, `java-gradle-compile: <same wrapper> -q compileJava` instead |
 
 A `package.json` that is not valid JSON, or whose `scripts` is not an object, produces a visible `node-package-json` FAIL, never silence.
 
@@ -72,7 +72,23 @@ If `scripts/factory-stack.sh` is not installed (the installer copies it, but an 
 
 ## UNVERIFIED
 
-Tested only with stub tools (`tests/stacks/run.sh`): real npm, pnpm, yarn, bun, ruff, mypy, pytest, go, mvn and gradle were not run. Windows (PowerShell) has no equivalent. Bash 3.2 compatibility was kept by construction but not run on macOS.
+## Allow list for unattended runs
+
+`scripts/factory-allowlist.sh [--cargo] < LIST` turns `factory-stack.sh --list` output into exact commands for an unattended agent's allow list, one per line. `scripts/factory-run.sh` runs the default branch's copy of it (see [factory-run.md](factory-run.md)); it holds the only table. Entries are chosen by check NAME; the listed command is only compared with the built-in form, so a check overridden in `stack.conf` (or with extra text) drops out, and command text from the list is never copied. Lines contain only `A-Za-z0-9._/:-` and spaces: no `*`, no `cd`, no `&&`.
+
+| Check | Root command | Sub-project `<check>:DIR` command |
+| --- | --- | --- |
+| `node-<s>` (`lint`, `typecheck`, `test`, `format:check`) | `<pm> run <s>` | `npm --prefix DIR run <s>`, `pnpm --dir DIR run <s>`, `yarn --cwd DIR run <s>`, `bun --cwd DIR run <s>` |
+| `python-ruff`, `python-mypy`, `python-pytest` | `ruff check .`, `mypy .`, `pytest` | `ruff check DIR`, `mypy DIR`, `pytest DIR` |
+| same, uv project | `uv run ruff check .`, `uv run mypy .`, `uv run pytest` | `uv run --directory DIR ruff check .` (`mypy .`, `pytest`) |
+| `go-fmt`, `go-vet`, `go-test` | `gofmt -l .`, `go vet ./...`, `go test ./...` | `gofmt -l DIR`, `go -C DIR vet ./...`, `go -C DIR test ./...` |
+| `java-maven` (adds the compile form) | `mvn -q verify`, `mvn -q compile` | `mvn -q -f DIR/pom.xml verify` (and `compile`) |
+| `java-gradle` (adds the compile form) | `./gradlew check` or `gradle check`, plus `-q compileJava` | root wrapper: `./gradlew -p DIR check`; own wrapper: `DIR/gradlew -p DIR check`; else `gradle -p DIR check` (plus `-q compileJava`) |
+| `--cargo` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check --workspace` | |
+
+DIR must be relative, without `..`, not start with `-`, and use only `A-Za-z0-9._/-`; otherwise the row is skipped with a note on stderr. Custom checks, overrides and anything else without an exact form are skipped and counted in one stderr note; add them with `factory-run.sh --allow-cmd`. The exact sub-project forms assume the tools' documented directory flags (`npm --prefix`, `pnpm --dir`, `yarn --cwd`, `bun --cwd`, `uv run --directory`, `go -C` from Go 1.20, `gradle -p`, `mvn -f`); `ruff check DIR`, `mypy DIR` and `pytest DIR` run from the repo root, so config discovery can differ from `cd DIR`. Tested by `tests/allowlist/run.sh` (text in, text out; no tool runs).
+
+Tested only with stub tools (`tests/stacks/run.sh`): real npm, pnpm, yarn, bun, uv, ruff, mypy, pytest, go, mvn and gradle were not run. Windows (PowerShell) has no equivalent. Bash 3.2 compatibility was kept by construction but not run on macOS.
 
 ## Overrides and detection errors
 

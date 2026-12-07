@@ -217,33 +217,14 @@ if [ "$PLAN_FIRST" = 1 ]; then PHASE=plan; else PHASE=run; fi
 # Push is allowed to exactly this branch and nothing else (no * so no flags, no extra refspecs). Real enforcement is
 # branch protection on the remote plus the main-sha check below, not this list and not the prompt.
 CLAUDE_GIT="Bash(git add -A),Bash(git add .),Bash(git commit -m *),Bash(git push origin HEAD:refs/heads/$BRANCH),Bash(gh pr create --draft --fill),Bash(gh pr view *),Bash(gh pr checks *)"
-# exact cargo commands (the ones factory-check.sh runs); no wildcard, so no extra flags such as --manifest-path or --target-dir
-CLAUDE_CARGO="Bash(cargo fmt --all -- --check),Bash(cargo clippy --workspace --all-targets -- -D warnings),Bash(cargo test --workspace),Bash(cargo check --workspace)"
-# Per-stack entries (claude run pass only). The check list comes from scripts/factory-stack.sh and .factory/stack.conf as they are on the
-# DEFAULT branch (origin/HEAD, else main/master), never HEAD or the working tree: the agent can commit to a reused feature branch, and this
-# script runs outside the agent's sandbox. The default branch's tree is extracted with `git archive` into the private scratch dir and its
-# script is run there, `--list` only, with a minimal environment. Entries are chosen by check NAME from a fixed table of exact base commands;
-# the command text the list prints (flags, `cd dir &&`) is never copied. Every entry is exact: no trailing `*`.
-STACK_ALLOW=(); STACK_NOTE=""; SUBPROJ=0
+# Per-stack and cargo entries (claude run pass only). They come from scripts/factory-allowlist.sh, fed the output of
+# scripts/factory-stack.sh --list, both as they are on the DEFAULT branch (with that branch's .factory/stack.conf), never HEAD
+# or the working tree: the agent can commit to a reused feature branch, and these scripts run outside the agent's sandbox.
+# The default branch's tree is extracted with `git archive` into the private scratch dir and the scripts run there with a
+# minimal environment. factory-allowlist.sh holds the only table of exact commands (see docs/stacks.md); this runner
+# re-validates every line it prints and adds no `*`.
+STACK_ALLOW=(); STACK_NOTE=""
 stack_add() { local e="Bash($1)"; case " ${STACK_ALLOW[*]-} " in *" $e "*) ;; *) STACK_ALLOW[${#STACK_ALLOW[@]}]=$e;; esac; }
-stack_entry() { # name, listed command -> exact entry, or nothing
-  local nm=$1 cmd=$2 pm s
-  case "$nm" in
-    *:*) SUBPROJ=$((SUBPROJ + 1)); return 0;;
-    node-lint|node-typecheck|node-test|node-format-check)
-      s=${nm#node-}; [ "$s" != format-check ] || s=format:check
-      for pm in npm pnpm yarn bun; do [ "$cmd" = "$pm run $s" ] && stack_add "$cmd"; done;;
-    python-ruff) case "$cmd" in "ruff check ."|"ruff check . "*) stack_add "ruff check .";; esac;;
-    python-mypy) case "$cmd" in "mypy ."|"mypy . "*) stack_add "mypy .";; esac;;
-    python-pytest) case "$cmd" in "pytest"|"pytest "*) stack_add "pytest";; esac;;
-    go-fmt) stack_add "gofmt -l .";;
-    go-vet) [ "$cmd" != "go vet ./..." ] || stack_add "go vet ./...";;
-    go-test) [ "$cmd" != "go test ./..." ] || stack_add "go test ./...";;
-    java-maven) [ "$cmd" != "mvn -q verify" ] || stack_add "mvn -q verify";;
-    java-gradle) case "$cmd" in "./gradlew check"|"gradle check") stack_add "$cmd";; esac;;
-  esac
-  return 0
-}
 # Default branch for the stack lists, as a COMMIT SHA, never a ref name and never .git/refs/remotes/origin/HEAD (an agent can rewrite
 # local refs). With a reachable remote: `git ls-remote --symref origin HEAD`. Otherwise only the local branch named exactly main or
 # master, whose SHA is compared with the one this runner recorded in .factory/runs/.guard.json (changed since then: no stack commands).
@@ -276,33 +257,40 @@ resolve_default() {
 }
 resolve_default
 STK_SECS=30; if [ "${OPEN_FACTORY_RUN_TEST:-}" = 1 ] && isint "${OPEN_FACTORY_RUN_STACK_TIMEOUT:-}"; then STK_SECS=$OPEN_FACTORY_RUN_STACK_TIMEOUT; fi
-STACKREF=""
+STACKREF=""; CARGO_FLAG=""
+git cat-file -e HEAD:Cargo.toml 2>/dev/null && CARGO_FLAG=--cargo
 if [ "$TOOL" = claude ] && [ "$PHASE" = run ]; then
-  if [ -n "$DEF_NOTE" ]; then STACK_NOTE="$DEF_NOTE: no stack commands are allowed"
+  if [ -n "$DEF_NOTE" ]; then STACK_NOTE="$DEF_NOTE: no stack or cargo commands are allowed"
   elif [ -n "$DEF_SHA" ] && git cat-file -e "$DEF_SHA^{commit}" 2>/dev/null; then STACKREF=$DEF_SHA
-  elif [ -n "$DEF_SHA" ]; then STACK_NOTE="default branch commit $DEF_SHA is not in the local object database (fetch it): no stack commands are allowed"; fi
-  if [ -z "$STACKREF" ]; then [ -n "$STACK_NOTE" ] || STACK_NOTE="no default branch found (remote HEAD, main, master): no stack commands are allowed"
-  elif ! git cat-file -e "$STACKREF:scripts/factory-stack.sh" 2>/dev/null; then
-    STACK_NOTE="no scripts/factory-stack.sh on the default branch (${DEF_NAME:-$DEF_SHA}): no stack commands are allowed (HEAD's copy is never used)"
+  elif [ -n "$DEF_SHA" ]; then STACK_NOTE="default branch commit $DEF_SHA is not in the local object database (fetch it): no stack or cargo commands are allowed"; fi
+  if [ -z "$STACKREF" ]; then [ -n "$STACK_NOTE" ] || STACK_NOTE="no default branch found (remote HEAD, main, master): no stack or cargo commands are allowed"
+  elif ! git cat-file -e "$STACKREF:scripts/factory-allowlist.sh" 2>/dev/null; then
+    STACK_NOTE="no scripts/factory-allowlist.sh on the default branch (${DEF_NAME:-$DEF_SHA}): no stack or cargo commands are allowed (HEAD's copy is never used; merge the kit update first)"
   else
+    : > "$TMP/stack.list"
     mkdir -m 700 "$TMP/stk" && git archive --format=tar "$STACKREF" 2>/dev/null | tar -x -C "$TMP/stk" 2>/dev/null
-    if [ -s "$TMP/stk/scripts/factory-stack.sh" ] \
-       && { cd "$TMP/stk" && with_timeout "$STK_SECS" env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C bash scripts/factory-stack.sh --list --no-rust < /dev/null > "$TMP/stack.list" 2>/dev/null; rc_s=$?; cd "$ROOT"; [ "$rc_s" = 0 ]; }; then
-      while IFS="$(printf '\t')" read -r _st nm cmd || [ -n "${nm:-}" ]; do
-        [ -n "${cmd:-}" ] || continue
-        stack_entry "$nm" "$cmd"
-      done < "$TMP/stack.list"
-      [ "$SUBPROJ" = 0 ] || STACK_NOTE="$SUBPROJ sub-project check(s) not allowed; pass --allow-cmd 'EXACT COMMAND' for each one you want an unattended run to use"
+    if [ ! -s "$TMP/stk/scripts/factory-stack.sh" ]; then
+      STACK_NOTE="no scripts/factory-stack.sh on the default branch (${DEF_NAME:-$DEF_SHA}): no stack commands are allowed (HEAD's copy is never used)"
+    elif ! { cd "$TMP/stk" && with_timeout "$STK_SECS" env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C bash scripts/factory-stack.sh --list --no-rust < /dev/null > "$TMP/stack.list" 2>/dev/null; rc_s=$?; cd "$ROOT"; [ "$rc_s" = 0 ]; }; then
+      cd "$ROOT" || exit 2; : > "$TMP/stack.list"
+      STACK_NOTE="scripts/factory-stack.sh --list failed on the default branch: no stack commands are allowed"
+    fi
+    # shellcheck disable=SC2086  # CARGO_FLAG is empty or the one fixed word --cargo
+    if [ -s "$TMP/stk/scripts/factory-allowlist.sh" ] \
+       && { cd "$TMP/stk" && with_timeout "$STK_SECS" env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C bash scripts/factory-allowlist.sh $CARGO_FLAG < "$TMP/stack.list" > "$TMP/allow.list" 2> "$TMP/allow.err"; rc_a=$?; cd "$ROOT"; [ "$rc_a" = 0 ]; }; then
+      while IFS= read -r _c || [ -n "$_c" ]; do
+        case "$_c" in '') ;; *[!A-Za-z0-9._/:\ -]*) echo "factory-run: stack: ignored allow-list line with unexpected characters" >&2;; *) stack_add "$_c";; esac
+      done < "$TMP/allow.list"
+      while IFS= read -r _c; do [ -z "$_c" ] || echo "factory-run: stack: $_c" >&2; done < "$TMP/allow.err"
     else
       cd "$ROOT" || exit 2
-      STACK_NOTE="scripts/factory-stack.sh --list failed on the default branch: no stack commands are allowed"
+      STACK_NOTE="${STACK_NOTE:+$STACK_NOTE; }scripts/factory-allowlist.sh failed on the default branch: no stack or cargo commands are allowed"; STACK_ALLOW=()
     fi
   fi
   [ -z "$STACK_NOTE" ] || echo "factory-run: stack: $STACK_NOTE" >&2
   for _c in ${ALLOW_CMDS[@]+"${ALLOW_CMDS[@]}"}; do stack_add "$_c"; done
 fi
 CLAUDE_TOOLS="Read,Edit,Write,Glob,Grep"
-git cat-file -e HEAD:Cargo.toml 2>/dev/null && CLAUDE_TOOLS="$CLAUDE_TOOLS,$CLAUDE_CARGO"
 for _e in ${STACK_ALLOW[@]+"${STACK_ALLOW[@]}"}; do CLAUDE_TOOLS="$CLAUDE_TOOLS,$_e"; done
 CLAUDE_TOOLS="$CLAUDE_TOOLS,$CLAUDE_GIT"
 CLAUDE_RO='Read,Glob,Grep'
@@ -313,7 +301,8 @@ case "$TOOL" in
     CMD=(claude -p --max-turns "$TURNS" --max-budget-usd "$USD" --permission-mode dontAsk --allowedTools "$tools" --output-format json);;
   codex)
     if [ "$PHASE" = plan ]; then sb=read-only; else sb=workspace-write; fi
-    CMD=(codex exec --sandbox "$sb" --cd "$ROOT" -);;
+    # --json: JSONL events on stdout, from which the usage (input/output tokens) and the final message are read
+    CMD=(codex exec --json --sandbox "$sb" --cd "$ROOT" -);;
   gemini)
     if [ "$PHASE" = plan ]; then am=plan; else am=auto_edit; fi
     CMD=(gemini --approval-mode "$am" -p "Follow the instructions on stdin.");;
@@ -474,7 +463,7 @@ fi
 
 # ---- record writer (used for the running marker and the final record)
 USAGE_NONE='{"tokens":null,"cost_usd":null,"turns":null,"note":"usage not reported by this tool; see docs/factory-run.md"}'
-DOCS="Per-task cost: claude reports total_cost_usd in its JSON result (recorded here); codex and gemini do not report cost to this runner, so use the vendor dashboard or usage export for the run window. See docs/factory-run.md."
+DOCS="Per-task cost: claude reports total_cost_usd in its JSON result (recorded here); codex reports tokens but not cost (codex exec --json), gemini reports neither to this runner, so use the vendor dashboard or usage export for the run window. See docs/factory-run.md."
 START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 OUTCOME=running; STATUS=blocked; BLOCKED="run in progress, or the runner was killed without cleanup"; END=""; RC=null; TIMED=0
 USAGE=$USAGE_NONE; USAGES=$PRIOR_USAGES; PLAN_JSON=$PLAN_OLD
@@ -590,6 +579,28 @@ if [ "$TOOL" = claude ] && jq -e 'type=="object" and has("result")' "$TMP/out" >
     if [ "$RC" != 0 ]; then USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool failed before reporting usage (non-zero exit, all counters zero); usage unknown"}'
     else USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool exited 0 but reported all-zero counters (zero tokens, zero cost); usage unknown"}'; fi
   fi
+elif [ "$TOOL" = codex ] && jq -Rn '[inputs | fromjson? | objects] | length > 0' "$TMP/out" 2>/dev/null | grep -qx true; then
+  # codex exec --json: JSONL events. Usage from turn.completed events (summed; input_tokens already includes cached input),
+  # else the last token_count event's running total. The final agent message becomes the result text (plan file).
+  # Anything missing or unparsable leaves the usage null with a note; this never fails the run.
+  CU=$(jq -cRn '[inputs | fromjson? | objects] as $e
+    | ([$e[] | (select(.type=="turn.completed" and (.usage|type)=="object") | .usage | select(((.input_tokens // 0)|type)=="number" and ((.output_tokens // 0)|type)=="number"))?]) as $t
+    | ([$e[] | ((.msg // .) | objects | select(.type=="token_count") | (.info.total_token_usage // .total_token_usage // empty) | objects
+        | select(((.input_tokens // 0)|type)=="number" and ((.output_tokens // 0)|type)=="number"))?] | last) as $tc
+    | (if ($t|length) > 0 then {i: ([$t[].input_tokens // 0] | add), o: ([$t[].output_tokens // 0] | add), turns: ($t|length)}
+       elif $tc != null then {i: ($tc.input_tokens // 0), o: ($tc.output_tokens // 0), turns: null}
+       else null end) as $u
+    | if $u == null or (($u.i + $u.o) == 0) then null
+      else {tokens: ($u.i + $u.o), input_tokens: $u.i, output_tokens: $u.o, cost_usd: null, turns: $u.turns,
+            note: "reported by codex exec --json; tokens = input + output (cached input is part of input); cost not reported, use the vendor dashboard"} end' "$TMP/out" 2>/dev/null) || CU=""
+  if [ -n "$CU" ] && [ "$CU" != null ] && printf '%s' "$CU" | jq -e 'type=="object"' >/dev/null 2>&1; then USAGE=$CU
+  elif [ "$RC" != 0 ]; then USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool failed before producing usage output; usage unknown"}'
+  else USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"codex exec --json reported no token usage; usage unknown, see docs/factory-run.md"}'; fi
+  CT=$(jq -Rrn '[inputs | fromjson? | objects
+      | (if .type=="item.completed" and (.item.type // "")=="agent_message" then (.item.text // empty)
+        elif (.msg.type // "")=="agent_message" then (.msg.message // empty)
+        else empty end)? | strings] | last // empty' "$TMP/out" 2>/dev/null) || CT=""
+  [ -z "$CT" ] || RESULT_TXT=$CT
 elif [ "$RC" != 0 ]; then
   USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool failed before producing usage output; usage unknown"}'
 fi

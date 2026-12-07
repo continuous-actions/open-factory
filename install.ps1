@@ -65,6 +65,8 @@ $oldLinks = New-Object System.Collections.Generic.List[string]
 $oldTools = ''
 $oldGitignore = ''   # created | appended | true (older installers) | false
 $oldSettingsMode = ''
+$oldIgnored = New-Object System.Collections.Generic.List[string]   # .gitignore lines the installer added
+$inIgnored = $false; $hasIgnored = $false
 if (Test-Path -LiteralPath $oldManifest -PathType Leaf) {
   foreach ($ml in [System.IO.File]::ReadAllText($oldManifest).Split("`n")) {
     $ml = $ml.TrimEnd("`r")
@@ -72,9 +74,14 @@ if (Test-Path -LiteralPath $oldManifest -PathType Leaf) {
     elseif ($ml -cmatch '^    "([^"]+:[a-z]+)",?$') { $oldLinks.Add($Matches[1]) }
     elseif ($ml -cmatch '^  "tools": "(.*)",$') { $oldTools = $Matches[1] }
     elseif ($ml -cmatch '^  "settings": "([a-z]*)",$') { $oldSettingsMode = $Matches[1] }
-    elseif ($ml -cmatch '^  "gitignore": "?([a-z]+)"?$') { $oldGitignore = $Matches[1] }
+    elseif ($ml -cmatch '^  "gitignore": "?([a-z]+)"?,?$') { $oldGitignore = $Matches[1] }
+    elseif ($ml -cmatch '^  "ignored": \[') { $inIgnored = $true; $hasIgnored = $true; if ($ml -cmatch '\]') { $inIgnored = $false } }
+    elseif ($inIgnored -and $ml -cmatch '^  \]') { $inIgnored = $false }
+    elseif ($inIgnored -and $ml -cmatch '^    "(.*?)",?$') { $oldIgnored.Add($Matches[1]) }
   }
 }
+# a manifest from before per-line records that says 'created' made the whole file, so it owns all five lines
+if (-not $hasIgnored -and $oldGitignore -ceq 'created') { foreach ($g in '.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/') { $oldIgnored.Add($g) } }
 function Get-Sha256([string]$path) { # hash with CR bytes removed, so a checkout with other line endings still matches
   $b = [System.IO.File]::ReadAllBytes($path)
   $l = New-Object 'System.Collections.Generic.List[byte]' $b.Length
@@ -213,8 +220,15 @@ if ($Uninstall) {
     Write-Host "unlinked $lf from the kit contract"
   }
   $gif = Join-Path $dst '.gitignore'
-  if (@('created', 'appended', 'true') -ccontains $oldGitignore -and (Test-Path -LiteralPath $gif -PathType Leaf) -and -not ((Get-Item -LiteralPath $gif -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Test-SafeWrite '.gitignore')) {
-    Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $_.TrimEnd("`r") -cne '.claude/settings.local.json' -and $_.TrimEnd("`r") -cne '.open-factory/audit/' -and $_.TrimEnd("`r") -cne '.open-factory/trust/' -and $_.TrimEnd("`r") -cne '.factory/lanes/' -and $_.TrimEnd("`r") -cne '.factory/runs/' })
+  if ($oldIgnored.Count -gt 0 -and (Test-Path -LiteralPath $gif -PathType Leaf) -and -not ((Get-Item -LiteralPath $gif -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Test-SafeWrite '.gitignore')) {
+    $drop = New-Object System.Collections.Generic.List[string]
+    foreach ($g in $oldIgnored) {
+      # local data written by the audit log and the runner stays ignored while it is on disk
+      $dir = $(if ($g -ceq '.open-factory/audit/') { '.open-factory/audit' } elseif ($g -ceq '.factory/runs/') { '.factory/runs' } else { '' })
+      if ($dir -and (Test-Path -LiteralPath (Join-Path $dst $dir) -PathType Container)) { Write-Host "kept $g in .gitignore: $dir still holds local data"; continue }
+      $drop.Add($g)
+    }
+    Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $drop -cnotcontains $_.TrimEnd("`r") })
     if ($oldGitignore -ceq 'created' -and (Get-Item -LiteralPath $gif -Force).Length -eq 0) { Remove-Item -LiteralPath $gif -Force; Write-Host 'removed empty .gitignore' }
   }
   Remove-Item -LiteralPath $oldManifest -Force
@@ -226,6 +240,7 @@ if ($Uninstall) {
 }
 $newEntries = [System.Collections.Hashtable]::new($ordinal)
 $newLinks = New-Object System.Collections.Generic.List[string]
+$script:giAdded = New-Object System.Collections.Generic.List[string]
 $script:giState = ''   # created: the installer made .gitignore; appended: it added a line to yours
 $script:settingsMode = ''
 
@@ -253,8 +268,18 @@ $rustOnly = @('.claude/agents/rust-specialist.md', '.claude/agents/wasm-speciali
   'rules-src/rust.md', 'rules-src/wasm-core.md', '.cursor/rules/rust.mdc', '.cursor/rules/wasm-core.mdc',
   '.github/instructions/rust.instructions.md', '.github/instructions/wasm-core.instructions.md')
 $skipRust = $false; $skippedRust = 0; $otherStacks = ''
+# any Cargo.toml in directories 0-3 levels deep (a Tauri app keeps src-tauri/Cargo.toml under a package.json root); node_modules, target and .git are not searched
+function Test-AnyCargo([string]$dir, [int]$depth = 0) {
+  if (Test-Path -LiteralPath (Join-Path $dir 'Cargo.toml') -PathType Leaf) { return $true }
+  if ($depth -ge 3) { return $false }
+  foreach ($d in @(Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue)) {
+    if (@('node_modules', 'target', '.git') -ccontains $d.Name -or ($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
+    if (Test-AnyCargo $d.FullName ($depth + 1)) { return $true }
+  }
+  return $false
+}
 $stackScript = Join-Path $src 'scripts\factory-stack.sh'
-if (-not $WithRust -and -not (Test-Path -LiteralPath (Join-Path $dst 'Cargo.toml')) -and (Test-Path -LiteralPath $stackScript -PathType Leaf) -and (Get-Command bash -ErrorAction SilentlyContinue)) {
+if (-not $WithRust -and -not (Test-AnyCargo $dst) -and (Test-Path -LiteralPath $stackScript -PathType Leaf) -and (Get-Command bash -ErrorAction SilentlyContinue)) {
   # same detection as `factory-stack.sh --list` (read-only: it only looks at root files); custom rows come from stack.conf, not detection
   $prevLoc = Get-Location
   try {
@@ -512,8 +537,13 @@ if ($useClaude) {
   foreach ($d in 'agents', 'skills', 'hooks', 'rules') { Copy-Tree ".claude\$d" ".claude\$d" }
   if (Test-SafeWrite '.gitignore') {
     $giExisted = Test-Path -LiteralPath (Join-Path $dst '.gitignore')
-    if (Add-Line (Join-Path $dst '.gitignore') '.claude/settings.local.json') { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
-    foreach ($g in '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/') { [void](Add-Line (Join-Path $dst '.gitignore') $g) }
+    # only the lines the installer itself adds are recorded (and removed on uninstall)
+    foreach ($g in '.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/') {
+      if (Add-Line (Join-Path $dst '.gitignore') $g) {
+        $script:giAdded.Add($g)
+        if ($g -ceq '.claude/settings.local.json') { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
+      }
+    }
   } else { Block-Write '.gitignore' }
 }
 if ($sel -contains 'codex')   { Copy-Tree 'dist\codex\.codex' '.codex' }
@@ -570,7 +600,14 @@ if (Test-SafeWrite $manifestRel) {
   }
   $gs = $script:giState
   if (-not $gs) { if ($oldGitignore -ceq 'created') { $gs = 'created' } elseif ($oldGitignore -ceq 'appended' -or $oldGitignore -ceq 'true') { $gs = 'appended' } }
-  $m.Add("  `"gitignore`": $(if ($gs) { '"' + $gs + '"' } else { 'false' })")
+  $m.Add("  `"gitignore`": $(if ($gs) { '"' + $gs + '"' } else { 'false' }),")
+  $ig = [string[]]@(@($script:giAdded) + @($oldIgnored) | Sort-Object -Unique -CaseSensitive)
+  if ($ig.Count -eq 0) { $m.Add('  "ignored": []') }
+  else {
+    $m.Add('  "ignored": [')
+    for ($i = 0; $i -lt $ig.Count; $i++) { $m.Add("    `"$($ig[$i])`"" + $(if ($i -lt $ig.Count - 1) { ',' } else { '' })) }
+    $m.Add('  ]')
+  }
   $m.Add('}')
   Write-LinesLf (Join-Path $dst '.open-factory\manifest.json') $m.ToArray()
 }

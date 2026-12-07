@@ -16,7 +16,7 @@ git clone https://github.com/continuous-actions/open-factory
 ./open-factory/install.sh --tool auto /path/to/your/project
 ```
 
-The installer detects your stack. In a project with no `Cargo.toml` and another stack detected, it skips the Rust-only agents (`rust-specialist`, `wasm-specialist`) and rules (`rust`, `wasm-core`) and says so; `--with-rust` installs them anyway. It also creates `.factory/stack.conf` when the kit supports that, and adds `.factory/lanes/`, `.factory/runs/` and `.open-factory/audit/` to `.gitignore`. `scripts/safe-merge.sh`, a guarded PR merge used by `land-pr`, is installed too.
+The installer detects your stack. In a project with no `Cargo.toml` (searched up to three folders deep, so a Tauri `src-tauri/Cargo.toml` counts) and another stack detected, it skips the Rust-only agents (`rust-specialist`, `wasm-specialist`) and rules (`rust`, `wasm-core`) and says so; `--with-rust` installs them anyway. It also creates `.factory/stack.conf` when the kit supports that, and adds `.factory/lanes/`, `.factory/runs/` and `.open-factory/audit/` to `.gitignore`. `scripts/safe-merge.sh`, a guarded PR merge used by `land-pr`, is installed too.
 
 ### Example: Node
 ```bash
@@ -89,5 +89,5 @@ Next: [How it works](how-it-works.md), then [Running unattended](unattended.md) 
 ## Update and uninstall
 The installer records what it wrote in `.open-factory/manifest.json` (kit version, tools, SHA-256 of each file). Commit it.
 - **Update:** pull a newer kit and re-run the same command. Files you have not touched are updated; files you edited are kept and the kit's version is written beside them as `*.factory-new`.
-- **Uninstall:** `install.sh --uninstall [dir]` (or `install.ps1 -Uninstall`). It removes only files that still match the manifest, restores your original `.claude/settings.json` from its backup, and removes the contract pointer and `.gitignore` line it added. Files you changed stay, and so do the hook guards a modified hook config still runs.
+- **Uninstall:** `install.sh --uninstall [dir]` (or `install.ps1 -Uninstall`). It removes only files that still match the manifest, restores your original `.claude/settings.json` from its backup, and removes the contract pointer and the `.gitignore` lines it added (lines you already had stay, and `.open-factory/audit/` and `.factory/runs/` stay while those folders hold data). Files you changed stay, and so do the hook guards a modified hook config still runs.
 - **Issue-to-PR workflow:** `--workflow` / `-Workflow` installs it; see `docs/issue-to-pr.md`.

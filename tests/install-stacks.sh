@@ -79,4 +79,41 @@ mk noinit; echo '{"scripts":{"lint":"x"}}' > "$T/noinit/package.json"
 sed 's/--init/--nope/g' "$k/scripts/factory-stack.sh" > "$T/fs.sh"; cp "$k/scripts/factory-stack.sh" "$T/fs.orig"; cp "$T/fs.sh" "$k/scripts/factory-stack.sh"
 inst --tool claude "$T/noinit" && [ ! -e "$T/noinit/.factory/stack.conf" ] && ok "no --init flag: skipped silently" || bad "no --init flag: skipped silently"
 cp "$T/fs.orig" "$k/scripts/factory-stack.sh"
+# Tauri layout: root package.json plus src-tauri/Cargo.toml keeps the Rust agents and rules; Cargo.toml only under node_modules or target does not
+mk tauri; echo '{"scripts":{"lint":"x"}}' > "$T/tauri/package.json"; mkdir -p "$T/tauri/src-tauri"; printf '[package]\nname="x"\n' > "$T/tauri/src-tauri/Cargo.toml"
+inst --tool claude "$T/tauri"
+all=1; for f in $RUST; do [ -e "$T/tauri/$f" ] || all=0; done
+[ "$all" = 1 ] && ok "tauri (src-tauri/Cargo.toml): rust kept" || bad "tauri (src-tauri/Cargo.toml): rust kept"
+mk nm; echo '{"scripts":{"lint":"x"}}' > "$T/nm/package.json"; mkdir -p "$T/nm/node_modules/pkg" "$T/nm/target"; printf '[package]\n' > "$T/nm/node_modules/pkg/Cargo.toml"; printf '[package]\n' > "$T/nm/target/Cargo.toml"
+inst --tool claude "$T/nm"
+[ ! -e "$T/nm/.claude/rules/rust.md" ] && ok "Cargo.toml in node_modules/target is ignored" || bad "Cargo.toml in node_modules/target is ignored"
+
+# a planted ./jq in the target never runs during stack detection (installer started elsewhere, PATH holds "." and an empty entry)
+mk plant; echo '{"scripts":{"lint":"x"}}' > "$T/plant/package.json"
+printf '#!/bin/sh\ntouch "%s/PWNED"\n' "$T" > "$T/plant/jq"; cp "$T/plant/jq" "$T/plant/git"; chmod +x "$T/plant/jq" "$T/plant/git"
+(cd "$T" && PATH=".::$PATH" bash "$k/install.sh" --tool claude "$T/plant" >/dev/null 2>&1)
+[ ! -e "$T/PWNED" ] && ok "planted ./jq does not run" || bad "planted ./jq ran"
+
+# .gitignore lines: only the ones the installer added are recorded and removed
+L5='.claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/'
+mk gi1; printf 'target/\n.factory/runs/\n.open-factory/audit/\n' > "$T/gi1/.gitignore"
+inst --tool claude "$T/gi1"
+grep -qxF '.factory/runs/' "$T/gi1/.open-factory/manifest.json" && bad "gi: user's own line recorded" || ok "gi: user's own lines not recorded"
+grep -qxF '.factory/lanes/' "$T/gi1/.gitignore" || bad "gi: installer line missing"
+bash "$k/install.sh" --uninstall "$T/gi1" >/dev/null 2>&1
+{ grep -qxF 'target/' "$T/gi1/.gitignore" && grep -qxF '.factory/runs/' "$T/gi1/.gitignore" && grep -qxF '.open-factory/audit/' "$T/gi1/.gitignore"; } && ok "gi: uninstall keeps lines the user had" || bad "gi: uninstall keeps lines the user had"
+{ grep -qxF '.factory/lanes/' "$T/gi1/.gitignore" || grep -qxF '.claude/settings.local.json' "$T/gi1/.gitignore"; } && bad "gi: uninstall left installer lines" || ok "gi: uninstall removes the lines it added"
+
+mk gi2; printf 'target/\n' > "$T/gi2/.gitignore"
+inst --tool claude "$T/gi2"; inst --tool claude "$T/gi2"   # a reinstall must not forget what it added
+bash "$k/install.sh" --uninstall "$T/gi2" >/dev/null 2>&1
+n=0; for g in $L5; do grep -qxF "$g" "$T/gi2/.gitignore" && n=$((n+1)); done
+[ "$n" = 0 ] && grep -qxF 'target/' "$T/gi2/.gitignore" && ok "gi: user had none, all five removed after reinstall" || bad "gi: user had none, all five removed ($n left)"
+
+mk gi3; inst --tool claude "$T/gi3"
+mkdir -p "$T/gi3/.open-factory/audit" "$T/gi3/.factory/runs"; echo x > "$T/gi3/.open-factory/audit/log"; echo x > "$T/gi3/.factory/runs/r"
+bash "$k/install.sh" --uninstall "$T/gi3" >"$T/out" 2>&1
+{ grep -qxF '.open-factory/audit/' "$T/gi3/.gitignore" && grep -qxF '.factory/runs/' "$T/gi3/.gitignore"; } && ok "gi: data on disk keeps its ignore lines" || bad "gi: data on disk keeps its ignore lines"
+grep -qxF '.factory/lanes/' "$T/gi3/.gitignore" && bad "gi: lanes line should go" || ok "gi: other lines removed"
+grep -q 'kept .factory/runs/' "$T/out" && ok "gi: says why it kept them" || bad "gi: says why it kept them"
 exit $fail

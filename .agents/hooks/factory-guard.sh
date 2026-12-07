@@ -134,7 +134,9 @@ case "$check" in
     script=fmt-check.sh; [ "$check" = stack ] && script=stack-check.sh
     if [ "$check" = stack ] && [ ! -f "$hd/$script" ]; then echo "factory-guard: $script not found (looked in $hd); end-of-turn $check check skipped" >&2; exit 0; fi
     active=$(printf '%s' "$in" | jq -r '(.stop_hook_active // ((.loop_count // 0) > 0)) | tostring' 2>/dev/null)
-    msg=$(printf '{"stop_hook_active":%s}' "${active:-false}" | bash "$hd/$script" 2>&1 >/dev/null) && exit 0
+    msg=$(printf '{"stop_hook_active":%s}' "${active:-false}" | bash "$hd/$script" 2>&1 >/dev/null); rc=$?
+    # only exit 2 means "block"; 0 or any other code (a crash, a refusal) is reported on stderr and never blocks
+    if [ "$rc" != 2 ]; then [ -n "$msg" ] && printf '%s\n' "$msg" >&2; exit 0; fi
     [ -n "$msg" ] || exit 0
     if [ "$tool" = cursor ]; then
       printf '{"followup_message":%s}\n' "$(json_str "$msg")"; exit 0

@@ -2,7 +2,8 @@
 # Stop: when Rust files changed, require `cargo fmt --check` to pass (exit 2 returns stderr to Claude).
 # Diff-aware: only formatting hunks on lines changed since HEAD (or in untracked files) block; OPEN_FACTORY_FULL_SCAN=1 checks whole changed files.
 # Also runs `cargo test` (scoped to the crates whose files changed) by default.
-# OPEN_FACTORY_STOP_CHECKS is a space separated list: default "test"; add clippy ("test clippy"); "" or "none" opts out.
+# OPEN_FACTORY_STOP_CHECKS is a space separated list shared with stack-check.sh: default "test stack"; add clippy ("test stack clippy");
+#   a list without "test" skips the tests here; "" or "none" opts out of both hooks' extra checks.
 # OPEN_FACTORY_STOP_TIMEOUT (seconds, default 300): a test run that takes longer is reported but never blocks.
 command -v jq >/dev/null || { echo "open-factory hook: jq is missing, so the Stop-time fmt check did not run" >&2; exit 0; }
 in=$(cat)

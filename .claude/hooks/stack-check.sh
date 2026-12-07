@@ -16,8 +16,13 @@
 # (origin/HEAD, else origin/main or origin/master; with no origin, a local main or master that is not the current
 # branch), extracted with `git show` into a private temp dir, and the conf copy is passed with --config, so the
 # working-tree (or branch-committed) stack.conf is never read. An edited, committed, deleted or skip-worktree'd copy of
-# either is never what runs. Working directly on a local-only main/master (no other base): the HEAD commit's copy runs,
-# against uncommitted changes only, and a systemMessage says the protection is weaker. No commit at all: it refuses.
+# either is never what runs. No commit at all: it refuses.
+# Without an origin the base is weaker, because an agent can move a local branch (git branch -f main HEAD) or commit on it:
+# with a local main/master base, and when working directly on a local-only main/master (the HEAD commit's copy runs,
+# against uncommitted changes only), a systemMessage says the protection is weaker, and an EMPTY --config is passed, so
+# custom stack.conf rows are ignored and only factory-stack.sh's built-in detection runs. For strong protection, have an
+# origin, or deny writes to .git/refs and .factory in the sandbox (denyWrite). In the HEAD-copy mode a stop with nothing
+# uncommitted but stack files in the last commit reports that those committed changes were not checked.
 # Non-blocking reports go to stderr and, for Claude Code, as {"systemMessage": ...} on stdout.
 # Retry bound as in fmt-check.sh: after 3 blocks in a row (stop_hook_active) the agent is let stop. Each hook keeps its own
 # counter, so failures that alternate between this hook and fmt-check.sh are bounded per hook (at most 3 blocks each).
@@ -63,6 +68,32 @@ if T rev-parse --verify -q HEAD >/dev/null 2>&1; then
 fi
 deflabel=${def#refs/remotes/}; deflabel=${deflabel#refs/heads/}
 base=""; [ -n "$def" ] && base=$(T merge-base HEAD "$def" 2>/dev/null)
+localbase=0; case "$def" in refs/heads/*|HEAD) localbase=1;; esac
+stackfile() { # stackfile <path>: set st to the stack (node, python, go, java) a changed path belongs to, else empty
+  st=""
+  case "$1" in
+    */node_modules/*|node_modules/*|*/.venv/*|.venv/*|*/vendor/*|vendor/*|*/dist/*|dist/*|*/build/*|build/*|*/target/*|target/*) return 0;;
+  esac
+  case "${1##*/}" in
+    *.ts|*.tsx|*.mts|*.cts|*.js|*.jsx|*.mjs|*.cjs|*.vue|*.svelte|package.json|tsconfig*.json) st=node;;
+    *.py|*.pyi|pyproject.toml|setup.cfg|requirements*.txt) st=python;;
+    *.go|go.mod) st=go;;
+    *.java|*.kt|*.kts|*.groovy|pom.xml) st=java;;
+  esac; }
+headnote="no default branch to compare with (no origin/HEAD, origin/main or origin/master, and no local main or master other than the current branch), so the stack check ran the copy of scripts/factory-stack.sh committed at HEAD with built-in detection only (custom .factory/stack.conf rows ignored): weaker tamper protection than a reviewed default-branch copy, and only uncommitted changes are checked. "
+# headcommitted: in the HEAD-copy mode, did the last commit touch stack source? Then a stop with nothing (stack-related)
+# uncommitted is reported, not silent: the committed changes were never checked.
+headcommitted() {
+  [ "$headonly" = 1 ] || return 0
+  T cat-file -e "HEAD:${pre}scripts/factory-stack.sh" 2>/dev/null || return 0   # not installed: stay quiet
+  local f
+  while IFS= read -r -d '' f; do
+    stackfile "$f"
+    if [ -n "$st" ]; then
+      report "${headnote}The last commit (${f}, ...) changed stack source that this check never saw; run bash scripts/factory-stack.sh --run --quick --no-rust yourself and report the result."
+    fi
+  done < <(T diff-tree --no-commit-id --name-only -r -z --root HEAD 2>/dev/null)
+  return 0; }
 
 # Changed paths (relative to the repo top), NUL separated so no file name can split or inject: the working tree against
 # the base (so commits made on this branch still count), else against HEAD when there is no base yet.
@@ -81,24 +112,15 @@ else   # no commit yet: everything is new
   while IFS= read -r -d '' f; do changed+=("$f"); done < <(T ls-files -z 2>/dev/null)
 fi
 while IFS= read -r -d '' f; do changed+=("$f"); done < <(T ls-files -z --others --exclude-standard 2>/dev/null)
-[ "${#changed[@]}" -gt 0 ] || exit 0
+[ "${#changed[@]}" -gt 0 ] || { headcommitted; exit 0; }
 
 # Which stacks have changed source? (extensions and manifests per stack; Rust files are fmt-check.sh's job)
 want=""
 addw() { case " $want " in *" $1 "*) ;; *) want="$want $1";; esac; }
 for f in "${changed[@]}"; do
-  case "$f" in
-    */node_modules/*|node_modules/*|*/.venv/*|.venv/*|*/vendor/*|vendor/*|*/dist/*|dist/*|*/build/*|build/*|*/target/*|target/*) continue;;
-  esac
-  b=${f##*/}
-  case "$b" in
-    *.ts|*.tsx|*.mts|*.cts|*.js|*.jsx|*.mjs|*.cjs|*.vue|*.svelte|package.json|tsconfig*.json) addw node;;
-    *.py|*.pyi|pyproject.toml|setup.cfg|requirements*.txt) addw python;;
-    *.go|go.mod) addw go;;
-    *.java|*.kt|*.kts|*.groovy|pom.xml) addw java;;
-  esac
+  stackfile "$f"; [ -n "$st" ] && addw "$st"
 done
-[ -n "$want" ] || exit 0
+[ -n "$want" ] || { headcommitted; exit 0; }
 
 # The reviewed copy: scripts/factory-stack.sh and .factory/stack.conf from the base.
 S="${pre}scripts/factory-stack.sh"; C="${pre}.factory/stack.conf"
@@ -110,7 +132,10 @@ fi
 [ -n "$base" ] || report "stack check not run: HEAD has no merge-base with $deflabel, so there is no reviewed copy of scripts/factory-stack.sh to run."
 smode=$(mode_at "$base" "$S")
 note=""
-[ "$headonly" = 1 ] && note="no default branch to compare with (no origin/HEAD, origin/main or origin/master, and no local main or master other than the current branch), so the stack check ran the copy of scripts/factory-stack.sh and .factory/stack.conf committed at HEAD: weaker tamper protection than a reviewed default-branch copy, and only uncommitted changes are checked. "
+if [ "$headonly" = 1 ]; then note=$headnote
+elif [ "$localbase" = 1 ]; then
+  note="no origin, so the stack check compared with the local $deflabel branch and ran its copy of scripts/factory-stack.sh with built-in detection only (custom .factory/stack.conf rows ignored): weaker tamper protection, because a local branch can be moved (git branch -f $deflabel HEAD). Add an origin, or deny writes to .git/refs and .factory in the sandbox, for strong protection. "
+fi
 case "$smode" in
   100644|100755) ;;
   '') [ -e scripts/factory-stack.sh ] || [ -L scripts/factory-stack.sh ] || exit 0   # not installed anywhere: nothing to do
@@ -125,6 +150,7 @@ T show "$base:$S" > "$priv/factory-stack.sh" 2>/dev/null || report "stack check 
 # The base copy of .factory/stack.conf (an empty file when the base has none) goes to --config, so the working tree's
 # stack.conf is never read: editing, adding or deleting it on the branch changes nothing until it is merged.
 cmode=$(mode_at "$base" "$C")
+[ "$localbase" = 1 ] && cmode=''   # no origin: a movable local base, so its custom rows are not trusted (empty --config)
 case "$cmode" in
   '') : > "$priv/stack.conf" || report "stack check not run: could not write the private config copy.";;
   100644|100755) T show "$base:$C" > "$priv/stack.conf" 2>/dev/null || report "stack check not run: could not extract .factory/stack.conf from ${base:0:12}.";;

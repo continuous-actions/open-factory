@@ -601,7 +601,9 @@ if (Test-SafeWrite $manifestRel) {
   $gs = $script:giState
   if (-not $gs) { if ($oldGitignore -ceq 'created') { $gs = 'created' } elseif ($oldGitignore -ceq 'appended' -or $oldGitignore -ceq 'true') { $gs = 'appended' } }
   $m.Add("  `"gitignore`": $(if ($gs) { '"' + $gs + '"' } else { 'false' }),")
-  $ig = [string[]]@(@($script:giAdded) + @($oldIgnored) | Sort-Object -Unique -CaseSensitive)
+  # ordinal sort, matching LC_ALL=C sort -u in install.sh (Sort-Object is culture-aware even with -CaseSensitive)
+  $ig = [string[]]@(@(@($script:giAdded) + @($oldIgnored)) | Where-Object { $_ } | Select-Object -Unique)   # case-sensitive
+  [System.Array]::Sort($ig, $ordinal)
   if ($ig.Count -eq 0) { $m.Add('  "ignored": []') }
   else {
     $m.Add('  "ignored": [')

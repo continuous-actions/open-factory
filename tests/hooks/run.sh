@@ -185,9 +185,35 @@ for cmd in "env" "env | grep TOKEN" "env|sort" "printenv" "printenv | grep -i ke
   t "bash blocks env dump: $cmd" $S "$(bj "$cmd")" 2 "environment variables"
 done
 for cmd in "env FOO=1 cargo test" "env -u X npm test" "/usr/bin/env python3 -V" "printenv PATH" "printenv HOME SHELL" "grep -rn printenv docs" "grep -n 'env | grep' README.md" "git commit -m 'document env and printenv'" \
-           "export FOO=1" "export PATH=\$PATH:/x" "set -euo pipefail" "set -x" "declare -a arr" "declare -f" "npm run env" "cargo test env" "cat .npmrc" "cat web/.npmrc" "git config user.name" "kubectl config view --minify" "cat docs/kube/config.md" "cat ~/.kube/config.example" "echo '#!/usr/bin/env bash' > x.sh"; do
+           "export FOO=1" "export PATH=\$PATH:/x" "set -euo pipefail" "set -e" "set -x" "declare -a arr" "declare -f" "npm run envcheck" "npm run env -- --help" "cargo test env" "cat .npmrc" "cat web/.npmrc" "git config user.name" "kubectl config view --minify" "cat docs/kube/config.md" "cat ~/.kube/config.example" "echo '#!/usr/bin/env bash' > x.sh"; do
   t "bash allows: $cmd" $S "$(bj "$cmd")" 0
 done
+# round-5 review: $HOME spellings and path normalisation, /proc/<pid>/environ, gcloud words split by @, credential printers
+for cmd in 'cat "$HOME"/.npmrc' 'cat ${HOME}/.npmrc' 'cat "${HOME}/.npmrc"' 'cat "$HOME/.npmrc"' 'cat ~/./.npmrc' 'cat /home/u//.npmrc' 'cat /home/u/../u/.npmrc' \
+           'cat /proc/$$/environ' 'cat /proc/$PPID/environ' 'xxd "/proc/$$/environ"' 'cat ~/.config/gcloud/legacy_credentials/me@x.com/adc.json' 'ls ~/.config/gcloud'; do
+  t "bash blocks: $cmd" $S "$(bj "$cmd")" 2 "off-limits"
+done
+for cmd in "kubectl config view --raw" "kubectl config view --minify --raw" "gh auth token" "gh auth status --show-token" "gh auth status -t" \
+           "gcloud auth print-access-token" "gcloud auth application-default print-access-token" "gcloud --project p auth print-identity-token"; do
+  t "bash blocks credential printer: $cmd" $S "$(bj "$cmd")" 2 "prints a credential"
+done
+for cmd in "declare" "typeset" "npm run env" "npm run-script env" "yarn run env"; do
+  t "bash blocks env dump: $cmd" $S "$(bj "$cmd")" 2 "environment variables"
+done
+t "env-dump block names the --body-file way out" $S "$(bj 'gh pr create --title t --body "fix; env"')" 2 "body-file"
+for cmd in 'cat "$PWD/.npmrc"' 'cat /home/u/proj/.npmrc' 'cat ~/../u/proj/.npmrc' 'echo $HOMEDIR/.npmrc' 'kubectl config view' 'gh auth status' 'gcloud auth list' \
+           'gh pr create --title "gh auth token docs"' 'cat proc/x/environment.md' 'env FOO=1 cmd'; do
+  t "bash allows: $cmd" $S "$(bj "$cmd")" 0
+done
+gj() { jq -cn --arg p "$1" --arg g "$2" '{tool_name:"Grep",tool_input:({pattern:"x",path:$p,glob:$g} | with_entries(select(.value != "")))}'; }
+for pg in "/home/u/.kube|" "/home/u/.docker|" "/home/u/.config/gcloud|" "/home/u/.aws|" "/home/u/./.kube|" "/home/u|config.json" "/home/u|**/.npmrc" "/home/u/.docker|config.json" \
+          "/home/u|.docker/config.json" "/home/u/.config|*.db" "/home/u|{.npmrc,x}" "/|**/credentials" "~|.npmrc"; do
+  t "Grep blocks credential dir or path+glob: $pg" $S "$(gj "${pg%%|*}" "${pg#*|}")" 2 "off-limits|credential"
+done
+for pg in "/home/u/proj|**/*.rs" "/home/u/proj/.docker|" "/home/u/proj|config.json" "/home/u|**/*.rs" "/p/src|*.ts"; do
+  t "Grep allows: $pg" $S "$(gj "${pg%%|*}" "${pg#*|}")" 0
+done
+
 # follow-up gaps
 mkfx() { printf '%b' "$2" > "$FX/$1"; }
 mkfx oneline_mod.rs '#[cfg(test)] mod t { fn p() { a.unwrap(); } } fn prod() { y.unwrap(); }\n'
@@ -566,14 +592,26 @@ STUB
   ( cd "$sp" && git stash -q && git checkout -q -b feat && git stash pop -q && gc commit -qam "feat work" ) >/dev/null 2>&1
   [ -z "$(cd "$sp" && git status --porcelain)" ] && ok "stack: (setup) feature commit on a local-only repo" || bad "stack: local feat setup" "$(cd "$sp" && git status --porcelain)"
   sck "stack: no origin, feature branch: a change committed since local main blocks" 2 "stack checks failed on files you changed \(first: src/app.ts" "$sp" "" STUB_FAIL=1
-  ! grep -q "committed at HEAD" "$SOUT" && ! printf '%s' "$err" | grep -q "committed at HEAD" && ok "stack: a local main base gives no weaker-copy note" || bad "stack: local main note" "$err"
+  ! printf '%s' "$err" | grep -q "committed at HEAD" && printf '%s' "$err" | grep -q "local main branch.*weaker tamper protection.*git branch -f main HEAD" && ok "stack: a local main base gives the local-base weaker-protection note" || bad "stack: local main note" "$err"
+  sck "stack: no origin, feature branch: a pass still shows the local-base note" 0 "weaker tamper protection" "$sp"
+  sysm "stack: the local-base note is a systemMessage" "local main branch.*denyWrite|local main branch.*deny writes to .git/refs"
   ( cd "$sp" && printf '#!/usr/bin/env bash\nexit 0\n' > scripts/factory-stack.sh && gc commit -qm weaken -- scripts ) >/dev/null 2>&1
   sck "stack: no origin, feature branch: a weakened factory-stack.sh committed on the branch is not what runs" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
   ( cd "$sp" && git checkout -q main && git branch -qD feat && git branch -qm master 2>/dev/null; git checkout -q -b feat2 ) >/dev/null 2>&1
   printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
   sck "stack: no origin, a local master (not current) is the base too" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
-  printf '%s' "$err" | grep -q "committed at HEAD" && bad "stack: local master note" "$err" || ok "stack: a local master base gives no weaker-copy note"
+  ! printf '%s' "$err" | grep -q "committed at HEAD" && printf '%s' "$err" | grep -q "local master branch" && ok "stack: a local master base gives the local-base note" || bad "stack: local master note" "$err"
+  # finding 6: with no origin an agent can move the base (git branch -f master HEAD); custom stack.conf rows are ignored
+  ( cd "$sp" && mkdir -p .factory && printf 'node-lint=true\n' > .factory/stack.conf && git add .factory && gc commit -qm conf && git branch -f master HEAD ) >/dev/null 2>&1
+  sck "stack: no origin, base moved to a commit with a weakening stack.conf: the conf is ignored (still blocks)" 2 "stack checks failed.*weaker tamper protection" "$sp" "" STUB_FAIL=1
+  grep -q 'npm run lint' "$SLOG" && ok "stack: no origin: the real lint ran, not the custom row" || bad "stack: local conf ignored" "$(cat "$SLOG")"
+  ( cd "$sp" && git reset -q --hard HEAD~1 && git branch -f master HEAD ) >/dev/null 2>&1; printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
   ( cd "$sp" && git checkout -q -- src && git checkout -q master && git branch -qD feat2 && git branch -qm main ) >/dev/null 2>&1
+  # finding 7: on a local-only main (HEAD-copy mode) a commit of stack source before stopping is reported, not silent
+  printf 'export const a = 1;\nconst y = 3;\n' > "$sp/src/app.ts"; ( cd "$sp" && gc commit -qam "commit before stop" ) >/dev/null 2>&1
+  sck "stack: no origin, on local main, committed TS change and clean tree: reported, not silent" 0 "never saw" "$sp" "" STUB_FAIL=1
+  sysm "stack: the committed-but-unchecked note is a systemMessage" "src/app.ts.*never saw"
+  ( cd "$sp" && git reset -q --hard HEAD~1 ) >/dev/null 2>&1
   printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
   snc="$tmp/snc"; mkdir -p "$snc/scripts" "$snc/src"; cp "$ROOT/scripts/factory-stack.sh" "$snc/scripts/"; printf '{"scripts":{"lint":"eslint ."}}\n' > "$snc/package.json"; printf 'export const a = 1;\n' > "$snc/src/app.ts"
   ( cd "$snc" && git init -q . ) >/dev/null 2>&1
@@ -853,6 +891,9 @@ fc --all --max-allow 0; [ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'exceed'
 fc --bogus;    [ "$rc" = 1 ] && ok "factory-check rejects unknown options" || bad "factory-check bogus option" "rc=$rc"
 fc --all --max-allow 0; printf '%s' "$fcout" | grep -q 'in plain words:' && ok "factory-check prints a plain-English hint after a FAIL" || bad "factory-check FAIL hint" "$fcout"
 fc --all;      ! printf '%s' "$fcout" | grep -q 'in plain words:' && ok "factory-check prints no FAIL hint when it passes" || bad "factory-check hint on pass" "$fcout"
+fce="$tmp/fcempty"; mkdir -p "$fce/scripts" "$fce/.claude"; cp "$FC" "$fce/scripts/"; cp -R "$H" "$fce/.claude/hooks"; ( cd "$fce" && git init -q . ) >/dev/null 2>&1
+fcout=$(cd "$fce" && bash scripts/factory-check.sh --all --require-checks 2>&1); rc=$?
+[ "$rc" = 1 ] && printf '%s' "$fcout" | grep -q 'needs at least one real check' && ! printf '%s' "$fcout" | grep -q 'found a problem' && ok "factory-check --require-checks with nothing checked prints the specific hint, not the generic one" || bad "factory-check require-checks hint" "rc=$rc $fcout"
 fcn="$tmp/fcn"; mkdir -p "$fcn"; ( cd "$fcn" && git init -q . && printf 'print(1)\n' > app.py && git add -A ) >/dev/null 2>&1
 fcnout=$(cd "$fcn" && bash "$FC" --all 2>&1)
 ! printf '%s' "$fcnout" | grep -Eq 'panic scan|Rust file|allow-panic markers|cargo checks' && ok "factory-check prints no Rust lines in a repo without Rust files" || bad "factory-check Rust lines in a non-Rust repo" "$fcnout"

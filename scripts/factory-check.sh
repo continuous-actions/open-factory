@@ -42,7 +42,7 @@ for d in "$here/../.claude/hooks" "$here/../.agents/hooks" "$PWD/.claude/hooks" 
 [ -n "$hd" ] || { echo "factory-check: rust-panic-check.sh not found (install the kit first)" >&2; exit 1; }
 root=$PWD   # the project is the directory you run from (a subdirectory of a repo works)
 export CLAUDE_PROJECT_DIR="$root"
-fail=0; ran=0; stkmissing=0
+fail=0; ran=0; stkmissing=0; reqfail=0   # reqfail: --require-checks found that nothing (or no stack check) ran
 unset OPEN_FACTORY_FULL_SCAN OPEN_FACTORY_DIFF_BASE   # never inherit scan scope from the caller
 # The agent hook only flags changed lines (so old code never blocks an agent). As a gate, --all means everything,
 # --changed means lines changed since the base, --staged means lines changed since HEAD.
@@ -115,7 +115,7 @@ if [ -f "$stk" ]; then
 else
   stkmissing=1
   echo "factory-check: WARNING stack checks skipped (scripts/factory-stack.sh not installed)" >&2
-  [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks: stack checks did not run)" >&2; fail=1; }
+  [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks: stack checks did not run)" >&2; reqfail=1; }
 fi
 [ -n "$qskip" ] && echo "factory-check: --quick skipped: $qskip"
 if [ -f scripts/factory-memory.py ] && [ -d .factory/memory ]; then
@@ -134,10 +134,13 @@ if [ "$ran" = 0 ]; then
       echo "then add lines like:   test=npm test    or    lint=ruff check .    or    web-test=cd web && npm test"
     fi
   fi
-  [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks)" >&2; fail=1; }
+  [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks)" >&2; reqfail=1; }
 elif [ "$fail" = 0 ] && [ "$stkmissing" = 0 ]; then echo "factory-check: ok"; fi
-if [ "$fail" != 0 ]; then
+if [ "$fail" != 0 ] || [ "$reqfail" != 0 ]; then
   echo "factory-check: FAILED" >&2
-  echo "factory-check: in plain words: at least one check above found a problem (look for FAIL or the tool's error lines); fix it, or ask your AI agent to fix it, then run this again." >&2
+  # the generic hint only when a check found a problem; a --require-checks "nothing ran" failure gets its own
+  [ "$fail" != 0 ] && echo "factory-check: in plain words: at least one check above found a problem (look for FAIL or the tool's error lines); fix it, or ask your AI agent to fix it, then run this again." >&2
+  [ "$reqfail" != 0 ] && echo "factory-check: in plain words: --require-checks needs at least one real check to run, and none (or no stack check) did. Install scripts/factory-stack.sh, add checks with bash scripts/factory-stack.sh --init, or run without --require-checks if this repo has nothing to check." >&2
+  fail=1
 fi
 exit "$fail"

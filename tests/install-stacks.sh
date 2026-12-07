@@ -98,7 +98,10 @@ printf '#!/bin/sh\ntouch "%s/PWNED"\n' "$T" > "$T/plant/jq"; cp "$T/plant/jq" "$
 L5='.claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ *.pyc'
 mk gi1; printf 'target/\n.factory/runs/\n.open-factory/audit/\n' > "$T/gi1/.gitignore"
 inst --tool claude "$T/gi1"
-grep -qxF '.factory/runs/' "$T/gi1/.open-factory/manifest.json" && bad "gi: user's own line recorded" || ok "gi: user's own lines not recorded"
+# the manifest is JSON (entries are quoted strings), so match the quoted entry; a -x line match on the raw file never fires
+gi1m="$T/gi1/.open-factory/manifest.json"
+if grep -qF '".factory/lanes/"' "$gi1m" && ! grep -qF '".factory/runs/"' "$gi1m" && ! grep -qF '".open-factory/audit/"' "$gi1m"; then
+  ok "gi: user's own lines not recorded"; else bad "gi: user's own line recorded (or installer line missing) in the manifest"; fi
 grep -qxF '.factory/lanes/' "$T/gi1/.gitignore" || bad "gi: installer line missing"
 { grep -qxF '__pycache__/' "$T/gi1/.gitignore" && grep -qxF '*.pyc' "$T/gi1/.gitignore"; } && ok "gi: Python bytecode is ignored" || bad "gi: __pycache__/ and *.pyc lines missing"
 bash "$k/install.sh" --uninstall "$T/gi1" >/dev/null 2>&1

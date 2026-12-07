@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # PreToolUse (Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Bash): block .env access and obvious secrets in written content.
-# Fails closed if jq is missing. Bash is checked best-effort by command words (cat .env, > .env, source .env, cat ~/.kube/config)
-# and for whole-environment dumps (env, printenv, export -p); variables, globs and scripts can still bypass it, so use a
-# sandbox for untrusted runs.
+# Fails closed if jq is missing. Bash is checked best-effort by command words (cat .env, > .env, source .env, cat ~/.kube/config,
+# cat "$HOME"/.npmrc, cat /proc/$$/environ), for whole-environment dumps (env, printenv, export -p, bare declare) and for
+# credential printers (gh auth token, gcloud auth print-access-token, kubectl config view --raw); other variables, globs and
+# scripts can still bypass it, so use a sandbox for untrusted runs. Paths are normalised (//, /./, ..) before matching.
 command -v jq >/dev/null || { echo "Blocked: open-factory secret guard requires jq." >&2; exit 2; }
 in=$(cat)
 f=$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // .tool_input.path // empty')
@@ -10,9 +11,41 @@ f=${f//\\//}   # Windows backslashes -> slashes
 # check_path <path>: exit 2 if it names a secret file (.env*, private keys, cloud and registry credentials: ~/.aws,
 # ~/.kube/config, ~/.docker/config.json, gcloud ADC and token stores, ~/.gradle/gradle.properties, ~/.npmrc, .pypirc,
 # /proc/*/environ)
+# norm_path <path>: sets np to the path with // collapsed and /./ and dir/.. segments removed (lexically, no symlinks), so
+# ~/./.npmrc, /home/u//.npmrc and /home/u/../u/.npmrc are judged as ~/.npmrc and /home/u/.npmrc. A leading ~ is kept.
+norm_path() {
+  local p=$1 lead="" seg n=0 i out=""
+  local -a st
+  case "$p" in /*) lead=/;; esac
+  local nf=1; case $- in *f*) nf=0;; esac
+  set -f; local IFS=/; set -- $p; [ "$nf" = 1 ] && set +f   # split on / only, no globbing (bash 3.2 safe)
+  for seg in "$@"; do
+    case "$seg" in
+      ''|.) ;;
+      ..) if [ "$n" -gt 0 ] && [ "${st[n-1]}" != .. ] && [ "${st[n-1]}" != "~" ]; then n=$((n-1)); unset "st[$n]"
+          elif [ -z "$lead" ]; then st[n]=..; n=$((n+1)); fi;;
+      *) st[n]=$seg; n=$((n+1));;
+    esac
+  done
+  i=0; while [ "$i" -lt "$n" ]; do out="$out${out:+/}${st[i]}"; i=$((i+1)); done
+  np=$lead$out; [ -n "$np" ] || { [ -n "$p" ] && np=.; }
+}
+# is_home <dir>: is <dir> (lower-case, normalised) a home directory (~, /root, /home/x, /Users/x, C:/Users/x, $HOME)?
+# In a Bash command an empty prefix counts too: "$HOME"/.npmrc and ${HOME}/.npmrc split into an empty word plus /.npmrc.
+is_home() {
+  [ -n "$1" ] && [ "$1" = "$home_lc" ] && return 0
+  case "$1" in
+    "~"|home|/root) return 0;;
+    /home/*/*|/users/*/*|?:/users/*/*) return 1;;   # a project under a home dir
+    /home/*|/users/*|?:/users/*) return 0;;
+    '') [ -n "${BASH_CTX:-}" ];;
+    *) return 1;;
+  esac
+}
 check_path() {
-  local lc
+  local lc np d
   lc=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  norm_path "$lc"; lc=$np
   while case "$lc" in *[[:space:]/.]) true;; *) false;; esac; do lc=${lc%?}; done   # trailing space/slash/dot
   case "$lc" in
     *.example|*.sample|*.template) ;;
@@ -23,13 +56,14 @@ check_path() {
     */.config/gcloud/application_default_credentials.json|*/.config/gcloud/credentials.db|*/.config/gcloud/access_tokens.db|*/.config/gcloud/legacy_credentials|*/.config/gcloud/legacy_credentials/*|\
     /proc/*/environ|*/proc/*/environ)
       echo "Blocked: private key / credential files are off-limits unless the user explicitly authorizes." >&2; exit 2;;
+    */.config/gcloud|*/.config/gcloud/*|.config/gcloud|.config/gcloud/*)   # gcloud's token stores and legacy_credentials
+      echo "Blocked: the gcloud credential directory (~/.config/gcloud) is off-limits unless the user explicitly authorizes." >&2; exit 2;;
     */.npmrc|.npmrc)   # the user-level ~/.npmrc holds registry tokens; a project's own .npmrc is ordinary config
-      local d=${lc%/.npmrc}; [ "$d" = "$lc" ] && d=.
-      case "$d" in
-        /home/*/*|/users/*/*|?:/users/*/*) ;;
-        "~"|home|/root|/home/*|/users/*|?:/users/*|"$home_lc")
-          echo "Blocked: your user-level ~/.npmrc holds registry tokens and is off-limits unless the user explicitly authorizes." >&2; exit 2;;
-      esac;;
+      d=${lc%/.npmrc}; [ "$d" = "$lc" ] && d=.
+      is_home "$d" && { echo "Blocked: your user-level ~/.npmrc holds registry tokens and is off-limits unless the user explicitly authorizes." >&2; exit 2; };;
+    */.aws|*/.kube|*/.docker)   # the whole credential directory in a home dir (Grep or Read on ~/.aws, like ~/.ssh)
+      d=${lc%/*}
+      is_home "$d" && { echo "Blocked: the credential directory ${lc##*/} in a home directory is off-limits unless the user explicitly authorizes." >&2; exit 2; };;
   esac
 }
 home_lc=$(printf '%s' "${HOME:-/nonexistent-home}" | tr '[:upper:]' '[:lower:]'); home_lc=${home_lc%/}
@@ -44,17 +78,42 @@ if [ -n "$g" ]; then
     .env\**|.en\?*|.e\?v*|.e\*|*.env|.envrc*|*\{*env*|*\[*env*|*\[*en\]*|.\[*|.e\[*|.en\[*|id_rsa|id_rsa.*|id_rsa\*|id_dsa*|id_ecdsa*|id_ed25519*|id_\*) echo "Blocked: a glob aimed at .env or key files is off-limits." >&2; exit 2;;
   esac
 fi
+# Grep path + glob together: the glob is relative to the path, so judge the joined path (path ~/.docker, glob config.json),
+# and a glob that can match a credential file name searched from a home directory, an ancestor of one or its .config
+# (path ~, glob **/.npmrc or *.json) is blocked too. Brace alternatives ({a,b}) are treated as a wildcard.
+if [ -n "$g" ] && [ -n "$f" ]; then
+  check_path "${f%/}/$g"
+  pl=$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]'); norm_path "$pl"; pl=$np
+  while case "$pl" in ?*/) true;; *) false;; esac; do pl=${pl%/}; done
+  homeish=0
+  is_home "$pl" && homeish=1
+  case "$pl" in /|/home|/users|?:|?:/users|*/.config) homeish=1;; esac
+  case "$home_lc/" in "$pl"/*) homeish=1;; esac
+  if [ "$homeish" = 1 ]; then
+    gb=${g##*/}; gb=${gb//\{*\}/*}
+    for n in .npmrc config config.json credentials .netrc .pgpass .git-credentials gradle.properties .pypirc \
+             application_default_credentials.json credentials.db access_tokens.db adc.json id_rsa id_ed25519 id_ecdsa id_dsa; do
+      # shellcheck disable=SC2254  # $gb is deliberately a pattern here
+      case "$n" in $gb) echo "Blocked: this Grep glob ($g) can match the credential file $n under a home directory ($f); search the project instead." >&2; exit 2;; esac
+    done
+  fi
+fi
 # A symlink must not smuggle a secret path past the name check: judge the resolved target too.
 if [ -n "$f" ]; then   # always resolve: a symlinked directory (~/.aws -> elsewhere) hides the name too
   tgt=$(readlink -f "$f" 2>/dev/null || realpath "$f" 2>/dev/null || true)   # no-op on old macOS lacking both
   [ -n "$tgt" ] && [ "$tgt" != "$f" ] && check_path "${tgt//\\//}"
 fi
-# env_dump <command>: block commands that print the whole environment (env, printenv, export -p, declare -x, set with no
-# arguments) or a secret-named variable (printenv GITHUB_TOKEN): tokens in env vars would land in the transcript.
+# env_dump <command>: block commands that print the whole environment (env, printenv, export -p, declare -x, bare declare,
+# typeset or set, npm/yarn run env) or a secret-named variable (printenv GITHUB_TOKEN), and commands whose job is to print
+# a credential (gh auth token, gh auth status --show-token, gcloud auth print-access-token / print-identity-token,
+# kubectl config view --raw): tokens would land in the transcript.
 # Judged per simple command (split on ; & | ( ) < > ` and newlines), by the command word only, so text that merely mentions
-# env or printenv (grep printenv README.md, git commit -m "document env") is not blocked.
+# env or printenv (grep printenv README.md, git commit -m "document env") is not blocked. Allowed: env FOO=1 cmd, env -u X
+# cmd, printenv PATH, set -e, set -euo pipefail, declare -a/-f, kubectl config view (redacted by default).
+# npm run env is blocked: npm's built-in env script prints the whole environment (a project script named env is rare;
+# run it by its own name, or under another script name).
 env_dump() {
-  local seg w a only_dash args
+  local seg w a only_dash args rest
   while IFS= read -r seg; do
     set -f; set -- $seg; set +f
     while [ $# -gt 0 ]; do   # skip assignments and wrappers: FOO=1 sudo command env
@@ -62,7 +121,18 @@ env_dump() {
     done
     [ $# -gt 0 ] || continue
     w=${1//[\"\'\\]/}; w=${w##*/}; shift
-    case "$w" in env|printenv|export|declare|typeset|set) ;; *) continue;; esac
+    rest=" $* "; rest=${rest//[\"\']/}
+    case "$w" in
+      gh) case "$rest" in " auth token "*|" auth status "*"--show-token "*|" auth status "*"-t "*) ;; *) continue;; esac
+          tok_print "gh auth token";;
+      gcloud) case "$rest" in *" auth "*"print-access-token "*|*" auth "*"print-identity-token "*) ;; *) continue;; esac
+          tok_print "gcloud auth print-*-token";;
+      kubectl) case "$rest" in *" config view "*"--raw "*|*" config view "*"--raw=true "*) ;; *) continue;; esac
+          tok_print "kubectl config view --raw";;
+      npm|yarn) case "$rest" in " run env "|" run-script env ") ;; *) continue;; esac;;
+      env|printenv|export|declare|typeset|set) ;;
+      *) continue;;
+    esac
     only_dash=1; args=""
     for a in "$@"; do
       a=${a//[\"\']/}
@@ -71,26 +141,35 @@ env_dump() {
     case "$w" in
       env|export) [ "$only_dash" = 1 ] || continue;;
       set) [ $# -eq 0 ] || continue;;
-      declare|typeset) [ "$only_dash" = 1 ] || continue; case "$args" in *x*|*p*) ;; *) continue;; esac;;
+      declare|typeset) [ "$only_dash" = 1 ] || continue; [ $# -eq 0 ] || case "$args" in *x*|*p*) ;; *) continue;; esac;;
       printenv)
         if [ "$only_dash" = 0 ]; then
           printf '%s\n' "$@" | tr '[:lower:]' '[:upper:]' | grep -Eq 'TOKEN|SECRET|PASSW|KEY|CREDENTIAL|AUTH|PRIVATE|COOKIE|SESSION|_PAT($|_)|DSN' || continue
         fi;;
     esac
-    echo "Blocked: this prints environment variables ($w), which can hold tokens and keys, into the transcript. Print only the non-secret variable you need by name (printenv PATH), or check that a secret is set without printing it ([ -n \"\$GITHUB_TOKEN\" ] && echo set)." >&2; exit 2
+    echo "Blocked: this prints environment variables ($w), which can hold tokens and keys, into the transcript. Print only the non-secret variable you need by name (printenv PATH), or check that a secret is set without printing it ([ -n \"\$GITHUB_TOKEN\" ] && echo set). If the command only mentions env in text (a PR body or commit message), write the text to a file and pass it with gh pr create --body-file or git commit -F." >&2; exit 2
   done <<EOF
 $(printf '%s\n' "$1" | tr ';&|()<>`' '\n\n\n\n\n\n\n\n')
 EOF
 }
+tok_print() { # tok_print <what>: block a command that prints a credential
+  echo "Blocked: $1 prints a credential into the transcript. Let the tool use it directly (gh, gcloud and kubectl authenticate themselves), or check it works without printing it (gh auth status). If the command only mentions it in text (a PR body or commit message), write the text to a file and pass it with gh pr create --body-file or git commit -F." >&2; exit 2
+}
 # Bash: best-effort scan of the command's words for secret files (cat .env, echo > .env, source .env,
-# grep K path/.env, cp ~/.ssh/id_rsa x). Not a sandbox: variables, globs and scripts can still reach files.
+# grep K path/.env, cp ~/.ssh/id_rsa x, anything under ~/.config/gcloud even when @ splits the word). Not a sandbox: variables, globs and scripts can still reach files.
 cmd=$(printf '%s' "$in" | jq -r '.tool_input.command // empty')
 if [ -n "$cmd" ]; then
   # One pass (no per-word subshells): split on shell metacharacters incl. : @ { } (HEAD:.env, curl -F @.env,
   # {.env,x}), lower-case once, map \ to /, drop trailing / and . so ".env\" and ".env/" still name .env.
-  words=$(printf '%s\n' "$cmd" | tr '\t;&|<>(){}=`$"'"'"',:@' '\n' | tr ' ' '\n' | tr '[:upper:]' '[:lower:]' |
+  # A credential path behind $HOME / ${HOME} / "$HOME" is judged as ~/...; /proc/<anything>/environ ($$, $PPID) is blocked
+  # whole, since $ splits the word.
+  hcmd=$(printf '%s\n' "$cmd" | sed -E -e 's/"\$\{HOME\}"/~/g' -e 's/"\$HOME"/~/g' -e 's/\$\{HOME\}/~/g' -e 's/\$HOME([^A-Za-z0-9_]|$)/~\1/g')
+  if printf '%s\n' "$cmd" | grep -Eq '/proc/[^[:space:];&|<>()]*/environ([^A-Za-z0-9_.-]|$)'; then
+    echo "Blocked: /proc/*/environ holds a process's environment (tokens, keys) and is off-limits." >&2; exit 2
+  fi
+  words=$(printf '%s\n' "$hcmd" | tr '\t;&|<>(){}=`$"'"'"',:@' '\n' | tr ' ' '\n' | tr '[:upper:]' '[:lower:]' |
     sed -e 's#\\#/#g' -e 's#[/.]*$##' |
-    grep -E '(^|/)(\.env([.*?[~].*)?|\.envrc|id_(rsa|dsa|ecdsa|ed25519)|credentials|\.netrc|\.pgpass|\.git-credentials|gradle\.properties|config|config\.json|\.pypirc|\.npmrc|application_default_credentials\.json|credentials\.db|access_tokens\.db|legacy_credentials|environ)$')
+    grep -E '(^|/)(\.env([.*?[~].*)?|\.envrc|id_(rsa|dsa|ecdsa|ed25519)|credentials|\.netrc|\.pgpass|\.git-credentials|gradle\.properties|config|config\.json|\.pypirc|\.npmrc|application_default_credentials\.json|credentials\.db|access_tokens\.db|legacy_credentials|environ)$|(^|/)\.config/gcloud(/|$)')
   set -f; BASH_CTX=1
   for w in $words; do
     check_path "$w"

@@ -336,5 +336,30 @@ for pth in /p/GEMINI.md /p/.mcp.json /p/.vscode/settings.json /p/rules-src/rust.
   flagcase "guard path $pth" guard.config_edit "$(toolev Write "$pth")"
 done
 
+# ------------------------------------------------------------ report: field integrity (jq regex \u regression)
+# jq 1.7 treats \u in a regex as a literal "u": a "[\u0000-\u001f]" class then blanked letters, digits, "/" and "-" in every
+# sanitised output field. Run under C and UTF-8 locales; fields must come out intact.
+for loc in C C.UTF-8; do
+  newdir
+  hook pre "$(bashev 'cat .env')"; hook pre "$(bashev 'git push origin main')"
+  out=$(LC_ALL=$loc bash "$REPORT" --json --dir "$D" 2>&1)
+  check "[$loc] file field intact" "$D/agent-actions-$(date -u +%F).jsonl" "$(printf '%s\n' "$out" | jq -r 'select(.["flag.id"]=="git.push_protected") | .file' | head -n 1)"
+  check "[$loc] event.action intact" "Bash" "$(printf '%s\n' "$out" | jq -r 'select(.["flag.id"]=="git.push_protected") | .["event.action"]' | head -n 1)"
+  check "[$loc] reason intact" "git push to main/master: git push origin main" "$(printf '%s\n' "$out" | jq -r 'select(.["flag.id"]=="git.push_protected") | .["flag.reason"]' | head -n 1)"
+  check "[$loc] session intact" "s1" "$(printf '%s\n' "$out" | jq -r 'select(.["flag.id"]=="git.push_protected") | .["agent.session_id"]' | head -n 1)"
+  txt=$(LC_ALL=$loc bash "$REPORT" --flags-only --dir "$D" 2>&1)
+  case "$txt" in *"secret.file_access"*"Bash"*|*"secret.file_access"*"cat .env"*) ok "[$loc] --flags-only text intact";; *) bad "[$loc] --flags-only text intact" "$txt";; esac
+  check "[$loc] chain still verifies" 0 "$(LC_ALL=$loc bash "$REPORT" --verify --dir "$D" >/dev/null 2>&1; echo $?)"
+done
+# control characters are still stripped
+newdir; hook pre "$(bashev "$(printf 'git push origin main\001\033[31m')")"
+out=$(bash "$REPORT" --json --dir "$D" 2>&1)
+case "$out" in *'\u0001'*|*'\u001b'*) bad "control chars stripped from flag output" "$out";; *) ok "control chars stripped from flag output";; esac
+# hook records a cwd even when the payload has none
+newdir; printf '%s' '{"session_id":"s","tool_name":"Bash","tool_input":{"command":"ls"}}' | CLAUDE_PROJECT_DIR=/p/proj bash "$HOOK" pre
+check "empty payload cwd falls back to PWD" "$PWD" "$(head -n 1 "$(logfile)" | jq -r '.["process.cwd"]')"
+newdir; hook pre "$(bashev ls)"
+check "payload cwd preferred" "/p/proj" "$(head -n 1 "$(logfile)" | jq -r '.["process.cwd"]')"
+
 echo; echo "audit tests: $pass passed, $fail failed"
 [ "$fail" = 0 ]

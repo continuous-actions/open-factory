@@ -21,7 +21,7 @@ The hook never blocks and always exits 0; a write failure prints one stderr line
 | `event.action`, `event.category`, `event.phase` | tool name; `shell`, `write`, `read`, `fetch` or `other`; `pre` or `post` |
 | `event.outcome`, `process.exit_code` | post only |
 | `agent.tool`, `agent.type`, `agent.session_id` | `claude-code`, `codex`, `cursor`, `gemini`, `copilot` (env `OPEN_FACTORY_TOOL`, else payload shape); subagent type, `main` (Claude only) or `unknown` |
-| `host.name`, `user.name`, `process.cwd`, `project` | where it ran |
+| `host.name`, `user.name`, `process.cwd`, `project` | where it ran; `process.cwd` is the payload `cwd`, else the hook's `PWD` |
 | `target` | `file_path`, `path`, `glob`, `pattern`, `command`, `url`, `input_keys`, `content_bytes`, `content_sha256` |
 | `chain.prev`, `chain.seq` | sha256 of the previous line; counter that continues across daily files |
 | `chain.broken`, `note` | only on a line written unchained (lock wait of `OPEN_FACTORY_AUDIT_LOCK_WAIT`, default 2 s, timed out) |
@@ -44,6 +44,20 @@ Per-tool opt-in snippets (add to the tool's hook config yourself; the shipped co
 - Copilot `.github/hooks/open-factory.json`: add `{"type":"command","bash":".agents/hooks/factory-guard.sh copilot audit"}` under `preToolUse` (add `bash` prefix as your file does).
 
 **Where hooks are absent or you want a second source:** the tool's own OpenTelemetry export (UNVERIFIED per tool); a git `pre-push` hook running `scripts/audit-report.sh --flags-only` (exit 1 on a high flag); a nightly job running `--verify` and `--json`; and the GitHub organisation audit log tied to a per-role identity (for example a dedicated GitHub App or bot account per agent role), the one record an agent cannot edit.
+
+## Default location: the agent can delete the log
+
+The default directory, `$CLAUDE_PROJECT_DIR/.open-factory/audit`, is **inside the repo and writable by the agent**. An agent (or `git clean -x`) can delete or rewrite it, and the hash chain cannot prove that the newest file or tail was removed. The report flags commands that touch the directory (`audit.log_tamper`) after the fact, nothing more. Treat the default as a convenience for trying the feature, not as evidence.
+
+Recommended for anything you must rely on:
+
+1. Set `OPEN_FACTORY_AUDIT_DIR` to a directory outside the tree and, ideally, owned by a different account than the agent's.
+2. Make it append-only (Linux): `sudo chattr +a DIR` on the directory (files cannot be deleted or renamed) and `sudo chattr +a DIR/agent-actions-*.jsonl` on each finished daily file (no truncation). Appending and creating new daily files keep working, so the hook is unaffected. Setting and clearing `+a` needs root (`CAP_LINUX_IMMUTABLE`); an agent running as an unprivileged user cannot undo it. Retention then needs `chattr -a` first. Not available on macOS or most network filesystems (use a write-only sink or object-lock storage there).
+3. Ship lines off-host as they are written (below). A copy the agent cannot reach is the only strong evidence.
+
+Verified offline on Linux: with `+a` on the directory and a daily file, hook appends still worked, `rm` and `: >file` failed with "Operation not permitted", and `--verify` passed. Not verified here: any shipper below.
+
+SIEM quick start: point your shipper at `agent-actions-*.jsonl` (one JSON object per line, flat ECS-like keys; Filebeat `filestream` with the `ndjson` parser, or Splunk UF with `sourcetype = _json`), and send the flags too with a cron or CI job running `bash scripts/audit-report.sh --json --since $(date -u +%F) >> /var/log/open-factory-flags.jsonl` (exit 1 means a high flag, 3 a broken chain: alert on both). Offline check you can run before wiring it up: `bash scripts/audit-report.sh --json | jq -e . >/dev/null` confirms every flag line parses as JSON, and `jq -c . agent-actions-*.jsonl >/dev/null` does the same for the log. The shipper configs themselves are UNVERIFIED.
 
 ## Shipping, retention
 

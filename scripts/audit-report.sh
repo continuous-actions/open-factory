@@ -102,7 +102,7 @@ fi
 # ---------------------------------------------------------------- analysis
 # shellcheck disable=SC2016  # jq program, not shell
 PROG='
-def san: tostring | gsub("[\\u0000-\\u001f\\u007f-\\u009f]"; " ");
+def san: tostring | gsub("[\\x{0}-\\x{1f}\\x{7f}-\\x{9f}]"; " ");  # \x{..}, not \uXXXX: jq 1.7 reads \u in a regex as a literal u and blanked letters, digits, / and -
 def lc: ascii_downcase;
 def ex($s): ($s // "") | san | if length > 80 then .[0:80] + "..." else . end;
 def phase: (.["event.phase"] // "pre");

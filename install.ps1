@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Install the Open Factory kit into a target Rust project (Windows; PowerShell 5.1+ or 7+).
+  Install the Open Factory kit into a target project (Windows; PowerShell 5.1+ or 7+).
 .DESCRIPTION
   Mirrors install.sh. Never overwrites your edits: a file that differs from the kit is kept and the kit's version is
   written beside it as *.factory-new. A manifest (.open-factory/manifest.json) records what was installed, so re-running
@@ -16,6 +16,8 @@ param(
   [string[]]$Tool = @('auto'),
   # Opt in to the issue-to-PR workflow (.github/workflows/factory.yml + scripts/factory-publish.sh). Off by default.
   [switch]$Workflow,
+  # Install the Rust-only agents and rules even when the project has no Cargo.toml but another stack is detected.
+  [switch]$WithRust,
   # Remove what the manifest says was installed (files you changed are kept).
   [switch]$Uninstall,
   # Lets install.sh-style flags work: --tool x, --tool=x, --workflow, --uninstall, --help
@@ -34,6 +36,7 @@ for ($gi = 0; $gi -lt $gnu.Count; $gi++) {
   } elseif ($a.StartsWith('--tool=')) { $Tool = @($a.Substring(7)) }
   elseif ($a -ceq '--uninstall') { $Uninstall = [switch]$true }
   elseif ($a -ceq '--workflow') { $Workflow = [switch]$true }
+  elseif ($a -ceq '--with-rust') { $WithRust = [switch]$true }
   elseif ($a -ceq '-h' -or $a -ceq '--help') { Get-Help $PSCommandPath -Full; exit 0 }
   elseif ($a.StartsWith('-')) { [Console]::Error.WriteLine("unknown option: $a"); exit 1 }
   else { $Target = $a }
@@ -62,6 +65,8 @@ $oldLinks = New-Object System.Collections.Generic.List[string]
 $oldTools = ''
 $oldGitignore = ''   # created | appended | true (older installers) | false
 $oldSettingsMode = ''
+$oldIgnored = New-Object System.Collections.Generic.List[string]   # .gitignore lines the installer added
+$inIgnored = $false; $hasIgnored = $false
 if (Test-Path -LiteralPath $oldManifest -PathType Leaf) {
   foreach ($ml in [System.IO.File]::ReadAllText($oldManifest).Split("`n")) {
     $ml = $ml.TrimEnd("`r")
@@ -69,9 +74,14 @@ if (Test-Path -LiteralPath $oldManifest -PathType Leaf) {
     elseif ($ml -cmatch '^    "([^"]+:[a-z]+)",?$') { $oldLinks.Add($Matches[1]) }
     elseif ($ml -cmatch '^  "tools": "(.*)",$') { $oldTools = $Matches[1] }
     elseif ($ml -cmatch '^  "settings": "([a-z]*)",$') { $oldSettingsMode = $Matches[1] }
-    elseif ($ml -cmatch '^  "gitignore": "?([a-z]+)"?$') { $oldGitignore = $Matches[1] }
+    elseif ($ml -cmatch '^  "gitignore": "?([a-z]+)"?,?$') { $oldGitignore = $Matches[1] }
+    elseif ($ml -cmatch '^  "ignored": \[') { $inIgnored = $true; $hasIgnored = $true; if ($ml -cmatch '\]') { $inIgnored = $false } }
+    elseif ($inIgnored -and $ml -cmatch '^  \]') { $inIgnored = $false }
+    elseif ($inIgnored -and $ml -cmatch '^    "(.*?)",?$') { $oldIgnored.Add($Matches[1]) }
   }
 }
+# a manifest from before per-line records that says 'created' made the whole file, so it owns all five lines
+if (-not $hasIgnored -and $oldGitignore -ceq 'created') { foreach ($g in '.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/') { $oldIgnored.Add($g) } }
 function Get-Sha256([string]$path) { # hash with CR bytes removed, so a checkout with other line endings still matches
   $b = [System.IO.File]::ReadAllBytes($path)
   $l = New-Object 'System.Collections.Generic.List[byte]' $b.Length
@@ -131,7 +141,7 @@ function Test-ValidRel([string]$p) {
   foreach ($seg in $p.Split('/')) {   # also Windows spellings of .git (trailing dot or space, 8.3 short name)
     if ($seg -ieq '.git' -or $seg.StartsWith('.git.', [StringComparison]::OrdinalIgnoreCase) -or $seg.StartsWith('.git ', [StringComparison]::OrdinalIgnoreCase) -or $seg -imatch '^git~[0-9]') { return $false }
   }
-  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-publish.sh', 'scripts/factory-memory.py', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/reviewer-trust.sh') -ccontains $p) { return $true }
+  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-publish.sh', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/safe-merge.sh') -ccontains $p) { return $true }
   foreach ($pre in '.agents/', '.claude/', '.codex/', '.cursor/', '.gemini/', 'rules-src/', '.github/instructions/', '.github/agents/', '.github/hooks/') { if ($p.StartsWith($pre, [StringComparison]::Ordinal)) { return $true } }
   return $false
 }
@@ -210,8 +220,15 @@ if ($Uninstall) {
     Write-Host "unlinked $lf from the kit contract"
   }
   $gif = Join-Path $dst '.gitignore'
-  if (@('created', 'appended', 'true') -ccontains $oldGitignore -and (Test-Path -LiteralPath $gif -PathType Leaf) -and -not ((Get-Item -LiteralPath $gif -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Test-SafeWrite '.gitignore')) {
-    Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $_.TrimEnd("`r") -cne '.claude/settings.local.json' -and $_.TrimEnd("`r") -cne '.open-factory/audit/' -and $_.TrimEnd("`r") -cne '.open-factory/trust/' })
+  if ($oldIgnored.Count -gt 0 -and (Test-Path -LiteralPath $gif -PathType Leaf) -and -not ((Get-Item -LiteralPath $gif -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Test-SafeWrite '.gitignore')) {
+    $drop = New-Object System.Collections.Generic.List[string]
+    foreach ($g in $oldIgnored) {
+      # local data written by the audit log and the runner stays ignored while it is on disk
+      $dir = $(if ($g -ceq '.open-factory/audit/') { '.open-factory/audit' } elseif ($g -ceq '.factory/runs/') { '.factory/runs' } else { '' })
+      if ($dir -and (Test-Path -LiteralPath (Join-Path $dst $dir) -PathType Container)) { Write-Host "kept $g in .gitignore: $dir still holds local data"; continue }
+      $drop.Add($g)
+    }
+    Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $drop -cnotcontains $_.TrimEnd("`r") })
     if ($oldGitignore -ceq 'created' -and (Get-Item -LiteralPath $gif -Force).Length -eq 0) { Remove-Item -LiteralPath $gif -Force; Write-Host 'removed empty .gitignore' }
   }
   Remove-Item -LiteralPath $oldManifest -Force
@@ -223,6 +240,7 @@ if ($Uninstall) {
 }
 $newEntries = [System.Collections.Hashtable]::new($ordinal)
 $newLinks = New-Object System.Collections.Generic.List[string]
+$script:giAdded = New-Object System.Collections.Generic.List[string]
 $script:giState = ''   # created: the installer made .gitignore; appended: it added a line to yours
 $script:settingsMode = ''
 
@@ -243,10 +261,39 @@ function Block-Write([string]$rel) {
   Write-Host "skipped $shown (symlink leads outside the target)"
 }
 
+# Rust-only agents and rules: skipped when the target has no Cargo.toml but another stack is detected. Hook configs and settings never name them.
+$rustOnly = @('.claude/agents/rust-specialist.md', '.claude/agents/wasm-specialist.md', '.codex/agents/rust-specialist.toml', '.codex/agents/wasm-specialist.toml',
+  '.cursor/agents/rust-specialist.md', '.cursor/agents/wasm-specialist.md', '.gemini/agents/rust-specialist.md', '.gemini/agents/wasm-specialist.md',
+  '.github/agents/rust-specialist.agent.md', '.github/agents/wasm-specialist.agent.md', '.claude/rules/rust.md', '.claude/rules/wasm-core.md',
+  'rules-src/rust.md', 'rules-src/wasm-core.md', '.cursor/rules/rust.mdc', '.cursor/rules/wasm-core.mdc',
+  '.github/instructions/rust.instructions.md', '.github/instructions/wasm-core.instructions.md')
+$skipRust = $false; $skippedRust = 0; $otherStacks = ''
+# any Cargo.toml in directories 0-3 levels deep (a Tauri app keeps src-tauri/Cargo.toml under a package.json root); node_modules, target and .git are not searched
+function Test-AnyCargo([string]$dir, [int]$depth = 0) {
+  if (Test-Path -LiteralPath (Join-Path $dir 'Cargo.toml') -PathType Leaf) { return $true }
+  if ($depth -ge 3) { return $false }
+  foreach ($d in @(Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue)) {
+    if (@('node_modules', 'target', '.git') -ccontains $d.Name -or ($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
+    if (Test-AnyCargo $d.FullName ($depth + 1)) { return $true }
+  }
+  return $false
+}
+$stackScript = Join-Path $src 'scripts\factory-stack.sh'
+if (-not $WithRust -and -not (Test-AnyCargo $dst) -and (Test-Path -LiteralPath $stackScript -PathType Leaf) -and (Get-Command bash -ErrorAction SilentlyContinue)) {
+  # same detection as `factory-stack.sh --list` (read-only: it only looks at root files); custom rows come from stack.conf, not detection
+  $prevLoc = Get-Location
+  try {
+    Set-Location -LiteralPath $dst
+    $rows = @(& bash ($stackScript -replace '\\', '/') --list --no-rust 2>$null)
+    $names = @($rows | ForEach-Object { ($_ -split "`t")[0] } | Where-Object { $_ -and $_ -cne 'custom' -and $_ -cne 'rust' } | Sort-Object -Unique -CaseSensitive)
+    if ($names.Count -gt 0) { $skipRust = $true; $otherStacks = $names -join ' ' }
+  } catch { } finally { Set-Location -LiteralPath $prevLoc }
+}
 function Copy-Kit([string]$rel, [string]$outRel) {
   $from = Join-Path $src $rel
   $out = Join-Path $dst $outRel
   $shown = $outRel -replace '\\', '/'
+  if ($skipRust -and ($rustOnly -ccontains $shown)) { $script:skippedRust++; return }
   if (-not (Test-SafeWrite $outRel) -or -not (Test-SafeWrite "$outRel.factory-new")) { Block-Write $outRel; return }
   $want = Get-Sha256 $from
   $old = $oldFiles[$shown]
@@ -472,7 +519,17 @@ if (($sel -contains 'codex') -or ($sel -contains 'gemini')) { Copy-Tree 'rules-s
 Copy-Kit 'scripts\factory-check.sh' 'scripts\factory-check.sh'
 Copy-Kit 'scripts\pr-guard-paths.sh' 'scripts\pr-guard-paths.sh'
 Copy-Kit 'scripts\factory-memory.py' 'scripts\factory-memory.py'
-foreach ($s in 'risk-tier', 'audit-report', 'reviewer-trust') { Copy-Kit "scripts\$s.sh" "scripts\$s.sh" }
+foreach ($s in 'factory-insights', 'factory-skills') { Copy-Kit "scripts\$s.py" "scripts\$s.py" }
+foreach ($s in 'risk-tier', 'audit-report', 'reviewer-trust', 'factory-stack', 'factory-lanes', 'factory-run', 'safe-merge') { Copy-Kit "scripts\$s.sh" "scripts\$s.sh" }
+if ($skipRust) {
+  Write-Host "detected non-Rust stack ($otherStacks) and no Cargo.toml: skipping the Rust-only agents (rust-specialist, wasm-specialist) and rules (rust, wasm-core); pass --with-rust to install them"
+  # scaffold .factory/stack.conf once, only if the stack script offers --init and you have none
+  $sc = Join-Path $dst '.factory\stack.conf'
+  if (-not (Test-PathAny $sc) -and (Test-SafeWrite '.factory\stack.conf') -and (Select-String -LiteralPath $stackScript -SimpleMatch -Pattern '--init' -Quiet)) {
+    $prevLoc = Get-Location
+    try { Set-Location -LiteralPath $dst; & bash ($stackScript -replace '\\', '/') --init *>$null; if ($LASTEXITCODE -eq 0) { Write-Host 'scaffolded .factory/stack.conf (edit it to set your checks)' } } catch { } finally { Set-Location -LiteralPath $prevLoc }
+  }
+}
 if ($useClaude) {
   Copy-Kit 'CLAUDE.md' 'CLAUDE.md'
   Install-Contract 'CLAUDE.md' 'import'
@@ -480,8 +537,13 @@ if ($useClaude) {
   foreach ($d in 'agents', 'skills', 'hooks', 'rules') { Copy-Tree ".claude\$d" ".claude\$d" }
   if (Test-SafeWrite '.gitignore') {
     $giExisted = Test-Path -LiteralPath (Join-Path $dst '.gitignore')
-    if (Add-Line (Join-Path $dst '.gitignore') '.claude/settings.local.json') { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
-    foreach ($g in '.open-factory/audit/', '.open-factory/trust/') { [void](Add-Line (Join-Path $dst '.gitignore') $g) }
+    # only the lines the installer itself adds are recorded (and removed on uninstall)
+    foreach ($g in '.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/') {
+      if (Add-Line (Join-Path $dst '.gitignore') $g) {
+        $script:giAdded.Add($g)
+        if ($g -ceq '.claude/settings.local.json') { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
+      }
+    }
   } else { Block-Write '.gitignore' }
 }
 if ($sel -contains 'codex')   { Copy-Tree 'dist\codex\.codex' '.codex' }
@@ -538,7 +600,14 @@ if (Test-SafeWrite $manifestRel) {
   }
   $gs = $script:giState
   if (-not $gs) { if ($oldGitignore -ceq 'created') { $gs = 'created' } elseif ($oldGitignore -ceq 'appended' -or $oldGitignore -ceq 'true') { $gs = 'appended' } }
-  $m.Add("  `"gitignore`": $(if ($gs) { '"' + $gs + '"' } else { 'false' })")
+  $m.Add("  `"gitignore`": $(if ($gs) { '"' + $gs + '"' } else { 'false' }),")
+  $ig = [string[]]@(@($script:giAdded) + @($oldIgnored) | Sort-Object -Unique -CaseSensitive)
+  if ($ig.Count -eq 0) { $m.Add('  "ignored": []') }
+  else {
+    $m.Add('  "ignored": [')
+    for ($i = 0; $i -lt $ig.Count; $i++) { $m.Add("    `"$($ig[$i])`"" + $(if ($i -lt $ig.Count - 1) { ',' } else { '' })) }
+    $m.Add('  ]')
+  }
   $m.Add('}')
   Write-LinesLf (Join-Path $dst '.open-factory\manifest.json') $m.ToArray()
 }
@@ -553,6 +622,8 @@ if ($warnings.Count -gt 0) {
   foreach ($w in $warnings) { [Console]::Error.WriteLine("  - $w") }
 }
 $guarded = (@(if ($useClaude) { 'claude' }) + $hookTools) -join ' '
+if ($skippedRust -gt 0) { Write-Host "Skipped $skippedRust Rust-only file(s) (no Cargo.toml; stack: $otherStacks)." }
+Write-Host 'Also installed scripts/safe-merge.sh: a guarded PR merge (head contains base, CI green on that exact head, merge pinned to the SHA).'
 Write-Host "Done ($($sel -join ',')). Hook guards installed for: $(if ($guarded) { $guarded } else { '(none)' }) (see adapters/README.md for what each enforces)."
 Write-Host 'Note: hooks are bash scripts; on Windows they need Git Bash on PATH.'
 $inGit = $false
@@ -563,7 +634,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
   $ErrorActionPreference = $prevEap
 }
 if ($inGit) {
-  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
+  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/safe-merge.sh', '.factory/stack.conf', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
   Write-Host "Next: commit the kit on its own (cd $dst && git add $($kitPaths -join ' ') && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 } else {
   Write-Host "Next: start your tool in $dst and describe an outcome."

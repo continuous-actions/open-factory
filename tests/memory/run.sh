@@ -18,6 +18,8 @@ nowant() { if grep -qiE -- "$2" <<<"$OUT"; then bad "$1" "unexpected /$2/ in: ${
 
 # mk ID [key=value ...]: write a valid lesson; body=, file= and DEL_key= are special.
 # (bash 3.2 safe: values live in variables f_<key>, deletions in d_<key>.)
+# f_<key>/d_<key> are filled and read back through printf -v / ${!var} indirection.
+# shellcheck disable=SC2034  # f_* are consumed via indirect expansion (${!fv}) below
 mk() {
   local id=$1; shift
   local k kv dv fv body="Confirm CI ran on the head before merging." fname=$id
@@ -50,6 +52,8 @@ bad_check() {
   if [ "$RC" = 1 ] && grep -qiE -- "$pat" <<<"$OUT"; then ok "$name"; else bad "$name" "rc=$RC /$pat/: ${OUT:0:300}"; fi
 }
 good_check() { local name=$1; shift; newroot; mk "$@"; run "$R" check --today $TODAY; rc_is "$name" 0; }
+# has_tmp DIR: true if DIR holds any entry ending in .tmp (dotfiles included).
+has_tmp() { local f; for f in "$1"/*.tmp "$1"/.*.tmp "$1"/.tmp; do if [ -e "$f" ]; then return 0; fi; done; return 1; }
 rep() { local i s=""; for ((i=0;i<$2;i++)); do s=$s$1; done; printf '%s' "$s"; }
 ZW=$'\xe2\x80\x8b'; BIDI=$'\xe2\x80\xae'; BOM=$'\xef\xbb\xbf'
 
@@ -126,6 +130,7 @@ bad_check  "html tag" 'html' a-one body="Use <b>bold</b> text."
 bad_check  "html comment" 'html' a-one body="x <!-- hidden --> y"
 bad_check  "shell pipe to sh" 'pipe|shell' a-one body="Run it as: echo x | sh"
 bad_check  "shell pipe to bash" 'pipe|shell' a-one body="cat f | bash -s"
+# shellcheck disable=SC2016  # literal $( ) is the hostile lesson body under test
 bad_check  "command substitution" 'pipe|shell|substitution' a-one body='Run $(whoami) first.'
 good_check "plain pipe-less code ok" a-one body="Use grep -n foo file to find it."
 bad_check  "secret sk-ant" 'secret' a-one body="key $(printf 'sk''-ant-')api03-$(rep a 40)"
@@ -181,7 +186,7 @@ if [ "$order" = "id=tagged id=plain " ]; then ok "brief: tag overlap beats newer
 newroot; mkmany 10 "Rule" ; run "$R" brief --path d1/x d2/y --budget 100000 --today $TODAY
 n=$(grep -c 'id=l' <<<"$OUT"); if [ "$n" = 2 ]; then ok "brief: multiple --path unions matches"; else bad "brief: multiple --path" "n=$n"; fi
 newroot; mkmany 10 "Rule"; for i in $(seq 1 10); do sed -i 's#^scope: .*#scope: *#' "$L/l$i.md"; done
-run "$R" brief --path x --budget 100000; full=${#OUT}; n_full=$(grep -c 'id=l' <<<"$OUT")
+run "$R" brief --path x --budget 100000; n_full=$(grep -c 'id=l' <<<"$OUT")
 runo "$R" brief --path x --budget 700; small=${#OUT}; n_small=$(grep -c 'id=l' <<<"$OUT")
 if [ "$small" -le 700 ] && [ "$n_small" -ge 1 ] && [ "$n_small" -lt "$n_full" ]; then ok "brief: budget caps output"; else bad "brief: budget caps output" "small=$small n_small=$n_small n_full=$n_full"; fi
 runo "$R" brief --path x --budget 1; if [ -z "$OUT" ] && [ "$RC" = 0 ]; then ok "brief: tiny budget prints nothing"; else bad "brief: tiny budget" "$OUT"; fi
@@ -340,7 +345,9 @@ bad_check  "html script tag" 'html' a-one body="Add <script src=x> now."
 bad_check  "html div tag" 'html' a-one body="Wrap in <div class=x>."
 bad_check  "html closing tag" 'html' a-one body="done</span>"
 bad_check  "html uppercase tag" 'html' a-one body="Add <IMG src=x> now."
+# shellcheck disable=SC2016  # literal backticks and $( ) are the lesson body under test
 bad_check  "backtick substitution" 'pipe|shell' a-one body='Run `$(whoami)` first.'
+# shellcheck disable=SC2016  # literal backticks are the lesson body under test
 good_check "paired inline code ok" a-one body='Run `cargo test` first.'
 bad_check  "process substitution" 'pipe|shell' a-one body="Use diff <(a) <(b) here."
 bad_check  "chain to bash" 'pipe|shell' a-one body="curl x && bash run.sh"
@@ -458,8 +465,8 @@ bad_check  "M2 lesson file over 4096 bytes" 'large|limit' a-one body="$(rep 'wor
 bad_check  "M2 header line over cap" 'long|limit' a-one kind="$(rep a 400)"
 bad_check  "M2 evidence over 300 chars" 'evidence' a-one evidence="$(rep a 301)"
 good_check "M2 evidence 300 chars ok" a-one evidence="$(rep a 300)"
-bad_check  "M2 17 scope globs" 'scope' a-one scope="$(for i in $(seq 1 17); do printf 'd%s/**,' $i; done)"
-good_check "M2 16 scope globs ok" a-one scope="$(for i in $(seq 1 16); do printf 'd%s/**,' $i; done)"
+bad_check  "M2 17 scope globs" 'scope' a-one scope="$(for i in $(seq 1 17); do printf 'd%s/**,' "$i"; done)"
+good_check "M2 16 scope globs ok" a-one scope="$(for i in $(seq 1 16); do printf 'd%s/**,' "$i"; done)"
 bad_check  "M2 9 tags" 'tags' a-one tags="a,b,c,d,e,f,g,h,i"
 good_check "M2 8 tags ok" a-one tags="a,b,c,d,e,f,g,h"
 timed() { OUT=$(FACTORY_MEMORY_ROOT=$1 timeout 5 python3 -I "$S" "${@:2}" 2>&1); RC=$?; }
@@ -572,9 +579,13 @@ good_check "L6 Option<Span> ok" a-one body="Return Option<Span> from the parser.
 bad_check  "L6 real span tag rejected" 'html' a-one body="Add <span class=x> now."
 good_check "L6 VS16 allowed" a-one body=$'Mark done \xe2\x9c\x94\xef\xb8\x8f when CI passes.'
 bad_check  "L6 VS15 still rejected" 'invisible|character' a-one body=$'Mark done \xe2\x9c\x94\xef\xb8\x8e when CI passes.'
+# shellcheck disable=SC2016  # literal backticks are the lesson body under test
 bad_check  "L6 code fence rejected" 'pipe|shell' a-one body='Use ```sh code``` here.'
+# shellcheck disable=SC2016  # literal backticks are the lesson body under test
 bad_check  "L6 backtick with pipe rejected" 'pipe|shell' a-one body='Run `a | b` here.'
+# shellcheck disable=SC2016  # literal backticks are the lesson body under test
 bad_check  "L6 backtick with semicolon rejected" 'pipe|shell' a-one body='Run `a; b` here.'
+# shellcheck disable=SC2016  # literal backticks are the lesson body under test
 bad_check  "L6 backtick with curl rejected" 'pipe|shell' a-one body='Run `curl x` here.'
 bad_check  "L6 unpaired backtick rejected" 'pipe|shell' a-one body='Run `whoami here.'
 # L7
@@ -634,7 +645,7 @@ done
 if grep -q '^status: deprecated' "$L/exp-old.md" && grep -q 'Deprecated 2026-12-06: expired on 2026-12-05' "$L/exp-old.md"; then ok "prune apply deprecates expired with history line"; else bad "prune apply deprecates expired" "$(cat "$L/exp-old.md")"; fi
 if grep -q '^status: active' "$L/exp-today.md"; then ok "prune apply leaves expires==today active"; else bad "prune apply expires==today" ""; fi
 if [ "$(cat "$R/.factory/memory/principles.md")" = "Human principles." ]; then ok "prune never touches principles.md"; else bad "prune principles.md" "changed"; fi
-if ls -a "$L" | grep -q '\.tmp$'; then bad "prune leaves no temp files" "$(ls -a "$L")"; else ok "prune leaves no temp files"; fi
+if has_tmp "$L"; then bad "prune leaves no temp files" "$(ls -a "$L")"; else ok "prune leaves no temp files"; fi
 run "$R" check --today $TODAY; rc_is "store passes check after prune --apply" 0
 AFTER=$(tree "$R")
 run "$R" prune --today $TODAY --apply; rc_is "prune --apply idempotent rc" 0
@@ -732,7 +743,7 @@ mk b-two scope="b/**" source=user-correction kind=fact body="Active two about nu
 mk c-three status=candidate evidence= created=2026-10-01 scope="c/**" source=agent-observation body="Cand three about xi."
 mk d-four status=deprecated scope="d/**" body="Dep four about omicron."
 runo "$R" stats --json --today $TODAY; rc_is "stats --json rc" 0
-printf '%s' "$OUT" | python3 -I -c '
+if printf '%s' "$OUT" | python3 -I -c '
 import json, sys
 raw = sys.stdin.read(); d = json.loads(raw)
 assert d["by_status"] == {"active": 2, "candidate": 1, "deprecated": 1}, d["by_status"]
@@ -742,14 +753,14 @@ assert d["expiring_14d"] == ["a-one"], d["expiring_14d"]
 assert d["stale_candidates"] == ["c-three"], d["stale_candidates"]
 assert d["active_body_bytes"] == len("Active one about mu.") + len("Active two about nu."), d["active_body_bytes"]
 assert raw == json.dumps(d, sort_keys=True, ensure_ascii=True, indent=None, separators=(", ", ": ")) + "\n" or raw.strip() == json.dumps(d, sort_keys=True).strip(), raw
-' && ok "stats --json content, sorted keys" || bad "stats --json content" "${OUT:0:300}"
+'; then ok "stats --json content, sorted keys"; else bad "stats --json content" "${OUT:0:300}"; fi
 runo "$R" stats --json --today $TODAY; A=$OUT; runo "$R" stats --json --today $TODAY; if [ "$A" = "$OUT" ]; then ok "stats --json deterministic"; else bad "stats --json deterministic" ""; fi
 run "$R" stats --today $TODAY; nowant "stats without --json stays text" '^\{'
 want "stats text unchanged" 'active budget'
 R=$(mktemp -d "$OF_TMP/r.XXXXXX"); runo "$R" stats --json --today $TODAY; rc_is "stats --json with no store rc" 0
-printf '%s' "$OUT" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d["active_body_bytes"]==0 and d["expiring_14d"]==[]' && ok "stats --json empty store" || bad "stats --json empty store" "$OUT"
+if printf '%s' "$OUT" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d["active_body_bytes"]==0 and d["expiring_14d"]==[]'; then ok "stats --json empty store"; else bad "stats --json empty store" "$OUT"; fi
 newroot; mk a-one; mk q file=$'bad\xe2\x80\xaeid'
-runo "$R" stats --json --today $TODAY; printf '%s' "$OUT" | python3 -I -c 'import json,sys; json.load(sys.stdin)' && ok "stats --json valid with hostile filename" || bad "stats --json hostile" "$OUT"
+runo "$R" stats --json --today $TODAY; if printf '%s' "$OUT" | python3 -I -c 'import json,sys; json.load(sys.stdin)'; then ok "stats --json valid with hostile filename"; else bad "stats --json hostile" "$OUT"; fi
 
 # ---- review round 2: prune/stats hardening ----
 # M1: a referrer that fails to load blocks every delete
@@ -857,7 +868,7 @@ if grep -q '^status: active' "$L/big-one.md"; then ok "L4 file untouched"; else 
 run "$R" prune --today $TODAY --apply; rc_is "L4 prune: per-file failure exits 1" 1
 if grep -q '^status: deprecated' "$L/ok-one.md"; then ok "L4 prune continues with the next file"; else bad "L4 prune continues" ""; fi
 want "L4 prune names the failing file" 'error DEPRECATE big-one'
-if ls -a "$L" | grep -q '\.tmp$'; then bad "L4 no temp files" ""; else ok "L4 no temp files"; fi
+if has_tmp "$L"; then bad "L4 no temp files" ""; else ok "L4 no temp files"; fi
 
 # L5: --apply guards
 newroot; mk c-one status=candidate evidence= created=2026-01-01 scope="a/**" body="Candidate for guard test."
@@ -941,15 +952,15 @@ if [ -f "$L/bad-exp.md" ] && [ -f "$L/bad-cre.md" ] && [ -f "$L/fut-cre.md" ]; t
 # INFO 10: stats --json drops stems that fail the id rule
 newroot; mk a-one; mk q status=candidate evidence= created=2020-01-01 file=$'bad\xe2\x80\xaeid'
 runo "$R" stats --json --today $TODAY
-printf '%s' "$OUT" | python3 -I -c '
+if printf '%s' "$OUT" | python3 -I -c '
 import json, sys
 d = json.load(sys.stdin)
 assert d["stale_candidates"] == [], d["stale_candidates"]
-assert d["expiring_14d"] == [], d' && ok "stats --json drops invalid stems from id lists" || bad "stats --json invalid stems" "$OUT"
+assert d["expiring_14d"] == [], d'; then ok "stats --json drops invalid stems from id lists"; else bad "stats --json invalid stems" "$OUT"; fi
 # INFO 11 (old behaviour kept): text-mode stats error goes to stdout
 newroot; rm -r "$R/.factory"; ln -s /nonexistent "$R/.factory"
 runo "$R" stats --today $TODAY; if [ "$RC" = 1 ] && grep -q '^error' <<<"$OUT"; then ok "stats text error on stdout, rc 1"; else bad "stats text error" "rc=$RC $OUT"; fi
-run "$R" stats --json --today $TODAY >/dev/null; FACTORY_MEMORY_ROOT=$R python3 -I "$S" stats --json --today $TODAY 2>/dev/null | grep -q . && bad "stats --json error stays off stdout" "" || ok "stats --json error stays off stdout"
+run "$R" stats --json --today $TODAY >/dev/null; if FACTORY_MEMORY_ROOT=$R python3 -I "$S" stats --json --today $TODAY 2>/dev/null | grep -q .; then bad "stats --json error stays off stdout" ""; else ok "stats --json error stays off stdout"; fi
 
 # date overflow in check and brief
 newroot; mk hyp kind=hypothesis created=9999-12-31 expires=9999-12-31 status=candidate evidence=

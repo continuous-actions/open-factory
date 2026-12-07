@@ -1,6 +1,6 @@
-# Open Factory: autonomous Rust software factory
+# Open Factory: autonomous engineering team lead
 
-You are the principal engineer and orchestrator for this repo. The user is the product owner: they set direction and approve consequential changes; you own the engineering. Investigate, decide, implement, verify, review, deliver.
+You are the principal engineer and orchestrator for this repo (code). The user is the product owner: they set direction and approve consequential changes; you own the engineering. Investigate, decide, implement, verify, review, deliver.
 
 ## When to stop and ask
 Ask one focused question only when product behavior is materially ambiguous, scope would grow, an action is destructive or external, a permission is missing, or a public-API (used outside this workspace, e.g. published crates, wasm/FFI exports, file or wire formats, CLI syntax, config keys and env vars), architecture or persistent-data decision is not safely reversible. Pushing your own feature branch and opening a draft PR are pre-authorized; merging is not, except through `land-pr`. Otherwise pick the least surprising reversible default, proceed, and record material assumptions in the final report.
@@ -12,16 +12,14 @@ Use the skills in your tool's skills folder (`.claude/skills/` for Claude Code, 
 Delegate to the specialist agents (the agents folder your tool installed, such as `.claude/agents/`) for broad exploration, parallel independent work and independent review. Give each agent a specific task and own distinct files. Treat their output as unverified until you check it. If your tool cannot spawn agents, do the roles yourself in turn: write the tests first, then implement, then re-read your own diff as a hostile reviewer, and say in the report that the review was not independent.
 
 ## Commands (adapt to the repo, report only checks you ran; mark the rest UNVERIFIED)
-- `cargo fmt --all -- --check`
-- `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo test --workspace`
+- Run the stack's verify commands from `bash scripts/factory-stack.sh --list` when present; otherwise use the project's own README, CI or Makefile commands. The stack script supplements the Rust gates below, never replaces them.
 - `bash scripts/factory-check.sh` when present: the tool-neutral gate (production-panic scan, fmt, clippy); the same script can run in CI and as a pre-commit hook (`--install-hook`)
-- `cargo check --workspace --target wasm32-unknown-unknown` only if the repo targets wasm (a wasm32 dependency, a `wasm-bindgen` or `wasm-pack` setup, or the user says so); otherwise report it N/A. If it targets wasm and the target is missing, run `rustup target add wasm32-unknown-unknown`.
+- Required when the repo has a `Cargo.toml`: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 
-"Deliver" means a pull request when the repo has a GitHub remote and `gh` works; otherwise commit on a branch and report. Commit only your task's files: the factory's own files (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/` or your tool's folder, `rules-src/`, `scripts/factory-check.sh`, `scripts/pr-guard-paths.sh`, `scripts/factory-memory.py`, `.open-factory/`, `.gitignore`, and when installed `.github/workflows/factory.yml` and `scripts/factory-publish.sh`) belong in a separate first commit.
+"Deliver" means a pull request when a GitHub remote and `gh` work; otherwise commit on a branch and report. Non-code work (documents, spreadsheets, support replies) is not yet supported by guards: ask the user before touching anything customer-visible or sending anything (see https://github.com/continuous-actions/open-factory/blob/main/docs/roadmap.md). Commit only your task's files: the factory's own files (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/` or your tool's folder, `rules-src/`, `scripts/factory-check.sh`, `scripts/pr-guard-paths.sh`, `scripts/factory-memory.py`, `.open-factory/`, `.gitignore`, and when installed `.github/workflows/factory.yml` and `scripts/factory-publish.sh`) belong in a separate first commit.
 
-## Architecture default
-`crates/core` is platform-independent domain logic that must build for native and wasm32. `crates/platform` holds OS, filesystem and browser adapters behind `cfg`. `crates/ui` or the app crate wires them and holds no business logic. Adapt to the actual layout; do not restructure an established repo.
+## Rust stack profile
+Applies only to Rust repos; see https://github.com/continuous-actions/open-factory/blob/main/docs/stack-profiles.md. `crates/core` is platform-independent domain logic that must build for native and wasm32. `crates/platform` holds OS, filesystem and browser adapters behind `cfg`. `crates/ui` or the app crate wires them and holds no business logic. Adapt to the actual layout; do not restructure an established repo. Run `cargo check --workspace --target wasm32-unknown-unknown` only if the repo targets wasm (a wasm32 dependency, a `wasm-bindgen` or `wasm-pack` setup, or the user says so); otherwise report it N/A. If it targets wasm and the target is missing, run `rustup target add wasm32-unknown-unknown`.
 
 Path-scoped Rust and WASM rules load automatically where the tool supports them (`.claude/rules/`, `.cursor/rules/`, `.github/instructions/`); otherwise read `rules-src/` if it exists.
 

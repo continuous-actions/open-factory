@@ -321,12 +321,12 @@ PLUGIN_AGENT_NOTE = ("Tool limits. This plugin copy has no shell: a plugin agent
                      "the orchestrator must run `gh pr checks` and re-check the head SHA itself before it merges.")
 PLUGIN_NOTE = """> If this note conflicts with installer-route text further down (`CLAUDE.md`, `scripts/factory-check.sh`, `.claude/` or `.agents/` paths, `AGENTS.md` references), this note wins.
 >
-> Plugin route. This kit is installed as the Claude Code plugin `open-factory`, which cannot ship `CLAUDE.md`, so this skill carries the contract below. Plugin components are namespaced: skills are `open-factory:<skill>` and subagents are `open-factory:<agent>` (for example `open-factory:pr-reviewer`); use those exact names when you spawn an agent or invoke a skill. The plugin provides the agents, skills and hooks (secret guard, panic scan, fmt check, which need `jq`). It does not install `scripts/factory-check.sh`, the path-scoped Rust and WASM rules or the `.env` deny rules; run the cargo commands below directly. `open-factory:land-pr` and `open-factory:address-review` also need `scripts/pr-guard-paths.sh` committed on the default branch (the gate runs the base branch's copy and the plugin does not install it): copy it in from the kit repo, or they stop at the protected-path gate every time.
+> Plugin route. This kit is installed as the Claude Code plugin `open-factory`, which cannot ship `CLAUDE.md`, so this skill carries the contract below. Plugin components are namespaced: skills are `open-factory:<skill>` and subagents are `open-factory:<agent>` (for example `open-factory:pr-reviewer`); use those exact names when you spawn an agent or invoke a skill. The plugin provides the agents, skills and hooks (secret guard, panic scan, fmt check, which need `jq`). It does not install `scripts/factory-check.sh`, the path-scoped Rust and WASM rules or the `.env` deny rules; run the verification commands below directly (for Rust repos the three cargo gates are mandatory). `open-factory:land-pr` and `open-factory:address-review` also need `scripts/pr-guard-paths.sh` committed on the default branch (the gate runs the base branch's copy and the plugin does not install it): copy it in from the kit repo, or they stop at the protected-path gate every time.
 
 """
 PLUGIN_CONTRACT_DESC = (
     "Open Factory engineering contract: when to stop and ask, the plan-implement-audit workflow, the verification commands and delivery rules. "
-    "Load it at the start of any engineering task in a Rust repository (feature, bug fix, refactor, review or release), before planning or editing."
+    "Load it at the start of any engineering task in a repository (feature, bug fix, refactor, review or release), before planning or editing."
 )
 
 

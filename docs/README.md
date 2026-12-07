@@ -13,6 +13,10 @@
 | [Run insights](insights.md) | You want recurring problems mined from past runs and turned into candidate lessons |
 | [Skills lifecycle](skills-lifecycle.md) | You want to lint the skills or turn repeated lessons into a skill proposal |
 | [Issue to pull request](issue-to-pr.md) | You want a labelled GitHub issue to become a draft PR. Needs an Anthropic API key, the Claude GitHub App and the Actions pull-request setting; the PR does not start CI by itself |
+| [Stack profiles](stacks.md) | Your project is Node, Python, Go or Java, or you want to know what `factory-check.sh` actually ran. [Writing a new profile](stack-profiles.md) |
+| [Parallel lanes](parallel-lanes.md) | You want several agents on separate files at once, in git worktrees, with the file-ownership rule machine-checked |
+| [Headless runner](factory-run.md) | You want a capped, auditable unattended run with Claude Code, Codex or Gemini CLI, with optional plan approval |
+| [Gap analysis](competitive-gaps.md) | You want to know how the kit compares with hosted agent builders and what is still missing |
 | [Roadmap](roadmap.md) | You want to know where the kit is going, including non-code uses |
 | [Comparison](comparison.md) | You are choosing between Open Factory and other tools |
 

@@ -22,5 +22,17 @@ mutant "agent write token"          '0,/issues: read/s//issues: write/'
 mutant "issue body in prompt"       's/Follow AGENTS.md\./Follow AGENTS.md. ${{ github.event.issue.body }}/'
 mutant "inline event text in run" 's/BASE_SHA="\$\{BASE_SHA:-/T="${{ github.event.issue.title }}" BASE_SHA="${BASE_SHA:-/'
 mutant "publish permission widened" 's/^      contents: write/      contents: write\n      actions: write/'
+mutant "wildcard stack entry"       's/add "go test \.\/\.\.\."/add "go test *"/'
+mutant "listed command copied"      's/then add "\$pm run \$s"/then add "$cmd"/'
+mutant "hard-coded cargo wildcard"  's/Skill,Task,\$\{\{ needs/Skill,Task,Bash(cargo test *),${{ needs/'
+mutant "allow list from issue"      's/Skill,Task,\$\{\{ needs.allowlist.outputs.tools \}\}/Skill,Task,${{ github.event.issue.body }}/'
+mutant "stack list not from base"   's/bash scripts\/factory-stack.sh --list --no-rust/echo/'
+mutant "allowlist write token"      '0,/^      contents: read$/s//      contents: write/'
+mutant "codex not opt-in"           's/ \&\& vars.OPEN_FACTORY_AGENT == .codex.//'
+mutant "codex write token"          '/^  codex:/,/^  publish:/s/^      contents: read$/      contents: read\n      pull-requests: write/'
+mutant "codex unpinned"             's/codex-action@[0-9a-f]{40}/codex-action@v1/'
+mutant "codex full access"          's/sandbox: workspace-write/sandbox: danger-full-access/'
+mutant "codex unsafe"               's/safety-strategy: drop-sudo/safety-strategy: unsafe/'
+bash tests/factory-workflow/allowlist.sh || fail=1
 bash tests/factory-workflow/publish.sh || fail=1
 exit $fail

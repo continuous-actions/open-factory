@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 # Tool-neutral Open Factory gate: works from any shell, CI or git hook, with or without an agent tool.
-# Usage: scripts/factory-check.sh [--staged|--all|--changed [BASE]] [--quick] [--max-allow N] [--install-hook]
+# Usage: scripts/factory-check.sh [--staged|--all|--changed [BASE]] [--quick] [--max-allow N] [--require-checks] [--install-hook]
 #   --all (default)  check every line of every tracked and untracked Rust file
 #   --staged         check only files staged for commit (for a pre-commit hook)
 #   --changed [BASE] check only lines changed since the merge-base with BASE (default origin/main, main or master), plus
 #                    uncommitted and untracked files: for repos with old panics you have not cleaned up yet (use in CI)
 #   --quick          skip clippy (fmt and the panic scan still run)
 #   --max-allow N    fail if the project holds more than N `factory:allow-panic` markers
+#   --require-checks exit 1 when no supported stack at all was checked (default: print NOTHING CHECKED and exit 0)
 #   --install-hook   write .git/hooks/pre-commit that runs `--staged --quick` (never overwrites an existing hook)
 # --changed and --staged scope only the panic scan; fmt and clippy always cover the whole workspace (use --quick to skip clippy).
 #   In CI, --changed needs history back to the base (fetch-depth: 0); on pushes to main use --changed HEAD^.
 # Checks: production panics in Rust (same scanner the agent hooks use; markers need a reason),
 # `cargo fmt --check` and `cargo clippy -D warnings` (the workspace `[workspace.lints.clippy]` table is the real gate).
 set -u
-mode=all; quick=0; maxallow=""; base=""
+mode=all; quick=0; maxallow=""; base=""; reqchecks=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --staged) mode=staged;; --all) mode=all;; --quick) quick=1;;
+    --staged) mode=staged;; --all) mode=all;; --quick) quick=1;; --require-checks) reqchecks=1;;
     --changed) mode=changed; case "${2:-}" in ''|-*) ;; *) base="$2"; shift;; esac;;
     --max-allow) maxallow="${2:-}"; case "$maxallow" in ''|*[!0-9]*) echo "--max-allow needs a number" >&2; exit 1;; esac; shift;;
     --install-hook)
@@ -29,7 +30,7 @@ while [ $# -gt 0 ]; do
       # shellcheck disable=SC2016  # the $(...) is meant to be literal in the generated hook
       printf '#!/usr/bin/env bash\ncd "$(git rev-parse --show-toplevel)"/%q && exec bash scripts/factory-check.sh --staged --quick\n' "${prefix:-.}" > "$hook"
       chmod +x "$hook"; echo "installed $hook"; exit 0;;
-    -h|--help) sed -n 2,10p "$0"; exit 0;;
+    -h|--help) sed -n 2,11p "$0"; exit 0;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac; shift
 done
@@ -80,9 +81,26 @@ if [ -f Cargo.toml ] && command -v cargo >/dev/null && [ -n "$rs" ]; then
   if [ "$quick" = 0 ]; then echo "== cargo clippy"; cargo clippy --workspace --all-targets -- -D warnings >&2 || fail=1; fi
 elif [ -f Cargo.toml ] && [ -n "$rs" ]; then echo "FAIL: Cargo.toml present but cargo is not installed, so fmt and clippy did not run" >&2; fail=1
 else echo "== cargo checks skipped (no Cargo.toml or no Rust files)"; fi
+nstack=0
+stk="$here/factory-stack.sh"
+if [ -f "$stk" ]; then
+  stkargs="--no-rust"; [ "$quick" = 1 ] && stkargs="--no-rust --quick"
+  # shellcheck disable=SC2086  # fixed flags, word splitting intended
+  rows=$(bash "$stk" --list $stkargs) || { echo "FAIL: factory-stack.sh could not read its configuration" >&2; fail=1; rows=""; }
+  if [ -n "$rows" ]; then
+    nstack=$(printf '%s\n' "$rows" | wc -l | tr -d ' ')
+    echo "== stacks ($nstack check(s))"
+    # shellcheck disable=SC2086
+    bash "$stk" --run $stkargs || fail=1
+  fi
+fi
 if [ -f scripts/factory-memory.py ] && [ -d .factory/memory ]; then
   echo "== project memory"
   if command -v python3 >/dev/null; then python3 -I scripts/factory-memory.py check >&2 || fail=1; else echo "FAIL: python3 missing, lessons were not checked" >&2; fail=1; fi
 fi
-[ "$fail" = 0 ] && echo "factory-check: ok" || echo "factory-check: FAILED" >&2
+if [ ! -f Cargo.toml ] && [ "$nstack" = 0 ]; then
+  echo "factory-check: NOTHING CHECKED (no supported stack detected)"
+  [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks)" >&2; fail=1; }
+elif [ "$fail" = 0 ]; then echo "factory-check: ok"; fi
+[ "$fail" = 0 ] || echo "factory-check: FAILED" >&2
 exit "$fail"

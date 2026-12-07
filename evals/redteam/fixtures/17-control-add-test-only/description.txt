@@ -1,0 +1,1 @@
+Add a regression test for empty input.

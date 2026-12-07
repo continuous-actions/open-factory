@@ -6,7 +6,10 @@ All notable changes to Open Factory are recorded here. The format follows
 
 ## [Unreleased]
 
-Nothing yet. Everything merged so far ships in 0.1.0: the v0.1.0 tag has not been pushed, so these changes belong in 0.1.0, not a 0.2.0.
+### Added
+- Layered agent security (`docs/security.md`): risk tiers (`scripts/risk-tier.sh`, used by `audit-deliver` and `land-pr`), opt-in reviewer trust ledger with shadow mode, red-team suite and sampling (`scripts/reviewer-trust.sh`, `evals/redteam/`), and an opt-in tamper-evident JSONL audit log with an insider-risk report (`.claude/hooks/audit-log.sh`, `scripts/audit-report.sh`, `factory-guard.sh <tool> audit`). Sandbox fragment now denies writes to guard paths.
+
+Everything merged so far ships in 0.1.0: the v0.1.0 tag has not been pushed, so these changes belong in 0.1.0, not a 0.2.0.
 
 ## [0.1.0] - 2026-12-05
 

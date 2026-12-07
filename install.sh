@@ -56,7 +56,7 @@ valid_rel() {
   case "$1" in
     AGENTS.md|CLAUDE.md|GEMINI.md|.agents/*|.claude/*|.codex/*|.cursor/*|.gemini/*|rules-src/*) ;;
     .github/instructions/*|.github/agents/*|.github/hooks/*|.github/workflows/factory.yml) ;;
-    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py) ;;
+    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/reviewer-trust.sh) ;;
     *) return 1;;
   esac
   return 0
@@ -112,7 +112,7 @@ if [ "$uninstall" = 1 ]; then
     cp "$tmp" "$f"; rm -f "$tmp"; echo "unlinked $lf from the kit contract"
   done < <(manifest_links)
   if case "$old_gitignore" in created|appended|true) true;; *) false;; esac && [ -f "$dst/.gitignore" ] && [ ! -L "$dst/.gitignore" ] && safe_write .gitignore; then
-    tmp="$(mktemp)"; awk '{l=$0; sub(/\r$/,"",l)} l!=".claude/settings.local.json"' "$dst/.gitignore" > "$tmp"; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp"
+    tmp="$(mktemp)"; awk '{l=$0; sub(/\r$/,"",l)} l!=".claude/settings.local.json" && l!=".open-factory/audit/" && l!=".open-factory/trust/"' "$dst/.gitignore" > "$tmp"; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp"
     [ -s "$dst/.gitignore" ] || [ "$old_gitignore" != created ] || { rm -f "$dst/.gitignore"; echo "removed empty .gitignore"; }
   fi
   rm -f "$old_manifest"; rmdir "$dst/.open-factory" 2>/dev/null || true
@@ -294,6 +294,9 @@ safe_exec scripts/factory-check.sh
 copy scripts/pr-guard-paths.sh scripts/pr-guard-paths.sh   # land-pr / address-review protected-path gate
 safe_exec scripts/pr-guard-paths.sh
 copy scripts/factory-memory.py scripts/factory-memory.py   # lessons store CLI (the learn skill and understand-plan call it)
+for s in risk-tier audit-report reviewer-trust; do   # risk tiers (land-pr, audit-deliver); opt-in audit report and reviewer trust ledger
+  copy "scripts/$s.sh" "scripts/$s.sh"; safe_exec "scripts/$s.sh"
+done
 
 if has claude; then
   copy CLAUDE.md CLAUDE.md
@@ -308,6 +311,7 @@ if has claude; then
     if ! has_line "$dst/.gitignore" '.claude/settings.local.json'; then
       append_line "$dst/.gitignore" '.claude/settings.local.json'; if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi
     fi
+    for g in .open-factory/audit/ .open-factory/trust/; do append_line "$dst/.gitignore" "$g"; done   # audit log and trust ledger are local data, never committed
   fi
 fi
 has codex   && copy_tree dist/codex/.codex ".codex/"
@@ -322,7 +326,7 @@ for t in codex cursor gemini copilot; do
   if has "$t"; then hook_tools="$hook_tools $t"; copy_tree "adapters/hooks/$t" ""; fi
 done
 if [ -n "$hook_tools" ]; then
-  for h in secret-guard rust-panic-check fmt-check; do copy ".claude/hooks/$h.sh" ".agents/hooks/$h.sh"; done
+  for h in secret-guard rust-panic-check fmt-check audit-log; do copy ".claude/hooks/$h.sh" ".agents/hooks/$h.sh"; done
   for h in "$dst"/.agents/hooks/*.sh; do safe_exec ".agents/hooks/${h##*/}"; done
   command -v jq >/dev/null || warn "jq is required by the hook guards; install it (without it the secret guard blocks file access, and on Copilot every tool call)."
 fi
@@ -375,7 +379,7 @@ if [ ${#warnings[@]} -gt 0 ]; then
 fi
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
 if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
-  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh scripts/pr-guard-paths.sh scripts/factory-memory.py .open-factory .gitignore .github/workflows/factory.yml scripts/factory-publish.sh; do [ -e "$dst/$p" ] && kit+=("$p"); done
+  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh scripts/pr-guard-paths.sh scripts/factory-memory.py scripts/risk-tier.sh scripts/audit-report.sh scripts/reviewer-trust.sh .open-factory .gitignore .github/workflows/factory.yml scripts/factory-publish.sh; do [ -e "$dst/$p" ] && kit+=("$p"); done
   echo "Next: commit the kit on its own (cd $dst && git add ${kit[*]} && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 else
   echo "Next: start your tool in $dst and describe an outcome."

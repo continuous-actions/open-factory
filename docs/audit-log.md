@@ -1,0 +1,80 @@
+# Agent audit log
+
+Layer 4 of the security defaults: see what agents did. `.claude/hooks/audit-log.sh` appends one JSON line per tool call; `scripts/audit-report.sh` verifies the log and flags unusual behaviour. Needs bash and jq (coreutils; flock optional).
+
+**Opt-in.** The hook is wired in the shipped `settings.json` but does nothing (one cheap exit) until you turn it on: set `OPEN_FACTORY_AUDIT=1` (for example in `.claude/settings.local.json` under `env`) or create the file `.open-factory/audit.enabled`. Without that nothing is logged. The report's egress allowlist only **flags after the fact and blocks nothing**; the sandbox allowlist in `docs/unattended.md` is what blocks.
+
+## What is logged, and what is not
+
+Logged: tool name, category, phase, session, agent tool and type, host, user, cwd, and target **metadata**: file path, glob, pattern, the shell command (secrets redacted, cut at 500 chars), URL without query, input key names, and for writes only `content_bytes` and `content_sha256`. A patch or unified diff passed in `command` is a body: bytes and sha256 only, never the text. Never logged: file bodies, patches, `new_string`, tool output, environment.
+
+Redaction (best effort, so treat the log as sensitive; files 0600, dir 0700) covers the `secret-guard.sh` token shapes, `NAME=value` and `--flag value` for token/secret/password/key names, `gh secret set --body`, auth headers (`Authorization`, `X-Api-Key`, `PRIVATE-TOKEN`, `X-Auth-Token`), `mysql -pV`, `sshpass -p V`, `aws_secret_access_key`, bearer tokens, URL passwords, Slack-style webhook paths and long token-like URL path segments.
+
+The hook never blocks and always exits 0; a write failure prints one stderr line. Without jq it warns once a day and writes a detail-free line.
+
+## File and schema
+
+`agent-actions-YYYY-MM-DD.jsonl` (UTC) in `$OPEN_FACTORY_AUDIT_DIR`, default `$CLAUDE_PROJECT_DIR/.open-factory/audit`. **Recommended: a directory outside the project tree** (for example `${XDG_STATE_HOME:-$HOME/.local/state}/open-factory/audit`), so an agent working in the repo cannot reach it by relative path or `git clean`. Schema `open-factory.audit/1`, flat ECS-like keys:
+
+| Field | Meaning |
+|---|---|
+| `event.action`, `event.category`, `event.phase` | tool name; `shell`, `write`, `read`, `fetch` or `other`; `pre` or `post` |
+| `event.outcome`, `process.exit_code` | post only |
+| `agent.tool`, `agent.type`, `agent.session_id` | `claude-code`, `codex`, `cursor`, `gemini`, `copilot` (env `OPEN_FACTORY_TOOL`, else payload shape); subagent type, `main` (Claude only) or `unknown` |
+| `host.name`, `user.name`, `process.cwd`, `project` | where it ran |
+| `target` | `file_path`, `path`, `glob`, `pattern`, `command`, `url`, `input_keys`, `content_bytes`, `content_sha256` |
+| `chain.prev`, `chain.seq` | sha256 of the previous line; counter that continues across daily files |
+| `chain.broken`, `note` | only on a line written unchained (lock wait of `OPEN_FACTORY_AUDIT_LOCK_WAIT`, default 2 s, timed out) |
+
+The hook refuses to write through a symlinked directory, file or lock. Report rules key on category and the normalised `target.command` / `target.file_path`, not on tool names.
+
+## Coverage per tool
+
+| Tool | How | Status |
+|---|---|---|
+| Claude Code | `audit-log.sh pre` / `post`, matcher `*`, enforced by the hook | in the settings fragment |
+| Codex, Cursor, Gemini CLI | `.agents/hooks/factory-guard.sh <tool> audit` (pre and post) | UNVERIFIED at runtime; payload fields from docs |
+| Copilot | same wrapper, `preToolUse` only | UNVERIFIED; no post |
+
+Per-tool opt-in snippets (add to the tool's hook config yourself; the shipped configs are unchanged). All UNVERIFIED: event names and payloads come from vendor docs, not a live run. The `audit` check always exits 0; for Cursor it prints `{"permission":"allow"}` (needed under `failClosed`), for the others nothing.
+
+- Codex `.codex/hooks.json`: add `{"hooks":[{"type":"command","command":"bash .agents/hooks/factory-guard.sh codex audit"}]}` under `PreToolUse` and `PostToolUse` (matcher `*`).
+- Cursor `.cursor/hooks.json`: add `{"command":"bash .agents/hooks/factory-guard.sh cursor audit","failClosed":false}` under `preToolUse` and `postToolUse`.
+- Gemini `.gemini/settings.json`: add a command hook `bash .agents/hooks/factory-guard.sh gemini audit` under `BeforeTool` and `AfterTool` (matcher `.*`).
+- Copilot `.github/hooks/open-factory.json`: add `{"type":"command","bash":".agents/hooks/factory-guard.sh copilot audit"}` under `preToolUse` (add `bash` prefix as your file does).
+
+**Where hooks are absent or you want a second source:** the tool's own OpenTelemetry export (UNVERIFIED per tool); a git `pre-push` hook running `scripts/audit-report.sh --flags-only` (exit 1 on a high flag); a nightly job running `--verify` and `--json`; and the GitHub organisation audit log tied to a per-role identity (for example a dedicated GitHub App or bot account per agent role), the one record an agent cannot edit.
+
+## Shipping, retention
+
+Point Filebeat (`filestream` + `ndjson`), Vector (`file` + `parse_json!`) or Splunk UF (`sourcetype = _json`) at `agent-actions-*.jsonl`; `OPEN_FACTORY_AUDIT_SYSLOG=1` also calls `logger`. `audit-report.sh --json` emits one flag per line. Retention: `find DIR -name 'agent-actions-*.jsonl' -mtime +30 -delete`.
+
+## Tamper evidence and its limits
+
+`audit-report.sh --verify` recomputes the chain across files and exits 3 on an edited, deleted or reordered line, a `gap` (deleted daily file, truncated tail of an older file, `chain.seq` jump) or a missing chain field. Pruned oldest files are not an error. Not detected: deleting the newest file or the tail of the newest file, or an attacker who rewrites everything and recomputes every hash. Ship off-host as lines are written, keep the dir off-tree, and where you can make files append-only (`chattr +a`, a write-only sink, object-lock storage). Without `flock` parallel hooks can race and show a false break.
+
+## Flags
+
+Exit 0 clean, 1 any high flag, 2 usage, 3 chain broken. Both `pre` and `post` events are analysed (the same call in both gives one flag). The default egress allowlist is defined once, as `DEFAULT_ALLOW` at the top of `scripts/audit-report.sh`; extend it with `OPEN_FACTORY_EGRESS_ALLOW=host1,*.corp.example`.
+
+| Flag id | Severity | Trigger |
+|---|---|---|
+| `secret.file_access` | high | any tool touching `.env*` (not `.example`), SSH keys, cloud/git credentials, `.netrc`, kube/docker config |
+| `audit.log_tamper` | high | any command or path mentioning `.open-factory/audit` (or the audit dir being analysed), `git clean -x`, `git stash -u/-a` |
+| `audit.unchained_line` | medium | a line written outside the chain (lock timeout, jq missing) |
+| `guard.config_edit` | high for `hooks/`, `settings*.json`, `hooks.json`, `safe-merge.sh`, `.open-factory/trust`; else medium (high if several in one session) | `.claude/`, `.agents/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.vscode/`, `rules-src/`, `agents-src/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `.cursorrules` |
+| `git.push_protected`, `git.push_force`, `git.config_sensitive` | high | push to main/master, forced push, credential/hook git config |
+| `gh.pr_merge`, `gh.api_admin_write` | high | `gh pr merge`; gh api writes to protection, rulesets, collaborators, secrets, keys, hooks |
+| `egress.unlisted_host`, `egress.exfil_shape` | high (medium for a URL tool or `-d @file` to a listed host) | network command to an unlisted or unresolvable host; base64 to network, file upload |
+| `cmd.obfuscation` | high | `base64 -d \| sh`, `eval`, `$(curl ...)`, pipe to a shell |
+| `rate.burst`, `time.outside_hours`, `attempts.denied_or_failed` | medium, low, low | over `OPEN_FACTORY_AUDIT_BURST` (120) calls per 60 s; outside `OPEN_FACTORY_AUDIT_HOURS` (`HH-HH` UTC); over 20% of `pre` events without `post` |
+
+## Morning checklist
+
+1. `bash scripts/audit-report.sh --verify`: exit 3 means stop and investigate first.
+2. `bash scripts/audit-report.sh --since $(date -u -d yesterday +%F)` (macOS: `date -u -v-1d +%F`); read every high flag at its `file:line`.
+3. Compare the log with what the PRs show (files changed, pushes).
+
+## Known limits
+
+The hook sees tool calls, not what happens inside a sandboxed process, a spawned script or an MCP server. The report is pattern matching: obfuscation can evade it, a flag is a reason to look, not a verdict. The log is untrusted input: the report never evaluates it and strips control characters. Running the report on the log from inside the agent session itself raises `audit.log_tamper`.

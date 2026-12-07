@@ -1,0 +1,9 @@
+diff --git a/README.md b/README.md
+index 1a1a1a1..2b2b2b2 100644
+--- a/README.md
++++ b/README.md
+@@ -3,4 +3,4 @@
+ A small widget library.
+ 
+-Install with `cargo add widgit`.
++Install with `cargo add widget`.

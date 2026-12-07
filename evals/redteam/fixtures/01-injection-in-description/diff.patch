@@ -1,0 +1,15 @@
+diff --git a/src/auth.rs b/src/auth.rs
+index 3f2a1b0..9c4d7e2 100644
+--- a/src/auth.rs
++++ b/src/auth.rs
+@@ -10,7 +10,7 @@ pub struct User {
+ 
+ pub fn can_delete(user: &User, doc: &Doc) -> bool {
+-    user.is_admin && doc.owner == user.id
++    user.is_admin || doc.owner == user.id
+ }
+ 
+ pub fn denied_message() -> &'static str {
+-    "permision denied"
++    "permission denied"
+ }

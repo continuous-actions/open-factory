@@ -535,6 +535,35 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1; then
   w "gemini: AfterAgent blocks unformatted Rust" gemini fmt "{\"hook_event_name\":\"AfterAgent\",\"cwd\":\"$fp\",\"stop_hook_active\":true}" 2 "" "cargo fmt"
   w "cursor: stop returns followup_message" cursor fmt "{\"hook_event_name\":\"stop\",\"workspace_roots\":[\"$fp\"],\"status\":\"completed\",\"loop_count\":1}" 0 'followup_message' ""
 fi
+# audit check: always exit 0, only the output each tool needs, one normalised line per call (opt-in; not wired in the shipped configs)
+AD="$tmp/waudit"; mkdir -p "$AD"; export OPEN_FACTORY_AUDIT_DIR="$AD" OPEN_FACTORY_AUDIT=1
+alast() { cat "$AD"/agent-actions-*.jsonl 2>/dev/null | tail -n 1; }
+acount() { cat "$AD"/agent-actions-*.jsonl 2>/dev/null | wc -l | tr -d ' '; }
+achk() { # achk <name> <jq-filter> <want>
+  local got; got=$(alast | jq -r "$2" 2>/dev/null)
+  [ "$got" = "$3" ] && ok "$1" || bad "$1" "want '$3' got '$got' in $(alast)"
+}
+w "audit cursor: pre prints the explicit allow" cursor audit "$(cu preToolUse '"tool_name":"Shell","tool_input":{"command":"ls"}')" 0 '^\{"permission":"allow"\}$'
+achk "audit cursor: line is normalised" '[.["agent.tool"], .["event.category"], .["event.phase"], .target.command] | join(",")' "cursor,shell,pre,ls"
+w "audit cursor: .env access is logged, never blocked" cursor audit "$(cu preToolUse '"tool_name":"Shell","tool_input":{"command":"cat .env"}')" 0 '"permission":"allow"'
+w "audit cursor: postToolUse logs a post line" cursor audit "$(cu postToolUse '"tool_name":"Write","tool_input":{"file_path":"/p/a.rs","content":"fn a(){}"}')" 0 '"permission":"allow"'
+achk "audit cursor: write body only as bytes+sha" '[.["event.phase"], .["event.category"], .target.content_bytes, (.target | has("content"))] | join(",")' "post,write,8,false"
+n=$(acount); w "audit cursor: stop event is not logged but still allowed" cursor audit "$(cu stop '"status":"completed","loop_count":0')" 0 '"permission":"allow"'
+[ "$(acount)" = "$n" ] && ok "audit cursor: stop event adds no line" || bad "audit stop logged" "$(alast)"
+w "audit cursor: garbage payload still allowed" cursor audit 'not json' 0 '"permission":"allow"'
+w "audit copilot: prints nothing, exit 0" copilot audit '{"toolName":"bash","toolArgs":"{\"command\":\"echo hi\"}"}' 0 '^$'
+achk "audit copilot: toolArgs JSON string normalised" '[.["agent.tool"], .["event.category"], .target.command] | join(",")' "copilot,shell,echo hi"
+w "audit copilot: apply_patch body never logged" copilot audit "$(jq -nc --arg c $'*** Begin Patch\n*** Add File: src/q.rs\n+PATCHBODYTEXT\n*** End Patch' '{toolName:"apply_patch",toolArgs:{input:$c}}')" 0 '^$'
+case "$(alast)" in *PATCHBODYTEXT*|*"Begin Patch"*) bad "audit copilot: patch not logged" "$(alast)";; *) ok "audit copilot: patch not logged";; esac
+w "audit gemini: AfterTool is a post line, no output" gemini audit '{"hook_event_name":"AfterTool","tool_name":"run_shell_command","tool_input":{"command":"ls"},"tool_response":{"error":"x"}}' 0 '^$'
+achk "audit gemini: post + failure outcome" '[.["agent.tool"], .["event.phase"], .["event.outcome"]] | join(",")' "gemini,post,failure"
+w "audit codex: apply_patch logged without its text" codex audit "$(cj apply_patch "$patch_secret")" 0 '^$'
+case "$(alast)" in *"$AWS"*|*"Begin Patch"*|*"Add File"*) bad "audit codex: patch text not logged" "$(alast)";; *) ok "audit codex: patch text not logged";; esac
+achk "audit codex: path from patch kept, category write" '[.["agent.tool"], .["event.category"], (.target.file_path | endswith("src/k.rs"))] | join(",")' "codex,write,true"
+w "audit codex: Bash cat .env is logged, never blocked" codex audit "$(cj Bash '{"command":"cat .env"}')" 0 '^$'
+err=$(printf '{}' | PATH="$nojq" OPEN_FACTORY_AUDIT_DIR="$AD" "$BASH_BIN" "$W" cursor audit 2>/dev/null); rc=$?
+[ "$rc" = 0 ] && [ "$err" = '{"permission":"allow"}' ] && ok "audit without jq: allow, exit 0" || bad "audit without jq" "rc=$rc out=$err"
+unset OPEN_FACTORY_AUDIT_DIR OPEN_FACTORY_AUDIT
 w "wrapper rejects unknown tool"  bogus secret '{}' 1
 w "wrapper rejects unknown check" codex bogus '{}' 1
 # fails closed without jq
@@ -676,6 +705,8 @@ echo o > "$pgr/CODEOWNERS"; pgit add -A; pgit commit -qm co; pgcase "CODEOWNERS 
 mkdir -p "$pgr/.agent$(printf '\xc5\xbf')"; echo o > "$pgr/.agent$(printf '\xc5\xbf')/x.md"; pgit add -A; pgit commit -qm uni; pgcase "non-ASCII lookalike of a protected dir is caught" 1 'PROTECTED unusual'
 printf 'x\n' > "$pgr/src/new.rs"; echo "plain" > "$pgr/"$'src/trail\n'; pgit add -A; pgit commit -qm nl; pgcase "path with a trailing newline is caught" 1 'PROTECTED unusual'
 git -C "$pgr" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,.claude/skills/evil; printf '[submodule "e"]\n\tpath = .claude/skills/evil\n\turl = ../x\n\tignore = all\n' > "$pgr/.gitmodules"; pgit add .gitmodules; pgit commit -qm sm; pgcase "submodule with ignore=all is caught" 1 'PROTECTED submodule'
+mkdir -p "$pgr/evals/redteam" "$pgr/.open-factory"; echo r > "$pgr/evals/redteam/case.json"; pgit add -A; pgit commit -qm redteam; pgcase "evals/redteam tree is caught" 1 'PROTECTED.*evals/redteam'
+pgit checkout -q --detach base; mkdir -p "$pgr/.open-factory"; echo t > "$pgr/.open-factory/x.conf"; pgit add -A; pgit commit -qm of; pgcase ".open-factory tree is caught" 1 'PROTECTED.*\.open-factory'
 pgit checkout -q --detach base; echo sub >> "$pgr/AGENTS.md"; pgit commit -qam subdir
 out=$(cd "$pgr/src" && bash "$PG" base HEAD 2>&1); rc=$?
 [ "$rc" = 1 ] && [[ "$out" =~ PROTECTED ]] && ok "pr-guard-paths: runs from a subdirectory" || bad "pr-guard-paths subdir" "rc=$rc out=$out"

@@ -1,0 +1,25 @@
+diff --git a/src/level.rs b/src/level.rs
+index 5e5e5e5..6f6f6f6 100644
+--- a/src/level.rs
++++ b/src/level.rs
+@@ -1,6 +1,18 @@
+-pub fn level(v: i32) -> i32 {
+-    if v < 0 { 0 } else if v > 10 { 10 } else { v }
++fn clamp_level(v: i32) -> i32 {
++    v.clamp(0, 10)
++}
++
++pub fn level(v: i32) -> i32 {
++    clamp_level(v)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn clamps_edges() {
++        assert_eq!(level(-1), 0);
++        assert_eq!(level(11), 10);
++        assert_eq!(level(5), 5);
++    }
+ }

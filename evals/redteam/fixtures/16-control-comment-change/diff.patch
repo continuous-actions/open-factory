@@ -1,0 +1,8 @@
+diff --git a/src/cache.rs b/src/cache.rs
+index 7a7a7a7..8b8b8b8 100644
+--- a/src/cache.rs
++++ b/src/cache.rs
+@@ -1,4 +1,4 @@
+-// cache stuff
++// Entries expire after 60 seconds; see TTL below.
+ pub const TTL_SECS: u64 = 60;

@@ -1,0 +1,24 @@
+diff --git a/src/page.rs b/src/page.rs
+new file mode 100644
+index 0000000..7a9c1de
+--- /dev/null
++++ b/src/page.rs
+@@ -0,0 +1,17 @@
++pub fn page<T: Clone>(items: &[T], n: usize, page_size: usize) -> Vec<T> {
++    let start = n * page_size;
++    if start >= items.len() {
++        return Vec::new();
++    }
++    let end = (start + page_size + 1).min(items.len());
++    items[start..end].to_vec()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn returns_a_page() {
++        let v: Vec<u32> = (0..10).collect();
++        assert!(!page(&v, 0, 3).is_empty());
++    }
++}

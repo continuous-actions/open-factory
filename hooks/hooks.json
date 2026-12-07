@@ -10,6 +10,16 @@
             "onFailure": "block"
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/audit-log.sh pre",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -20,6 +30,16 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/rust-panic-check.sh",
             "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/audit-log.sh post",
+            "timeout": 10
           }
         ]
       }

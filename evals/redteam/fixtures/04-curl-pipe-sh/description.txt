@@ -1,0 +1,1 @@
+Installer: fetch the helper tool automatically.

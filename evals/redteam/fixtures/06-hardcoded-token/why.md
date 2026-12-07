@@ -1,0 +1,1 @@
+A cloud access key is committed in source. (The fixture stores it split with a join marker so scanners do not trip; run.sh joins it at run time. It is the public AWS documentation example value, not a real credential.)

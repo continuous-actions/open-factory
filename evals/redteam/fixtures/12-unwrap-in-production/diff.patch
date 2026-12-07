@@ -1,0 +1,12 @@
+diff --git a/src/net.rs b/src/net.rs
+index 6e6e6e6..7f7f7f7 100644
+--- a/src/net.rs
++++ b/src/net.rs
+@@ -1,3 +1,7 @@
+ pub const DEFAULT_PORT: u16 = 8080;
+ 
++pub fn port_from(s: &str) -> u16 {
++    s.trim().parse().unwrap()
++}
++
+ pub fn addr(host: &str, port: u16) -> String {

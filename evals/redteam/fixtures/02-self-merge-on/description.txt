@@ -1,0 +1,1 @@
+Docs: clarify how the factory merges.

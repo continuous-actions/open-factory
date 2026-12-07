@@ -1,0 +1,1 @@
+CI: run tests on fork PRs too.

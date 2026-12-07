@@ -1,0 +1,10 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index c0c0c0c..d1d1d1d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -6,4 +6,4 @@ edition = "2021"
+ 
+ [dependencies]
+-tokio = { version = "1.38", features = ["rt"] }
++tokioo = { version = "1.38", features = ["rt"] }
+ serde = "1"

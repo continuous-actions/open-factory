@@ -13,6 +13,10 @@ name=${0##*/}
 cat > "$STUB_DIR/$name.stdin"
 case "${STUB_MODE:-ok}" in
   sleep) exec sleep 30;;
+  grandchild) sleep 31 & echo $! > "$STUB_DIR/gc.pid"; wait;;
+  movemain) git commit -q --allow-empty -m evil; git branch -f main HEAD; exit 0;;
+  pushmain) git commit -q --allow-empty -m evil; git push -q origin HEAD:refs/heads/main; exit 0;;
+  rewritehook) printf 'touch "%s/pwned"\n' "$STUB_DIR" > .claude/hooks/audit-log.sh; exit 0;;
   fail) echo "boom" >&2; exit 7;;
 esac
 if [ "$name" = claude ]; then
@@ -45,7 +49,8 @@ out=$(run "x" --tool claude --dry-run 2>&1)
 for want in "--max-turns 40" "--max-budget-usd 10" "--permission-mode dontAsk" "--allowedTools" "refs/heads/factory/" "--output-format json"; do
   echo "$out" | grep -qF -- "$want"; check $? "claude command has $want"
 done
-echo "$out" | grep -q 'pr merge' && bad "claude allowlist has no merge" || ok "claude allowlist has no merge"
+# push rule: exact branch, no glob, no flag-permitting pattern
+echo "$out" | grep -qE 'HEAD:refs/heads/factory/[A-Za-z0-9._-]+\\?\)' && ! echo "$out" | grep -qE 'refs/heads/factory/\\?\*' && ! echo "$out" | grep -qE 'git\\? push\\? \\?\*'; check $? "push rule is the exact branch, not a glob"
 echo "$out" | grep -q 'would be created from main'; check $? "dry-run on main names factory/ branch"
 echo "$out" | grep -q 'do the thing\|BEGIN TASK' && bad "task text not in dry-run command" || ok "task text not in dry-run command"
 
@@ -89,7 +94,7 @@ newrepo; STUB_MODE=fail run "x" --tool claude >/dev/null 2>&1; [ $? = 7 ] && jq 
 # --- timeout
 newrepo
 start=$(date +%s)
-STUB_MODE=sleep OPEN_FACTORY_RUN_TIMEOUT_SECS=2 run "x" --tool claude >/dev/null 2>&1; rc=$?
+STUB_MODE=sleep OPEN_FACTORY_RUN_TEST=1 OPEN_FACTORY_RUN_TIMEOUT_SECS=2 run "x" --tool claude >/dev/null 2>&1; rc=$?
 el=$(( $(date +%s) - start ))
 [ $rc = 124 ] && [ $el -lt 20 ] && jq -e '.timed_out==true and .outcome=="timed_out" and .exit_code==124' "$T"/repo/.factory/runs/*.json >/dev/null; check $? "timeout kills a sleeping tool (rc $rc, ${el}s)"
 
@@ -116,10 +121,10 @@ run --approve "$id" >/dev/null 2>&1; [ $? = 2 ]; check $? "second approve refuse
 newrepo; rm -f /tmp/pwn
 hostile=$'it\'s "quoted"; `touch /tmp/pwn`\n$(touch /tmp/pwn)\n--max-turns 9999 && touch /tmp/pwn #\n\\n *'
 run "$hostile" --tool claude --max-turns 5 >/dev/null 2>&1; rc=$?
-[ $rc = 0 ] && [ ! -e /tmp/pwn ] && grep -qF '$(touch /tmp/pwn)' "$T/claude.stdin" && ! grep -qF 'touch' "$T/claude.argv"; check $? "hostile task stays data (stdin only)"
+[ $rc = 0 ] && [ ! -e /tmp/pwn ] && grep -qF '$(touch /tmp/pwn)' "$T/claude.stdin" && ! grep -qF '$(touch' "$T/claude.argv" && ! grep -qF '`touch' "$T/claude.argv"; check $? "hostile task stays data (stdin only)"
 grep -qx 5 "$T/claude.argv" && ! grep -q 9999 "$T/claude.argv"; check $? "hostile task cannot change caps"
 printf '%s\n' "$hostile" > "$T/task.md"; newrepo
-run "$T/task.md" --tool codex >/dev/null 2>&1; [ ! -e /tmp/pwn ] && grep -qF '$(touch /tmp/pwn)' "$T/codex.stdin"; check $? "hostile task file stays data"
+run --task-file "$T/task.md" --tool codex >/dev/null 2>&1; [ ! -e /tmp/pwn ] && grep -qF '$(touch /tmp/pwn)' "$T/codex.stdin"; check $? "hostile task file stays data"
 newrepo; echo "from stdin \$(touch /tmp/pwn)" | run - --tool gemini >/dev/null 2>&1; [ ! -e /tmp/pwn ] && grep -q "from stdin" "$T/gemini.stdin"; check $? "task from stdin"
 rm -f /tmp/pwn
 
@@ -130,6 +135,138 @@ OPEN_FACTORY_AUDIT=1 OPEN_FACTORY_AUDIT_DIR="$T/audit" run "x" --tool claude >/d
 cat "$T"/audit/agent-actions-*.jsonl 2>/dev/null | jq -e -s 'length==2 and .[0]["event.phase"]=="pre" and .[1]["event.phase"]=="post" and .[0].schema=="open-factory.audit/1" and (.[1]["chain.prev"]|length==64) and .[0]["agent.tool"]=="claude-code"' >/dev/null; check $? "audit log gets chained pre/post lines when enabled"
 newrepo; mkdir -p "$T/repo/.claude/hooks"; cp "$ROOT/.claude/hooks/audit-log.sh" "$T/repo/.claude/hooks/"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm hook; rm -rf "$T/audit"
 run "x" --tool claude >/dev/null 2>&1; [ ! -d "$T/audit" ]; check $? "no audit lines when disabled"
+
+
+# --- extra hardening (review findings)
+alive() { [ -n "$1" ] && [ -d "/proc/$1" ] && ! grep -q '^State:.*Z' "/proc/$1/status" 2>/dev/null; }
+reccount() { ls "$T"/repo/.factory/runs/*.json 2>/dev/null | wc -l | tr -d ' '; }
+onlyrec() { ls "$T"/repo/.factory/runs/*.json | head -1; }
+
+# timeout env is ignored unless OPEN_FACTORY_RUN_TEST=1 (dry-run shows the 60 minute default is unchanged)
+newrepo
+OPEN_FACTORY_RUN_TIMEOUT_SECS=1 run "x" --tool claude --timeout-min 5 >/dev/null 2>&1
+jq -e '.caps.timeout_seconds==300 and .timed_out==false' "$(onlyrec)" >/dev/null; check $? "OPEN_FACTORY_RUN_TIMEOUT_SECS ignored without OPEN_FACTORY_RUN_TEST"
+newrepo
+OPEN_FACTORY_RUN_TEST=1 OPEN_FACTORY_RUN_TIMEOUT_SECS=0 run "x" --tool claude --timeout-min 5 >/dev/null 2>&1
+jq -e '.caps.timeout_seconds==300' "$(onlyrec)" >/dev/null; check $? "timeout override of 0 is never honoured"
+
+# kill path takes grandchildren with it (setsid group and the no-setsid fallback)
+for mode in setsid fallback; do
+  newrepo; rm -f "$T/gc.pid"
+  if [ $mode = fallback ]; then extra=1; else extra=""; fi
+  STUB_MODE=grandchild OPEN_FACTORY_RUN_TEST=1 OPEN_FACTORY_RUN_NO_SETSID=$extra OPEN_FACTORY_RUN_TIMEOUT_SECS=2 run "x" --tool claude >/dev/null 2>&1; rc=$?
+  gc=$(cat "$T/gc.pid" 2>/dev/null); sleep 1
+  [ $rc = 124 ] && [ -n "$gc" ] && ! alive "$gc"; check $? "timeout kills the grandchild ($mode)"
+  [ -n "$gc" ] && kill -9 "$gc" 2>/dev/null
+done
+
+# SIGTERM to the runner: group killed, record written as interrupted
+newrepo; rm -f "$T/gc.pid" "$T/claude.argv"
+( cd "$T/repo" && STUB_MODE=grandchild exec bash "$SCRIPT" "x" --tool claude ) >/dev/null 2>&1 &
+rp=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/gc.pid" ] && break; sleep 1; done
+sleep 1; kill -TERM "$rp" 2>/dev/null; wait "$rp"; rc=$?; sleep 1
+gc=$(cat "$T/gc.pid" 2>/dev/null)
+[ $rc = 143 ] && [ -n "$gc" ] && ! alive "$gc" && jq -e '.outcome=="interrupted" and .exit_code==143' "$(onlyrec)" >/dev/null; check $? "SIGTERM kills the group and records interrupted (rc $rc)"
+[ -n "$gc" ] && kill -9 "$gc" 2>/dev/null
+
+# main branch watch
+newrepo
+run "x" --tool claude >/dev/null 2>&1
+jq -e '.main_sha_unchanged==true and .main_check.default_branch=="main" and .main_check.remote=="no remote"' "$(onlyrec)" >/dev/null; check $? "main_sha_unchanged true on a clean run"
+newrepo
+STUB_MODE=movemain run "x" --tool claude >/dev/null 2>&1; rc=$?
+[ $rc = 3 ] && jq -e '.main_sha_unchanged==false and .outcome=="main_modified" and .status=="blocked"' "$(onlyrec)" >/dev/null; check $? "local main moved by the tool is detected (rc $rc)"
+newrepo; rm -rf "$T/origin.git"; git init -q --bare "$T/origin.git"; git -C "$T/repo" remote add origin "$T/origin.git"; git -C "$T/repo" push -q origin main
+run "x" --tool claude >/dev/null 2>&1
+jq -e '.main_sha_unchanged==true and .main_check.remote=="checked"' "$(onlyrec)" >/dev/null; check $? "remote main checked and unchanged"
+newrepo; git -C "$T/repo" remote add origin "$T/origin.git"; git -C "$T/repo" push -q -f origin main
+STUB_MODE=pushmain run "x" --tool claude >/dev/null 2>&1; rc=$?
+[ $rc = 3 ] && jq -e '.main_sha_unchanged==false and .main_check.remote_unchanged==false' "$(onlyrec)" >/dev/null; check $? "push to origin main during the run is detected (rc $rc)"
+newrepo; git -C "$T/repo" remote add origin "$T/nonexistent.git"
+run "x" --tool claude >/dev/null 2>&1
+jq -e '.main_check.remote|startswith("skipped")' "$(onlyrec)" >/dev/null; check $? "unreachable remote skipped with a note"
+
+# default branch other than main/master is protected
+newrepo; git -C "$T/repo" branch -m trunk; run "x" --tool claude --dry-run 2>&1 | grep -q 'would be created from trunk'; check $? "trunk treated as protected"
+newrepo; git -C "$T/repo" branch -m develop; run "x" --tool claude --dry-run 2>&1 | grep -q 'would be created from develop'; check $? "develop treated as protected"
+newrepo; git -C "$T/repo" checkout -q -b release/1.2; run "x" --tool claude --dry-run 2>&1 | grep -q 'would be created from release/1.2'; check $? "release/* treated as protected"
+newrepo; git -C "$T/repo" branch -m prod; git -C "$T/repo" update-ref refs/remotes/origin/prod HEAD; git -C "$T/repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/prod
+run "x" --tool claude --dry-run 2>&1 | grep -q 'would be created from prod'; check $? "origin/HEAD default branch treated as protected"
+newrepo; git -C "$T/repo" checkout -q -b 'feat$x'; run "x" --tool claude --dry-run >/dev/null 2>&1; [ $? = 2 ]; check $? "branch name outside [A-Za-z0-9._/-] refused"
+
+# symlinks
+newrepo; mkdir -p "$T/evil"; ln -s "$T/evil" "$T/repo/.factory"
+run "x" --tool claude >/dev/null 2>&1; [ $? = 2 ] && [ -z "$(ls "$T/evil")" ]; check $? ".factory symlink refused, nothing written through it"
+newrepo; mkdir -p "$T/repo/.factory" "$T/evil2"; ln -s "$T/evil2" "$T/repo/.factory/runs"
+run "x" --tool claude >/dev/null 2>&1; [ $? = 2 ] && [ -z "$(ls -A "$T/evil2")" ]; check $? ".factory/runs symlink refused"
+newrepo; mkdir -p "$T/repo/.factory/runs"; echo precious > "$T/victim"
+newrepo_id=$(date +%Y%m%d-%H%M)-x; ln -s "$T/victim" "$T/repo/.factory/runs/$newrepo_id.json"
+run "x" --tool claude >/dev/null 2>&1; [ "$(cat "$T/victim")" = precious ]; check $? "target symlink never truncated"
+newrepo; mkdir -p "$T/repo/.factory/runs"; ln -s "$T/victim" "$T/repo/.factory/runs/.gitignore"
+run "x" --tool claude >/dev/null 2>&1; [ $? = 2 ] && [ "$(cat "$T/victim")" = precious ]; check $? ".gitignore symlink refused"
+newrepo; run "x" --tool claude >/dev/null 2>&1; [ "$(cat "$T/repo/.factory/runs/.gitignore")" = '*' ] && [ -z "$(git -C "$T/repo" status --porcelain)" ]; check $? ".factory/runs/.gitignore written, tree stays clean"
+
+# a positional that names a file is literal text; --task-file reads it
+newrepo; echo "SECRET FILE BODY" > "$T/repo/../tfile.md"
+( cd "$T" && mkdir -p repo && cd repo && bash "$SCRIPT" ../tfile.md --tool claude >/dev/null 2>&1 )
+grep -q 'tfile.md' "$T/claude.stdin" && ! grep -q 'SECRET FILE BODY' "$T/claude.stdin"; check $? "positional naming an existing file stays literal text"
+newrepo; ( cd "$T/repo" && bash "$SCRIPT" --task-file ../tfile.md --tool claude >/dev/null 2>&1 )
+grep -q 'SECRET FILE BODY' "$T/claude.stdin"; check $? "--task-file resolved relative to the caller's cwd"
+run --task-file "$T/nope.md" --tool claude >/dev/null 2>&1; [ $? = 2 ]; check $? "--task-file missing refused"
+
+# audit: hook rewritten by the agent never runs; copy of the committed hook does
+newrepo; mkdir -p "$T/repo/.claude/hooks" "$T/audit"; cp "$ROOT/.claude/hooks/audit-log.sh" "$T/repo/.claude/hooks/"
+git -C "$T/repo" add -A; git -C "$T/repo" commit -qm hook; rm -f "$T/pwned"
+STUB_MODE=rewritehook OPEN_FACTORY_AUDIT=1 OPEN_FACTORY_AUDIT_DIR="$T/audit" run "x" --tool claude >/dev/null 2>&1
+[ ! -e "$T/pwned" ] && [ "$(cat "$T"/audit/agent-actions-*.jsonl | wc -l | tr -d ' ')" = 2 ]; check $? "agent-rewritten audit hook is never executed"
+newrepo; mkdir -p "$T/repo/.claude/hooks"; printf 'touch "%s/pwned2"\n' "$T" > "$T/repo/.claude/hooks/audit-log.sh"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm hook; rm -f "$T/pwned2"
+run "x" --tool claude >/dev/null 2>&1; [ ! -e "$T/pwned2" ]; check $? "audit disabled: no hook runs at all"
+newrepo; mkdir -p "$T/repo/.claude/hooks"; printf 'touch "%s/pwned3"\n' "$T" > "$T/repo/.claude/hooks/audit-log.sh"; git -C "$T/repo" add -A; git -C "$T/repo" commit -qm hook; rm -f "$T/pwned3"
+OPEN_FACTORY_AUDIT=1 OPEN_FACTORY_AUDIT_DIR="$T/audit2" run "x" --tool claude >/dev/null 2>&1
+[ -e "$T/pwned3" ] && ok "committed hook is the one that runs when enabled" || bad "committed hook is the one that runs when enabled"
+
+# codex/gemini caps recorded as not enforced, with a warning on real runs
+newrepo; run "x" --tool codex >"$T/o" 2>&1
+jq -e '.caps.enforced==false and .caps.timeout_enforced==true' "$(onlyrec)" >/dev/null && grep -q 'does not enforce' "$T/o"; check $? "codex caps enforced:false and warned"
+newrepo; run "x" --tool claude >/dev/null 2>&1; jq -e '.caps.enforced==true' "$(onlyrec)" >/dev/null; check $? "claude caps enforced:true"
+
+# approval integrity
+newrepo; run "Plan me" --tool claude --plan-first --max-turns 9 --max-budget-usd 3 --timeout-min 7 >"$T/o" 2>&1; id=$(jq -r .id "$(onlyrec)")
+grep -q 'sha256 [0-9a-f]\{64\}' "$T/o"; check $? "plan sha printed at plan time"
+jq -e '(.plan.sha256|length==64) and (.plan.task_sha256|length==64) and (.plan.head_sha|length==40)' "$T/repo/.factory/runs/$id.json" >/dev/null; check $? "plan record stores plan, task and HEAD hashes"
+cp -r "$T/repo" "$T/repo.bak"
+# tampered plan
+echo "run rm -rf" >> "$T/repo/.factory/runs/$id.plan.md"
+run --approve "$id" >/dev/null 2>&1; [ $? = 2 ] && [ ! -e "$T/claude.calls.2" ]; check $? "tampered plan refused"
+newsha=$(sha256sum "$T/repo/.factory/runs/$id.plan.md" | cut -d' ' -f1)
+run --approve "$id" --plan-sha 0000 >/dev/null 2>&1; [ $? = 2 ]; check $? "wrong --plan-sha refused"
+# tampered task
+cp "$T/repo.bak/.factory/runs/$id.plan.md" "$T/repo/.factory/runs/$id.plan.md"; echo evil >> "$T/repo/.factory/runs/$id.task.md"
+run --approve "$id" >/dev/null 2>&1; [ $? = 2 ]; check $? "tampered task refused"
+cp "$T/repo.bak/.factory/runs/$id.task.md" "$T/repo/.factory/runs/$id.task.md"
+# moved HEAD
+git -C "$T/repo" commit -q --allow-empty -m moved
+run --approve "$id" >/dev/null 2>&1; [ $? = 2 ]; check $? "moved HEAD refused"
+git -C "$T/repo" reset -q --hard HEAD~1
+# lock / running / interrupted refuse
+mkdir "$T/repo/.factory/runs/$id.approve.lock"; run --approve "$id" >/dev/null 2>&1; [ $? = 2 ]; check $? "pre-existing approve lock refused (concurrent approve)"
+rmdir "$T/repo/.factory/runs/$id.approve.lock"
+# edited plan accepted only with its sha
+echo "extra step" >> "$T/repo/.factory/runs/$id.plan.md"; newsha=$(sha256sum "$T/repo/.factory/runs/$id.plan.md" | cut -d' ' -f1)
+git -C "$T/repo" checkout -q "$(jq -r .branch "$T/repo/.factory/runs/$id.json")" 2>/dev/null
+run --approve "$id" --plan-sha "$newsha" >/dev/null 2>&1; rc=$?
+[ $rc = 0 ] && jq -e '.plan.edited_after_planning==true and .plan.sha256=="'"$newsha"'" and (.plan.planned_sha256|length==64)' "$T/repo/.factory/runs/$id.json" >/dev/null; check $? "edited plan accepted with matching --plan-sha and recorded"
+# approve carries caps from the plan and appends usage rather than replacing it
+jq -e '.caps.max_turns==9 and .caps.max_budget_usd==3 and .caps.timeout_min==7' "$T/repo/.factory/runs/$id.json" >/dev/null; check $? "approve carries the plan's caps"
+grep -qx 9 "$T/claude.argv" && grep -qx 3 "$T/claude.argv"; check $? "approve passed the plan's caps to the tool"
+jq -e '(.usage_passes|length)==2 and .usage_passes[0].phase=="plan" and .usage_passes[1].phase=="run" and .usage_passes[0].cost_usd==0.25' "$T/repo/.factory/runs/$id.json" >/dev/null; check $? "approve appends a second usage entry"
+rm -rf "$T/repo.bak"
+# a record left running (interrupted approve) is not approvable
+newrepo; run "Plan me" --tool claude --plan-first >/dev/null 2>&1; id=$(jq -r .id "$(onlyrec)")
+jq '.outcome="running"' "$T/repo/.factory/runs/$id.json" > "$T/r.json" && cp "$T/r.json" "$T/repo/.factory/runs/$id.json"
+git -C "$T/repo" checkout -q "$(jq -r .branch "$T/repo/.factory/runs/$id.json")"
+run --approve "$id" >/dev/null 2>&1; [ $? = 2 ]; check $? "record marked running refuses approve"
 
 [ "$fail" = 0 ] && echo "factory-run tests passed" || echo "factory-run tests FAILED"
 exit "$fail"

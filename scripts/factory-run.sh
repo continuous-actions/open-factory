@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tool-neutral headless runner: caps, plan approval, wall-clock timeout and a run record.
-# Usage: scripts/factory-run.sh TASK_FILE_OR_TEXT --tool claude|codex|gemini [--max-turns N] [--max-budget-usd N]
-#          [--timeout-min N] [--plan-first] [--approve ID] [--dry-run] [--allow-high]
+# Usage: scripts/factory-run.sh (TASK_TEXT | - | --task-file FILE) --tool claude|codex|gemini [--max-turns N] [--max-budget-usd N]
+#          [--timeout-min N] [--plan-first] [--approve ID [--plan-sha SHA]] [--dry-run] [--allow-high]
 # See docs/factory-run.md. Task text is data: it goes to the tool on stdin from a file, never into a command line,
 # a shell string or an eval. Needs bash, git and jq (Bash 3.2 compatible). Never merges, never pushes to main.
 set -u
@@ -12,13 +12,13 @@ MAX_TURNS=200; MAX_USD=50; MAX_MIN=480        # hard maxima, refused unless --al
 
 die() { echo "factory-run: $*" >&2; exit 2; }
 have() { command -v "$1" >/dev/null 2>&1; }
-usage() { sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; }
 sha() { if have sha256sum; then sha256sum | cut -d' ' -f1; elif have shasum; then shasum -a 256 | cut -d' ' -f1; else echo unavailable; fi; }
 isint() { case "$1" in ''|*[!0-9]*) return 1;; *) [ "$1" -gt 0 ] 2>/dev/null;; esac; }
 isnum() { case "$1" in ''|.|*[!0-9.]*|*.*.*) return 1;; esac; awk -v n="$1" 'BEGIN{exit !(n+0>0)}'; }
 num_gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>b+0)}'; }
 
-TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0
+TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0;;
@@ -27,6 +27,8 @@ while [ $# -gt 0 ]; do
     --max-budget-usd) [ $# -ge 2 ] || die "--max-budget-usd needs a value"; USD=$2; shift 2;;
     --timeout-min) [ $# -ge 2 ] || die "--timeout-min needs a value"; MIN=$2; shift 2;;
     --approve) [ $# -ge 2 ] || die "--approve needs a run id"; APPROVE=$2; shift 2;;
+    --task-file) [ $# -ge 2 ] || die "--task-file needs a path"; [ "$HAVE_TASK" = 0 ] || die "more than one task given"; TASK_FILE=$2; HAVE_TASK=1; shift 2;;
+    --plan-sha) [ $# -ge 2 ] || die "--plan-sha needs a value"; PLAN_SHA=$2; shift 2;;
     --plan-first) PLAN_FIRST=1; shift;;
     --dry-run) DRY=1; shift;;
     --allow-high) HIGH=1; shift;;
@@ -42,22 +44,100 @@ have jq || die "jq not found"
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 RUNS="$ROOT/.factory/runs"
 
-# ---- approve: load the earlier plan-first record
 if [ -n "$APPROVE" ]; then
   case "$APPROVE" in *[!A-Za-z0-9._-]*|''|.*) die "invalid run id: $APPROVE";; esac
   [ "$PLAN_FIRST" = 0 ] || die "--approve and --plan-first cannot be combined"
   [ "$HAVE_TASK" = 0 ] || die "--approve takes the task from the plan run; do not pass a task"
-  REC="$RUNS/$APPROVE.json"; PLANF="$RUNS/$APPROVE.plan.md"; TASKF="$RUNS/$APPROVE.task.md"
-  [ -f "$REC" ] && [ -f "$PLANF" ] && [ -f "$TASKF" ] || die "no plan found for run $APPROVE in .factory/runs/"
-  [ "$(jq -r '.outcome // ""' "$REC" 2>/dev/null)" = plan_ready ] || die "run $APPROVE is not waiting for plan approval (already approved or never planned)"
-  [ -n "$TOOL" ] || TOOL=$(jq -r '.tool // ""' "$REC")
-  [ -n "$TURNS" ] || TURNS=$(jq -r '.caps.max_turns // empty' "$REC")
-  [ -n "$USD" ] || USD=$(jq -r '.caps.max_budget_usd // empty' "$REC")
-  [ -n "$MIN" ] || MIN=$(jq -r '.caps.timeout_min // empty' "$REC")
-  ID=$APPROVE
-  APPROVED_BRANCH=$(jq -r '.branch // ""' "$REC")
 else
+  [ -z "$PLAN_SHA" ] || die "--plan-sha only goes with --approve"
   [ "$HAVE_TASK" = 1 ] || { usage >&2; exit 2; }
+fi
+
+# private scratch dir: mode 700, never inside the repository
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/factory-run.XXXXXX") || die "mktemp failed"
+chmod 700 "$TMP" || die "cannot chmod scratch dir"
+TMP=$(cd "$TMP" && pwd -P)
+case "$TMP/" in "$ROOT"/*) rm -rf "$TMP"; die "TMPDIR is inside the repository; set TMPDIR outside it";; esac
+GRP_PID=""; WD=""
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT
+
+# ---- task text -> private file, resolved BEFORE we change directory. A positional argument is always literal text.
+if [ -z "$APPROVE" ]; then
+  if [ -n "$TASK_FILE" ]; then
+    [ -f "$TASK_FILE" ] && [ -r "$TASK_FILE" ] || die "--task-file: not a readable file: $TASK_FILE"
+    cp "$TASK_FILE" "$TMP/task.txt" || die "cannot read task file"
+  elif [ "$TASK_ARG" = - ]; then
+    cat > "$TMP/task.txt"
+  else
+    printf '%s\n' "$TASK_ARG" > "$TMP/task.txt"
+  fi
+  [ -s "$TMP/task.txt" ] && [ -n "$(tr -d '[:space:]' < "$TMP/task.txt")" ] || die "task is empty"
+fi
+
+cd "$ROOT" || die "cannot enter $ROOT"
+
+# ---- never write through a symlink
+check_dirs() {
+  [ ! -L "$ROOT/.factory" ] || die ".factory is a symlink; refusing"
+  [ ! -L "$RUNS" ] || die ".factory/runs is a symlink; refusing"
+}
+check_dirs
+# safe_write DEST: stdin -> temp file made inside the real dir -> rename. Refuses symlinks and directories.
+safe_write() {
+  local dest=$1 t
+  [ ! -L "$dest" ] || die "$dest is a symlink; refusing to write"
+  [ ! -d "$dest" ] || die "$dest is a directory; refusing to write"
+  t=$(mktemp "$RUNS/.tmp.XXXXXX") || die "cannot create temp file in $RUNS"
+  cat > "$t" && mv -f "$t" "$dest" || { rm -f "$t"; die "cannot write $dest"; }
+}
+
+# ---- protected branches: the remote default plus the usual trunk names
+DEFBR=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); DEFBR=${DEFBR#origin/}
+if [ -z "$DEFBR" ]; then
+  for c in main master trunk develop; do git show-ref --verify -q "refs/heads/$c" 2>/dev/null && { DEFBR=$c; break; }; done
+fi
+is_protected() {
+  case "$1" in main|master|trunk|develop|release|release/*|release-*|release.*) return 0;; esac
+  [ -n "$DEFBR" ] && [ "$1" = "$DEFBR" ]
+}
+
+dirty=$(git status --porcelain --untracked-files=all -- . ':(exclude).factory/runs' 2>/dev/null) || die "git status failed"
+[ -z "$dirty" ] || die "working tree is not clean; commit or stash first:
+$(printf '%s\n' "$dirty" | head -10)"
+CUR=$(git symbolic-ref --short -q HEAD 2>/dev/null || echo "")
+HEAD_SHA=$(git rev-parse HEAD 2>/dev/null) || die "repository has no commits"
+
+# ---- approve: verify the earlier plan-first run against private copies
+PRIOR_USAGES='[]'; PLAN_OLD='null'; EDITED=0
+if [ -n "$APPROVE" ]; then
+  REC="$RUNS/$APPROVE.json"; PLANF="$RUNS/$APPROVE.plan.md"; TASKF="$RUNS/$APPROVE.task.md"
+  for f in "$REC" "$PLANF" "$TASKF"; do
+    [ ! -L "$f" ] || die "$f is a symlink; refusing"
+    [ -f "$f" ] || die "no plan found for run $APPROVE in .factory/runs/"
+  done
+  cp "$REC" "$TMP/rec.json" && cp "$PLANF" "$TMP/plan.md" && cp "$TASKF" "$TMP/task.txt" || die "cannot copy plan files"
+  [ "$(jq -r '.outcome // ""' "$TMP/rec.json" 2>/dev/null)" = plan_ready ] || die "run $APPROVE is not waiting for plan approval (already approved, running, interrupted or never planned)"
+  [ ! -e "$RUNS/$APPROVE.approve.lock" ] || die "run $APPROVE was already approved (approval is one-shot)"
+  [ -n "$TOOL" ] || TOOL=$(jq -r '.tool // ""' "$TMP/rec.json")
+  [ -n "$TURNS" ] || TURNS=$(jq -r '.caps.max_turns // empty' "$TMP/rec.json")
+  [ -n "$USD" ] || USD=$(jq -r '.caps.max_budget_usd // empty' "$TMP/rec.json")
+  [ -n "$MIN" ] || MIN=$(jq -r '.caps.timeout_min // empty' "$TMP/rec.json")
+  ID=$APPROVE
+  APPROVED_BRANCH=$(jq -r '.branch // ""' "$TMP/rec.json")
+  S_PLAN=$(jq -r '.plan.sha256 // ""' "$TMP/rec.json"); S_TASK=$(jq -r '.plan.task_sha256 // ""' "$TMP/rec.json"); S_HEAD=$(jq -r '.plan.head_sha // ""' "$TMP/rec.json")
+  [ -n "$S_PLAN" ] && [ -n "$S_TASK" ] && [ -n "$S_HEAD" ] || die "plan record has no stored hashes; re-run --plan-first"
+  C_PLAN=$(sha < "$TMP/plan.md"); C_TASK=$(sha < "$TMP/task.txt")
+  [ "$C_TASK" = "$S_TASK" ] || die "task file changed since planning (sha256 $C_TASK, planned $S_TASK); re-run --plan-first"
+  if [ "$C_PLAN" != "$S_PLAN" ]; then
+    [ -n "$PLAN_SHA" ] && [ "$PLAN_SHA" = "$C_PLAN" ] || die "plan changed since planning (planned $S_PLAN, now $C_PLAN). If you edited it on purpose, re-run with --plan-sha $C_PLAN"
+    EDITED=1
+  elif [ -n "$PLAN_SHA" ] && [ "$PLAN_SHA" != "$C_PLAN" ]; then
+    die "--plan-sha does not match the plan on disk ($C_PLAN)"
+  fi
+  [ "$HEAD_SHA" = "$S_HEAD" ] || die "HEAD moved since planning (planned $S_HEAD, now $HEAD_SHA); re-run --plan-first"
+  PRIOR_USAGES=$(jq -c '.usage_passes // (if .usage then [.usage + {phase:"plan"}] else [] end)' "$TMP/rec.json")
+  PLAN_OLD=$(jq -c '.plan' "$TMP/rec.json")
 fi
 
 case "$TOOL" in claude|codex|gemini) ;; '') die "--tool claude|codex|gemini is required";; *) die "unknown tool: $TOOL (claude, codex or gemini)";; esac
@@ -73,32 +153,15 @@ if [ "$HIGH" = 0 ]; then
   [ "$MIN" -le "$MAX_MIN" ] || die "--timeout-min $MIN is above the hard maximum $MAX_MIN (pass --allow-high to override)"
 fi
 SECS=$((MIN * 60))
-case "${OPEN_FACTORY_RUN_TIMEOUT_SECS:-}" in ''|*[!0-9]*) ;; *) SECS=$OPEN_FACTORY_RUN_TIMEOUT_SECS;; esac   # test hook
+# test hooks are honoured only under OPEN_FACTORY_RUN_TEST=1; otherwise the timeout is always --timeout-min
+TESTMODE=0; [ "${OPEN_FACTORY_RUN_TEST:-}" = 1 ] && TESTMODE=1
+if [ "$TESTMODE" = 1 ] && isint "${OPEN_FACTORY_RUN_TIMEOUT_SECS:-}"; then SECS=$OPEN_FACTORY_RUN_TIMEOUT_SECS; fi
+[ "$SECS" -gt 0 ] || SECS=60
 
-# ---- tree and branch
-cd "$ROOT" || die "cannot enter $ROOT"
-dirty=$(git status --porcelain --untracked-files=all -- . ':(exclude).factory/runs' 2>/dev/null) || die "git status failed"
-[ -z "$dirty" ] || die "working tree is not clean; commit or stash first:
-$(printf '%s\n' "$dirty" | head -10)"
-CUR=$(git symbolic-ref --short -q HEAD 2>/dev/null || echo "")
-
-# ---- task text -> file (never on a command line)
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/factory-run.XXXXXX") || die "mktemp failed"
-trap 'rm -rf "$TMP"' EXIT
-if [ -n "$APPROVE" ]; then
-  cp "$TASKF" "$TMP/task.txt"
-elif [ "$TASK_ARG" = - ]; then
-  cat > "$TMP/task.txt"
-elif [ -f "$TASK_ARG" ]; then
-  cp "$TASK_ARG" "$TMP/task.txt" || die "cannot read task file"
-else
-  printf '%s\n' "$TASK_ARG" > "$TMP/task.txt"
-fi
-[ -s "$TMP/task.txt" ] && [ -n "$(tr -d '[:space:]' < "$TMP/task.txt")" ] || die "task is empty"
-GOAL=$(awk 'NF{print; exit}' "$TMP/task.txt" | cut -c1-200)
-
+# ---- slug, id, branch
+GOAL=$(awk 'NF{print; exit}' "$TMP/task.txt" 2>/dev/null | cut -c1-200)
 if [ -z "$APPROVE" ]; then
-  if [ -f "$TASK_ARG" ] 2>/dev/null; then base=${TASK_ARG##*/}; base=${base%.*}; else base=$GOAL; fi
+  if [ -n "$TASK_FILE" ]; then base=${TASK_FILE##*/}; base=${base%.*}; else base=$GOAL; fi
   SLUG=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-' | sed 's/--*/-/g; s/^-//; s/-$//' | cut -c1-40 | sed 's/-$//')
   [ -n "$SLUG" ] || SLUG=task
   ID="$(date +%Y%m%d-%H%M)-$SLUG"
@@ -109,12 +172,15 @@ BRANCH=$CUR; CREATE=0
 if [ -n "$APPROVE" ]; then
   [ -n "$APPROVED_BRANCH" ] && [ "$CUR" = "$APPROVED_BRANCH" ] || die "run $APPROVE was planned on branch '$APPROVED_BRANCH'; check it out first (now on '${CUR:-detached HEAD}')"
 fi
-case "$CUR" in main|master|'') BRANCH="factory/$ID"; CREATE=1;; esac
-case "$BRANCH" in main|master) die "refusing to run on $BRANCH";; esac
+if [ -z "$CUR" ] || is_protected "$CUR"; then BRANCH="factory/$ID"; CREATE=1; fi
+! is_protected "$BRANCH" || die "refusing to run on protected branch $BRANCH"
+case "$BRANCH" in ''|-*|*[!A-Za-z0-9._/-]*) die "branch name '$BRANCH' has characters outside [A-Za-z0-9._/-]; use a plainly named branch";; esac
 
 # ---- the tool's headless command (argv only; the task arrives on stdin)
 if [ "$PLAN_FIRST" = 1 ]; then PHASE=plan; else PHASE=run; fi
-CLAUDE_TOOLS='Read,Edit,Write,Glob,Grep,Bash(cargo fmt *),Bash(cargo clippy *),Bash(cargo test *),Bash(cargo check *),Bash(cargo build *),Bash(git add *),Bash(git commit *),Bash(git push origin HEAD:refs/heads/factory/*),Bash(gh pr create *),Bash(gh pr view *),Bash(gh pr checks *)'
+# Push is allowed to exactly this branch and nothing else (no * so no flags, no extra refspecs). Real enforcement is
+# branch protection on the remote plus the main-sha check below, not this list and not the prompt.
+CLAUDE_TOOLS="Read,Edit,Write,Glob,Grep,Bash(cargo fmt *),Bash(cargo clippy *),Bash(cargo test *),Bash(cargo check *),Bash(cargo build *),Bash(git add -A),Bash(git add .),Bash(git commit -m *),Bash(git push origin HEAD:refs/heads/$BRANCH),Bash(gh pr create *),Bash(gh pr view *),Bash(gh pr checks *)"
 CLAUDE_RO='Read,Glob,Grep'
 CMD=()
 case "$TOOL" in
@@ -128,13 +194,14 @@ case "$TOOL" in
     if [ "$PHASE" = plan ]; then am=plan; else am=auto_edit; fi
     CMD=(gemini --approval-mode "$am" -p "Follow the instructions on stdin.");;
 esac
+ENFORCED=false; [ "$TOOL" = claude ] && ENFORCED=true
 
 quote() { local a o=""; for a in "$@"; do o="$o$(printf '%q' "$a") "; done; printf '%s' "${o% }"; }
 
 # ---- the prompt file: fixed rules + the task as quoted data
 {
   echo "You are running unattended under scripts/factory-run.sh. Nobody can answer questions."
-  echo "Rules: work only on branch '$BRANCH'. Never merge a pull request. Never push to main or master. Do not read or write .env files."
+  echo "Rules: work only on branch '$BRANCH'. Never merge a pull request. Never push anywhere except 'git push origin HEAD:refs/heads/$BRANCH'. Never push to the default branch. Do not read or write .env files."
   echo "If a decision needs the product owner, stop that work and record the blocking question at the top of your final report."
   if [ "$PHASE" = plan ]; then
     echo "This is a PLAN-ONLY pass: change no files and run no commands. Reply with a plan: goal, acceptance criteria, files to touch, risks, open questions."
@@ -146,7 +213,7 @@ quote() { local a o=""; for a in "$@"; do o="$o$(printf '%q' "$a") "; done; prin
   if [ -n "$APPROVE" ]; then
     echo "The product owner approved this plan. Follow it."
     echo "----- BEGIN APPROVED PLAN -----"
-    cat "$PLANF"
+    cat "$TMP/plan.md"
     echo "----- END APPROVED PLAN -----"
   fi
 } > "$TMP/prompt.txt"
@@ -164,80 +231,179 @@ if [ "$DRY" = 1 ]; then
 fi
 
 have "${CMD[0]}" || die "'${CMD[0]}' not found on PATH"
-mkdir -p "$RUNS" || die "cannot create $RUNS"
+[ "$ENFORCED" = true ] || echo "factory-run: warning: $TOOL does not enforce the turn or spend caps; only the wall-clock timeout ($MIN min) and its sandbox apply" >&2
 
-if [ "$CREATE" = 1 ]; then
-  git checkout -q -b "$BRANCH" || die "cannot create branch $BRANCH"
+# ---- audit: opt-in decided HERE, and the hook is a private copy of the committed one, taken before the tool starts
+AUDIT_ON=0; AHOOK=""
+if [ "${OPEN_FACTORY_AUDIT:-}" = 1 ] || [ -e "$ROOT/.open-factory/audit.enabled" ]; then
+  mkdir -m 700 "$TMP/audit" || die "cannot create private audit dir"
+  if git show "HEAD:.claude/hooks/audit-log.sh" > "$TMP/audit/audit-log.sh" 2>/dev/null && [ -s "$TMP/audit/audit-log.sh" ]; then
+    chmod 500 "$TMP/audit/audit-log.sh"; AHOOK="$TMP/audit/audit-log.sh"; AUDIT_ON=1
+  else
+    echo "factory-run: audit is enabled but .claude/hooks/audit-log.sh is not committed at HEAD; nothing will be logged" >&2
+  fi
 fi
-
-# ---- audit log: reuse the hook so format, redaction and hash chain stay identical (the hook gates itself on opt-in)
-HOOK="$ROOT/.claude/hooks/audit-log.sh"
 audit() { # pre|post [exit_code]
-  [ -f "$HOOK" ] || return 0
+  [ "$AUDIT_ON" = 1 ] || return 0
   local envtool=$TOOL; [ "$TOOL" = claude ] && envtool=claude-code
   local text="factory-run $PHASE tool=$TOOL run=$ID branch=$BRANCH max_turns=$TURNS max_budget_usd=$USD timeout_min=$MIN"
   if [ "$1" = pre ]; then
     jq -nc --arg c "$text" --arg cwd "$ROOT" --arg sid "$ID" '{tool_name:"factory-run",tool_input:{command:$c},cwd:$cwd,session_id:$sid}'
   else
     jq -nc --arg c "$text" --arg cwd "$ROOT" --arg sid "$ID" --argjson rc "$2" '{tool_name:"factory-run",tool_input:{command:$c},cwd:$cwd,session_id:$sid,tool_response:{exit_code:$rc}}'
-  fi | OPEN_FACTORY_TOOL=$envtool CLAUDE_PROJECT_DIR=$ROOT bash "$HOOK" "$1" >/dev/null 2>&1 || true
+  fi | OPEN_FACTORY_AUDIT=1 OPEN_FACTORY_TOOL=$envtool CLAUDE_PROJECT_DIR=$ROOT bash "$AHOOK" "$1" >/dev/null 2>&1 || true
 }
 
+# ---- main-branch watch: local and remote SHAs of the protected branches, before and after
+WATCH=""
+for c in $DEFBR main master trunk develop; do case " $WATCH " in *" $c "*) ;; *) WATCH="$WATCH $c";; esac; done
+snap_local() { local b; for b in $WATCH; do git rev-parse -q --verify "refs/heads/$b" 2>/dev/null | sed "s|^|$b |"; done; }
+HAVE_REMOTE=0; git remote get-url origin >/dev/null 2>&1 && HAVE_REMOTE=1
+snap_remote() { # prints "name sha" lines; non-zero when the remote cannot be reached
+  local refs="" b out
+  for b in $WATCH; do refs="$refs refs/heads/$b"; done
+  # shellcheck disable=SC2086
+  if have timeout; then out=$(GIT_TERMINAL_PROMPT=0 timeout 30 git ls-remote origin $refs 2>/dev/null) || return 1
+  else out=$(GIT_TERMINAL_PROMPT=0 git ls-remote origin $refs 2>/dev/null) || return 1; fi
+  printf '%s\n' "$out" | awk 'NF{sub("refs/heads/","",$2); print $2, $1}' | sort
+}
+LOCAL_BEFORE=$(snap_local); REMOTE_BEFORE=""; REMOTE_OK=0
+if [ "$HAVE_REMOTE" = 1 ] && REMOTE_BEFORE=$(snap_remote); then REMOTE_OK=1; fi
+
+mkdir -p "$ROOT/.factory" || die "cannot create .factory"
+check_dirs
+mkdir -p "$RUNS" || die "cannot create $RUNS"
+check_dirs
+if [ -L "$RUNS/.gitignore" ] || [ ! -e "$RUNS/.gitignore" ]; then printf '*\n' | safe_write "$RUNS/.gitignore" || die "cannot write $RUNS/.gitignore"; fi
+
+if [ "$CREATE" = 1 ]; then
+  git checkout -q -b "$BRANCH" || die "cannot create branch $BRANCH"
+fi
+
+# ---- record writer (used for the running marker and the final record)
+USAGE_NONE='{"tokens":null,"cost_usd":null,"turns":null,"note":"usage not reported by this tool; see docs/factory-run.md"}'
+DOCS="Per-task cost: claude reports total_cost_usd in its JSON result (recorded here); codex and gemini do not report cost to this runner, so use the vendor dashboard or usage export for the run window. See docs/factory-run.md."
 START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-audit pre
+OUTCOME=running; STATUS=blocked; BLOCKED="run in progress, or the runner was killed without cleanup"; END=""; RC=null; TIMED=0
+USAGE=$USAGE_NONE; USAGES=$PRIOR_USAGES; PLAN_JSON=$PLAN_OLD
+MAINJSON='{"unchanged":null,"default_branch":null,"remote":"not checked"}'
+emit_record() {
+  jq -n --arg goal "$GOAL" --arg status "$STATUS" --arg blocked "$BLOCKED" --arg outcome "$OUTCOME" --arg id "$ID" --arg tool "$TOOL" \
+    --arg branch "$BRANCH" --arg head "$HEAD_SHA" --arg start "$START" --arg end "$END" --argjson rc "$RC" --argjson turns "$TURNS" --arg usd "$USD" --argjson min "$MIN" \
+    --argjson secs "$SECS" --argjson usage "$USAGE" --argjson usages "$USAGES" --arg docs "$DOCS" --arg phase "$PHASE" --argjson plan "$PLAN_JSON" \
+    --argjson timed "$TIMED" --argjson enforced "$ENFORCED" --argjson main "$MAINJSON" \
+    '{id:$id, goal:$goal, status:$status, outcome:$outcome, phase:$phase, tool:$tool, branch:$branch, head_sha:$head, started:$start,
+      ended:(if $end=="" then null else $end end), exit_code:$rc, timed_out:($timed==1),
+      caps:{max_turns:$turns, max_budget_usd:($usd|tonumber), timeout_min:$min, timeout_seconds:$secs, enforced:$enforced, timeout_enforced:true},
+      main_sha_unchanged:$main.unchanged, main_check:$main,
+      acceptance:[], checks:[], reviews:[], plan:$plan, usage:$usage, usage_passes:$usages, docs:$docs}
+     + (if $blocked != "" then {blocked_on:$blocked} else {} end)' | safe_write "$RUNS/$ID.json" || die "cannot write the run record"
+}
+
+# approval is one-shot: claim an atomic lock, then mark the record running before the tool starts
+if [ -n "$APPROVE" ]; then
+  mkdir "$RUNS/$APPROVE.approve.lock" 2>/dev/null || die "run $APPROVE is already approved or being approved (approval is one-shot)"
+  PLAN_JSON=$(printf '%s' "$PLAN_OLD" | jq -c --arg t "$START" --argjson ed "$EDITED" --arg h "$C_PLAN" \
+    '. + {approved:true, approved_at:$t, edited_after_planning:($ed==1)} + (if $ed==1 then {planned_sha256:.sha256, sha256:$h} else {} end)')
+fi
+emit_record
+
+# ---- launch in its own process group so the whole tree can be killed
+USE_SETSID=0
+if have setsid && ! { [ "$TESTMODE" = 1 ] && [ "${OPEN_FACTORY_RUN_NO_SETSID:-}" = 1 ]; }; then USE_SETSID=1; fi
+WRAP='echo $$ > "$1"; r=$2; shift 2; "$@"; echo $? > "$r"'
+kill_tree() { local p=$1 s=$2 c; for c in $(pgrep -P "$p" 2>/dev/null); do kill_tree "$c" "$s"; done; kill -s "$s" "$p" 2>/dev/null; return 0; }
+group_id() { [ -s "$TMP/pgid" ] && cat "$TMP/pgid"; }
+run_signal() { # SIG: the whole group (setsid) or the whole process tree (fallback)
+  local g
+  if [ "$USE_SETSID" = 1 ]; then g=$(group_id); [ -z "$g" ] || kill -s "$1" -- "-$g" 2>/dev/null
+  else g=$(group_id); [ -z "$g" ] || kill_tree "$g" "$1"; fi
+  return 0
+}
+run_alive() { local g; g=$(group_id); [ -n "$g" ] || return 1
+  if [ "$USE_SETSID" = 1 ]; then kill -0 -- "-$g" 2>/dev/null; else kill -0 "$g" 2>/dev/null; fi; }
+reap_group() { local i=0; run_signal TERM; while [ "$i" -lt 3 ] && run_alive; do sleep 1; i=$((i + 1)); done; run_alive && run_signal KILL; return 0; }
+
+INTR=0; SIGN=""
+on_sig() { INTR=1; SIGN=$1; [ -z "$WD" ] || kill "$WD" 2>/dev/null; reap_group; }
+trap 'on_sig INT' INT; trap 'on_sig TERM' TERM
+
 FLAG="$TMP/timed-out"
-(cd "$ROOT" && exec "${CMD[@]}") < "$TMP/prompt.txt" > "$TMP/out" 2> "$TMP/err" &
+audit pre
+if [ "$USE_SETSID" = 1 ]; then
+  setsid sh -c "$WRAP" sh "$TMP/pgid" "$TMP/rc" "${CMD[@]}" < "$TMP/prompt.txt" > "$TMP/out" 2> "$TMP/err" &
+else
+  sh -c "$WRAP" sh "$TMP/pgid" "$TMP/rc" "${CMD[@]}" < "$TMP/prompt.txt" > "$TMP/out" 2> "$TMP/err" &
+fi
 PID=$!
 (
   i=0
-  while [ "$i" -lt "$SECS" ] && kill -0 "$PID" 2>/dev/null; do sleep 1; i=$((i + 1)); done
-  if kill -0 "$PID" 2>/dev/null; then
+  while [ "$i" -lt "$SECS" ] && [ ! -e "$TMP/rc" ]; do sleep 1; i=$((i + 1)); done
+  if [ ! -e "$TMP/rc" ]; then
     : > "$FLAG"
-    pkill -TERM -P "$PID" 2>/dev/null; kill -TERM "$PID" 2>/dev/null
-    sleep 3
-    pkill -KILL -P "$PID" 2>/dev/null; kill -KILL "$PID" 2>/dev/null
+    run_signal TERM; sleep 3; run_signal KILL
   fi
 ) >/dev/null 2>&1 &
 WD=$!
-wait "$PID"; RC=$?
-wait "$WD" 2>/dev/null
+wait "$PID"; WRC=$?
+# setsid may have forked: the wrapper then reports through the rc file; wait for it or for the group to vanish
+while [ ! -e "$TMP/rc" ] && [ "$INTR" = 0 ] && run_alive; do sleep 1; done
+if [ -e "$FLAG" ]; then wait "$WD" 2>/dev/null; else kill "$WD" 2>/dev/null; fi
+run_alive && reap_group          # leftover background children of the tool
+trap - INT TERM
 END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+if [ -s "$TMP/rc" ]; then RC=$(cat "$TMP/rc"); else RC=$WRC; fi
+case "$RC" in ''|*[!0-9]*) RC=1;; esac
 TIMED=0; [ -e "$FLAG" ] && { TIMED=1; RC=124; }
+if [ "$INTR" = 1 ]; then RC=130; [ "$SIGN" = TERM ] && RC=143; fi
 audit post "$RC"
 
-# ---- usage: whatever the tool reports, else null with a note
-USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"usage not reported by this tool; see docs/factory-run.md"}'
+# ---- main-branch check
+LOCAL_AFTER=$(snap_local); LOC_SAME=true; [ "$LOCAL_AFTER" = "$LOCAL_BEFORE" ] || LOC_SAME=false
+REM_STATE="no remote"; REM_SAME=true
+if [ "$HAVE_REMOTE" = 1 ]; then
+  if [ "$REMOTE_OK" = 1 ] && REMOTE_AFTER=$(snap_remote); then
+    REM_STATE=checked; [ "$REMOTE_AFTER" = "$REMOTE_BEFORE" ] || REM_SAME=false
+  else REM_STATE="skipped: remote unreachable (offline?)"; fi
+fi
+if [ -z "$WATCH" ]; then MAIN_UNCH=null; else MAIN_UNCH=true; fi
+{ [ "$LOC_SAME" = true ] && [ "$REM_SAME" = true ]; } || MAIN_UNCH=false
+MAINJSON=$(jq -nc --argjson u "$MAIN_UNCH" --arg d "$DEFBR" --arg w "${WATCH# }" --arg r "$REM_STATE" --argjson l "$LOC_SAME" --argjson rs "$REM_SAME" \
+  '{unchanged:$u, default_branch:(if $d=="" then null else $d end), watched:($w|split(" ")), local_unchanged:$l, remote_unchanged:$rs, remote:$r}')
+
+# ---- usage: whatever the tool reports, else null with a note; a second pass appends, never replaces
 RESULT_TXT=$(cat "$TMP/out")
 if [ "$TOOL" = claude ] && jq -e 'type=="object" and has("result")' "$TMP/out" >/dev/null 2>&1; then
   USAGE=$(jq -c '{tokens: (if (.usage|type)=="object" then ((.usage.input_tokens // 0) + (.usage.output_tokens // 0)) else null end), cost_usd: (.total_cost_usd // null), turns: (.num_turns // null), note: "reported by claude -p --output-format json"}' "$TMP/out")
   RESULT_TXT=$(jq -r '.result // ""' "$TMP/out")
 fi
-
-DOCS="Per-task cost: claude reports total_cost_usd in its JSON result (recorded here); codex and gemini do not report cost to this runner, so use the vendor dashboard or usage export for the run window. See docs/factory-run.md."
+USAGES=$(printf '%s' "$PRIOR_USAGES" | jq -c --argjson u "$USAGE" --arg p "$PHASE" '. + [$u + {phase:$p}]')
 
 OUTCOME=completed; STATUS=built; BLOCKED=""
-if [ "$TIMED" = 1 ]; then OUTCOME=timed_out; STATUS=blocked; BLOCKED="wall-clock timeout of $SECS seconds reached"
-elif [ "$RC" != 0 ]; then OUTCOME=failed; STATUS=blocked; BLOCKED="tool exited with code $RC (turn or spend cap, error or refusal; see $TMP/err)"
+if [ "$INTR" = 1 ]; then OUTCOME=interrupted; STATUS=blocked; BLOCKED="runner received SIG$SIGN; the tool's process group was killed"
+elif [ "$TIMED" = 1 ]; then OUTCOME=timed_out; STATUS=blocked; BLOCKED="wall-clock timeout of $SECS seconds reached"
+elif [ "$RC" != 0 ]; then OUTCOME=failed; STATUS=blocked; BLOCKED="tool exited with code $RC (turn or spend cap, error or refusal; see stderr tail)"
 fi
-PLAN_JSON=null
-if [ "$PHASE" = plan ] && [ "$RC" = 0 ]; then
-  OUTCOME=plan_ready; STATUS=blocked; BLOCKED="plan approval: review .factory/runs/$ID.plan.md then run scripts/factory-run.sh --approve $ID"
-  printf '%s\n' "$RESULT_TXT" > "$RUNS/$ID.plan.md"
-  cp "$TMP/task.txt" "$RUNS/$ID.task.md"
-  PLAN_JSON=$(jq -nc --arg f ".factory/runs/$ID.plan.md" '{file:$f,approved:false}')
-elif [ -n "$APPROVE" ]; then
-  PLAN_JSON=$(jq -nc --arg f ".factory/runs/$ID.plan.md" --arg h "$(sha < "$PLANF")" --arg t "$START" '{file:$f,approved:true,approved_at:$t,sha256:$h}')
+if [ "$MAIN_UNCH" = false ]; then
+  OUTCOME=main_modified; STATUS=blocked; BLOCKED="the default branch changed during the run (local unchanged=$LOC_SAME, remote unchanged=$REM_SAME): inspect and repair before anything else"
+  [ "$RC" != 0 ] || RC=3
 fi
-
-jq -n --arg goal "$GOAL" --arg status "$STATUS" --arg blocked "$BLOCKED" --arg outcome "$OUTCOME" --arg id "$ID" --arg tool "$TOOL" \
-  --arg branch "$BRANCH" --arg start "$START" --arg end "$END" --argjson rc "$RC" --argjson turns "$TURNS" --arg usd "$USD" --argjson min "$MIN" \
-  --argjson secs "$SECS" --argjson usage "$USAGE" --arg docs "$DOCS" --arg phase "$PHASE" --argjson plan "$PLAN_JSON" --argjson timed "$TIMED" \
-  '{id:$id, goal:$goal, status:$status, outcome:$outcome, phase:$phase, tool:$tool, branch:$branch, started:$start, ended:$end, exit_code:$rc, timed_out:($timed==1),
-    caps:{max_turns:$turns, max_budget_usd:($usd|tonumber), timeout_min:$min, timeout_seconds:$secs},
-    acceptance:[], checks:[], reviews:[], plan:$plan, usage:$usage, docs:$docs}
-   + (if $blocked != "" then {blocked_on:$blocked} else {} end)' > "$RUNS/$ID.json.tmp" && mv "$RUNS/$ID.json.tmp" "$RUNS/$ID.json" || die "could not write run record"
+if [ "$PHASE" = plan ] && [ "$RC" = 0 ] && [ "$OUTCOME" = completed ]; then
+  OUTCOME=plan_ready; STATUS=blocked
+  printf '%s\n' "$RESULT_TXT" > "$TMP/plan.out"
+  P_SHA=$(sha < "$TMP/plan.out"); T_SHA=$(sha < "$TMP/task.txt")
+  safe_write "$RUNS/$ID.plan.md" < "$TMP/plan.out"
+  safe_write "$RUNS/$ID.task.md" < "$TMP/task.txt"
+  BLOCKED="plan approval: review .factory/runs/$ID.plan.md then run scripts/factory-run.sh --approve $ID"
+  PLAN_JSON=$(jq -nc --arg f ".factory/runs/$ID.plan.md" --arg p "$P_SHA" --arg t "$T_SHA" --arg h "$HEAD_SHA" '{file:$f,approved:false,sha256:$p,task_sha256:$t,head_sha:$h}')
+fi
+emit_record
 
 echo "factory-run: $OUTCOME (exit $RC) tool=$TOOL branch=$BRANCH record=.factory/runs/$ID.json"
-[ "$OUTCOME" = plan_ready ] && echo "factory-run: plan in .factory/runs/$ID.plan.md; approve with: scripts/factory-run.sh --approve $ID"
-[ "$RC" = 0 ] || echo "factory-run: tool stderr kept until exit: $(tail -n 3 "$TMP/err" 2>/dev/null | tr '\n' ' ')" >&2
+if [ "$OUTCOME" = plan_ready ]; then
+  echo "factory-run: plan in .factory/runs/$ID.plan.md (sha256 $P_SHA); approve with: scripts/factory-run.sh --approve $ID"
+  echo "factory-run: if you edit the plan first, approve with: --approve $ID --plan-sha <sha256 of the edited file>"
+fi
+[ "$MAIN_UNCH" != false ] || echo "factory-run: WARNING: default branch moved during the run: $BLOCKED" >&2
+[ "$RC" = 0 ] || echo "factory-run: tool stderr tail: $(tail -n 3 "$TMP/err" 2>/dev/null | tr '\n' ' ')" >&2
 exit "$RC"

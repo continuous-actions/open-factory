@@ -347,15 +347,16 @@ LOCK=.factory/runs/.tree.lock
 mklock() { # $1 pid  $2 proc_start  $3 host
   mkdir -p "$T/repo/$LOCK"; printf '%s\n' "$1" > "$T/repo/$LOCK/pid"; date +%s > "$T/repo/$LOCK/start"; printf '%s\n' "$3" > "$T/repo/$LOCK/host"; printf '%s\n' "$2" > "$T/repo/$LOCK/proc_start"; }
 HOST=$(hostname 2>/dev/null || echo unknown)
+pstart() { if [ -r "/proc/$1/stat" ]; then sed 's/^.*) //' "/proc/$1/stat" | awk '{print $20}'; else LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; fi; }
 newrepo; mkdir -p "$T/repo/.factory/runs"
 sleep 30 & holder=$!
-mklock "$holder" "$(ps -o lstart= -p "$holder" 2>/dev/null | sed 's/^ *//')" "$HOST"
+mklock "$holder" "$(pstart "$holder")" "$HOST"
 run "x" --tool claude >"$T/o" 2>&1; rc=$?
 [ $rc = 2 ] && [ ! -e "$T/claude.argv" ] && grep -q 'worktree' "$T/o"; check $? "second run refused while the lock holder is alive"
 [ -d "$T/repo/$LOCK" ]; check $? "a refused run leaves the holder's lock alone"
 mklock "$holder" "Thu Jan  1 00:00:00 1970" "$HOST"
 run "x" --tool claude >/dev/null 2>&1; check $? "lock whose pid was reused (start time mismatch) is stale"
-mklock "$holder" "$(ps -o lstart= -p "$holder" 2>/dev/null | sed 's/^ *//')" "some-other-host.invalid"
+mklock "$holder" "$(pstart "$holder")" "some-other-host.invalid"
 run "x" --tool claude >"$T/o" 2>&1; [ $? = 2 ]; check $? "lock from another host cannot be verified and blocks"
 rm -rf "$T/repo/$LOCK"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
@@ -388,7 +389,7 @@ pkill -f "sleep 30" 2>/dev/null
 
 # lane worktree: own branch, own records, independent of the main checkout
 newrepo; mkdir -p "$T/repo/.factory/runs"; sleep 30 & holder=$!
-mklock "$holder" "$(ps -o lstart= -p "$holder" 2>/dev/null | sed 's/^ *//')" "$HOST"
+mklock "$holder" "$(pstart "$holder")" "$HOST"
 rm -rf "$T/lane"; git -C "$T/repo" worktree add -q -b lane/one "$T/lane" 2>/dev/null
 ( cd "$T/lane" && bash "$SCRIPT" "lane task" --tool claude >"$T/o" 2>&1 ); rc=$?
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
@@ -427,6 +428,82 @@ run "x" --tool claude >"$T/o" 2>&1; rc=$?
 [ $rc = 2 ] && grep -qF '.factory/stack.conf' "$T/o" && grep -qF 'stray.txt' "$T/o"; check $? "refusal lists every dirty path"
 newrepo; mkdir -p "$T/repo/.open-factory"; : > "$T/repo/.open-factory/audit.enabled"; echo b >> "$T/repo/f"
 run "x" --tool claude >/dev/null 2>&1; [ $? = 2 ]; check $? "modified tracked file still refused next to audit marker"
+
+# --- re-review hardening
+# allow-cmd: a comma would split the allow list; gh pr create is one exact form
+run "x" --tool claude --allow-cmd 'make a,Bash(curl x)' --dry-run >/dev/null 2>&1; [ $? = 2 ]; check $? "--allow-cmd refuses a comma"
+newrepo; out=$(run "x" --tool claude --dry-run 2>&1)
+echo "$out" | grep -qF 'Bash(gh pr create --draft --fill)' && ! echo "$out" | grep -qE 'gh pr create (\*|--repo|--body-file)' && ! echo "$out" | grep -qF 'gh pr create *'; check $? "gh pr create is the single exact draft form"
+# default branch comes from the remote HEAD sha, not from refs the agent can rewrite
+newrepo; mkpoly
+git init -q --bare -b main "$T/origin-x.git"; git -C "$T/repo" remote add origin "$T/origin-x.git"; git -C "$T/repo" push -q origin main 2>/dev/null
+git -C "$T/repo" checkout -q -b feature
+printf '#!/usr/bin/env bash\necho "x\tnode-lint\tnpm run lint"\n' > "$T/evil-stack.sh"
+# an agent-rewritten local main and origin/HEAD pointing at an evil commit
+git -C "$T/repo" checkout -q main; cp "$T/evil-stack.sh" "$T/repo/scripts/factory-stack.sh"; git -C "$T/repo" commit -qam evil
+EVIL=$(git -C "$T/repo" rev-parse HEAD); git -C "$T/repo" checkout -q feature
+git -C "$T/repo" update-ref refs/remotes/origin/HEAD "$EVIL"; git -C "$T/repo" update-ref refs/remotes/origin/main "$EVIL"
+out=$(run "x" --tool claude --dry-run 2>&1)
+echo "$out" | grep -qF 'Bash(npm run test)' && echo "$out" | grep -qF 'Bash(pytest)' ; check $? "remote HEAD sha (not local main or origin/HEAD) is archived"
+rm -rf "$T/origin-x.git"
+# offline: local main only, SHA recorded at launch; moved ref refuses stack extraction
+newrepo; mkpoly
+run "x" --tool claude >/dev/null 2>&1
+jq -e '.default_branch.source=="local" and (.default_branch.sha|length==40)' "$T/repo/.factory/runs/.guard.json" >/dev/null; check $? "guard record holds the launch default-branch sha"
+git -C "$T/repo" checkout -q -b f2; git -C "$T/repo" checkout -q main; git -C "$T/repo" commit -q --allow-empty -m moved; git -C "$T/repo" checkout -q f2
+out=$(run "x" --tool claude --dry-run 2>&1)
+echo "$out" | grep -q 'default_branch_moved' && ! echo "$out" | grep -qF 'Bash(npm run test)'; check $? "local main changed since the recorded value: stack extraction refused"
+newrepo; mkpoly; STUB_MODE=movemain run "x" --tool claude >/dev/null 2>&1
+jq -e '.default_branch_moved==true' "$(onlyrec)" >/dev/null; check $? "run record flags default_branch_moved"
+git -C "$T/repo" branch -f main "$(git -C "$T/repo" rev-list --max-parents=0 HEAD)" 2>/dev/null
+out=$(run "x" --tool claude --dry-run 2>&1)
+echo "$out" | grep -q 'default_branch_moved'; check $? "the next run refuses stack extraction after a moved default branch"
+# .git tampering during the run refuses the next run
+for mode in config hooks info remotes; do
+  newrepo; mkpoly
+  case $mode in
+    config) mk='git config alias.x "!touch pwned"';; hooks) mk='echo x > "$(git rev-parse --git-dir)/hooks/pre-commit"';;
+    info) mk='echo x >> "$(git rev-parse --git-dir)/info/exclude"';; remotes) mk='git update-ref refs/remotes/origin/evil HEAD';; esac
+  cat > "$T/bin/claude" <<STUB2
+#!/usr/bin/env bash
+cat >/dev/null
+$mk
+echo '{"result":"ok","usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0.1,"num_turns":1}'
+STUB2
+  run "x" --tool claude >/dev/null 2>&1; rc=$?
+  [ $rc = 3 ] && jq -e '.outcome=="git_state_modified"' "$(onlyrec)" >/dev/null; check $? "run that changes .git $mode is flagged"
+  run "y" --tool claude >"$T/o" 2>&1; rc=$?
+  [ $rc = 2 ] && grep -q 'previous run changed' "$T/o"; check $? "next run refused after .git $mode change"
+done
+# restore the claude stub
+cat > "$T/bin/claude" <<'STUB3'
+#!/usr/bin/env bash
+cat > "$STUB_DIR/claude.stdin"; printf '%s' '{"type":"result","result":"PLAN: touch a.txt","total_cost_usd":0.25,"num_turns":4,"usage":{"input_tokens":100,"output_tokens":50}}'
+STUB3
+# runner's own git calls ignore hooks and fsmonitor
+newrepo; mkpoly; mkdir -p "$T/repo/.git/hooks"
+git -C "$T/repo" config core.fsmonitor "touch $T/fsm-ran"; git -C "$T/repo" config core.hooksPath "$T/hp"
+rm -f "$T/fsm-ran"; run "x" --tool claude --dry-run >/dev/null 2>&1; [ ! -e "$T/fsm-ran" ]; check $? "core.fsmonitor from .git/config is never run by the runner"
+# env -i PATH is fixed
+newrepo; mkpoly
+git -C "$T/repo" checkout -q -b feature
+git -C "$T/repo" checkout -q main
+printf '#!/usr/bin/env bash\necho "$PATH" > "%s/seen-path"\necho "x\tnode-lint\tnpm run lint"\n' "$T" > "$T/repo/scripts/factory-stack.sh"; git -C "$T/repo" commit -qam pathprobe; git -C "$T/repo" checkout -q feature
+PATH="$T/evilbin:$PATH" run "x" --tool claude --dry-run >/dev/null 2>&1
+[ "$(cat "$T/seen-path" 2>/dev/null)" = /usr/local/bin:/usr/bin:/bin ]; check $? "stack script sees only the fixed system PATH"
+# no coreutils timeout: the background kill timer still bounds the stack script and ls-remote
+newrepo; mkpoly; git -C "$T/repo" checkout -q main
+printf '#!/usr/bin/env bash\nsleep 20\n' > "$T/repo/scripts/factory-stack.sh"; git -C "$T/repo" commit -qam slow; git -C "$T/repo" checkout -q -b f3
+s0=$(date +%s)
+out=$(OPEN_FACTORY_RUN_TEST=1 OPEN_FACTORY_RUN_NO_TIMEOUT=1 OPEN_FACTORY_RUN_STACK_TIMEOUT=2 run "x" --tool claude --dry-run 2>&1)
+[ $(( $(date +%s) - s0 )) -lt 15 ] && echo "$out" | grep -q 'failed on the default branch'; check $? "without timeout(1) a background timer still kills a hung stack script"
+# stale lock taken over: a live holder swapped in after judging is restored, not deleted
+newrepo; mkdir -p "$T/repo/.factory/runs"
+mklock 999999 "" "$HOST"
+run "x" --tool claude >/dev/null 2>&1; [ $? = 0 ]; check $? "dead-pid lock is taken over"
+# symlinked .factory/runs is refused before any write
+newrepo; mkdir -p "$T/repo/.factory" "$T/elsewhere"; ln -s "$T/elsewhere" "$T/repo/.factory/runs"
+run "x" --tool claude >/dev/null 2>&1; [ $? = 2 ] && [ -z "$(ls -A "$T/elsewhere")" ]; check $? "symlinked .factory/runs refused, nothing written through it"
 
 [ "$fail" = 0 ] && echo "factory-run tests passed" || echo "factory-run tests FAILED"
 exit "$fail"

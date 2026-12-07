@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do
     --task-file) [ $# -ge 2 ] || die "--task-file needs a path"; [ "$HAVE_TASK" = 0 ] || die "more than one task given"; TASK_FILE=$2; HAVE_TASK=1; shift 2;;
     --plan-sha) [ $# -ge 2 ] || die "--plan-sha needs a value"; PLAN_SHA=$2; shift 2;;
     --allow-cmd) [ $# -ge 2 ] || die "--allow-cmd needs a value"
-      case "$2" in ''|*[!A-Za-z0-9_./:=@%+,\ -]*) die "--allow-cmd value must be one plain command: letters, digits and _ . / : = @ % + , - and spaces only (no * ; & | \$ \` < > ( ) quotes or newlines)";; esac
+      case "$2" in ''|*[!A-Za-z0-9_./:=@%+\ -]*) die "--allow-cmd value must be one plain command: letters, digits and _ . / : = @ % + - and spaces only (a comma would split the allow list) (no * ; & | \$ \` < > ( ) quotes or newlines)";; esac
       ALLOW_CMDS[${#ALLOW_CMDS[@]}]=$2; shift 2;;
     --plan-first) PLAN_FIRST=1; shift;;
     --dry-run) DRY=1; shift;;
@@ -44,8 +44,23 @@ done
 
 have git || die "git not found"
 have jq || die "jq not found"
+# every git call the runner makes ignores hooks and fsmonitor (an agent can write both into .git/config or .git/hooks)
+GITBIN=$(command -v git); GITX=("$GITBIN" -c core.hooksPath=/dev/null -c core.fsmonitor=false)
+git() { "${GITX[@]}" "$@"; }
+# have_timeout is false under the test hook OPEN_FACTORY_RUN_NO_TIMEOUT=1 (OPEN_FACTORY_RUN_TEST=1 only)
+have_timeout() { have timeout && ! { [ "${OPEN_FACTORY_RUN_TEST:-}" = 1 ] && [ "${OPEN_FACTORY_RUN_NO_TIMEOUT:-}" = 1 ]; }; }
+with_timeout() { # SECS CMD...: coreutils timeout, else a background kill timer (stock macOS has no timeout)
+  local s=$1 p k rc; shift
+  if have_timeout; then timeout "$s" "$@"; return; fi
+  "$@" & p=$!
+  ( sleep "$s"; kill -s TERM "$p" 2>/dev/null; sleep 2; kill -s KILL "$p" 2>/dev/null ) >/dev/null 2>&1 & k=$!
+  wait "$p"; rc=$?
+  kill "$k" 2>/dev/null; wait "$k" 2>/dev/null
+  return "$rc"
+}
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 RUNS="$ROOT/.factory/runs"
+GUARD="$RUNS/.guard.json"   # written by this runner only: default-branch SHA at launch, .git state flag
 
 if [ -n "$APPROVE" ]; then
   case "$APPROVE" in *[!A-Za-z0-9._-]*|''|.*) die "invalid run id: $APPROVE";; esac
@@ -90,9 +105,17 @@ check_dirs() {
   [ ! -L "$RUNS" ] || die ".factory/runs is a symlink; refusing"
 }
 check_dirs
+guard_get() { # jq filter over the runner's guard record; empty when absent, a symlink or unreadable
+  [ -f "$GUARD" ] && [ ! -L "$GUARD" ] || return 0
+  jq -r "$1" "$GUARD" 2>/dev/null || true
+}
+if [ "$(guard_get '.git_state.changed // false')" = true ]; then
+  die "the previous run changed .git/config, .git/hooks, .git/info or refs/remotes (recorded in $GUARD); inspect them (git config --list --show-origin; ls .git/hooks .git/info; git for-each-ref refs/remotes), repair, then delete $GUARD and run again"
+fi
 # safe_write DEST: stdin -> temp file made inside the real dir -> rename. Refuses symlinks and directories.
 safe_write() {
   local dest=$1 t
+  check_dirs
   [ ! -L "$dest" ] || die "$dest is a symlink; refusing to write"
   [ ! -d "$dest" ] || die "$dest is a directory; refusing to write"
   t=$(mktemp "$RUNS/.tmp.XXXXXX") || die "cannot create temp file in $RUNS"
@@ -193,7 +216,7 @@ case "$BRANCH" in ''|-*|*[!A-Za-z0-9._/-]*) die "branch name '$BRANCH' has chara
 if [ "$PLAN_FIRST" = 1 ]; then PHASE=plan; else PHASE=run; fi
 # Push is allowed to exactly this branch and nothing else (no * so no flags, no extra refspecs). Real enforcement is
 # branch protection on the remote plus the main-sha check below, not this list and not the prompt.
-CLAUDE_GIT="Bash(git add -A),Bash(git add .),Bash(git commit -m *),Bash(git push origin HEAD:refs/heads/$BRANCH),Bash(gh pr create *),Bash(gh pr view *),Bash(gh pr checks *)"
+CLAUDE_GIT="Bash(git add -A),Bash(git add .),Bash(git commit -m *),Bash(git push origin HEAD:refs/heads/$BRANCH),Bash(gh pr create --draft --fill),Bash(gh pr view *),Bash(gh pr checks *)"
 # exact cargo commands (the ones factory-check.sh runs); no wildcard, so no extra flags such as --manifest-path or --target-dir
 CLAUDE_CARGO="Bash(cargo fmt --all -- --check),Bash(cargo clippy --workspace --all-targets -- -D warnings),Bash(cargo test --workspace),Bash(cargo check --workspace)"
 # Per-stack entries (claude run pass only). The check list comes from scripts/factory-stack.sh and .factory/stack.conf as they are on the
@@ -221,17 +244,50 @@ stack_entry() { # name, listed command -> exact entry, or nothing
   esac
   return 0
 }
+# Default branch for the stack lists, as a COMMIT SHA, never a ref name and never .git/refs/remotes/origin/HEAD (an agent can rewrite
+# local refs). With a reachable remote: `git ls-remote --symref origin HEAD`. Otherwise only the local branch named exactly main or
+# master, whose SHA is compared with the one this runner recorded in .factory/runs/.guard.json (changed since then: no stack commands).
+HAVE_REMOTE=0; git remote get-url origin >/dev/null 2>&1 && HAVE_REMOTE=1
+DEF_NAME=""; DEF_SHA=""; DEF_SRC=""; DEF_NOTE=""; PREV_MOVED=false
+is_sha() { case "$1" in *[!0-9a-f]*|'') return 1;; esac; [ "${#1}" = 40 ] || [ "${#1}" = 64 ]; }
+remote_head() { # prints "<sha> <branch-or-empty>"; non-zero when unreachable
+  local out sh nm
+  out=$(GIT_TERMINAL_PROMPT=0 with_timeout 30 "${GITX[@]}" ls-remote --symref origin HEAD 2>/dev/null < /dev/null) || return 1
+  sh=$(printf '%s\n' "$out" | awk -F'\t' '$2=="HEAD" && $1 !~ /^ref:/ {print $1; exit}')
+  nm=$(printf '%s\n' "$out" | awk -F'\t' '$2=="HEAD" && index($1,"ref: refs/heads/")==1 {sub("ref: refs/heads/","",$1); print $1; exit}')
+  is_sha "$sh" || return 1
+  printf '%s %s\n' "$sh" "$nm"
+}
+resolve_default() {
+  local r c
+  if [ "$HAVE_REMOTE" = 1 ] && r=$(remote_head); then
+    DEF_SHA=${r%% *}; DEF_NAME=${r#* }; [ "$DEF_NAME" != "$r" ] || DEF_NAME=""; DEF_SRC=remote; return 0
+  fi
+  for c in main master; do
+    r=$(git rev-parse -q --verify "refs/heads/$c^{commit}" 2>/dev/null) && { DEF_SHA=$r; DEF_NAME=$c; DEF_SRC=local; break; }
+  done
+  [ "$(guard_get '.default_branch.moved // false')" != true ] || PREV_MOVED=true
+  if [ "$DEF_SRC" = local ]; then
+    local rn rs; rn=$(guard_get '.default_branch.name // empty'); rs=$(guard_get '.default_branch.sha // empty')
+    if [ "$PREV_MOVED" = true ]; then DEF_NOTE="default_branch_moved: a previous run (or a change since) moved the local '$DEF_NAME'; delete $GUARD after checking it"
+    elif [ -n "$rs" ] && [ "$rn" = "$DEF_NAME" ] && [ "$rs" != "$DEF_SHA" ]; then
+      PREV_MOVED=true; DEF_NOTE="default_branch_moved: local '$DEF_NAME' is $DEF_SHA but this runner recorded $rs; delete $GUARD after checking it"; fi
+  fi
+}
+resolve_default
+STK_SECS=30; if [ "${OPEN_FACTORY_RUN_TEST:-}" = 1 ] && isint "${OPEN_FACTORY_RUN_STACK_TIMEOUT:-}"; then STK_SECS=$OPEN_FACTORY_RUN_STACK_TIMEOUT; fi
 STACKREF=""
 if [ "$TOOL" = claude ] && [ "$PHASE" = run ]; then
-  if git rev-parse -q --verify "refs/remotes/origin/HEAD^{commit}" >/dev/null 2>&1; then STACKREF=refs/remotes/origin/HEAD
-  else for c in main master; do git rev-parse -q --verify "refs/heads/$c^{commit}" >/dev/null 2>&1 && { STACKREF=refs/heads/$c; break; }; done; fi
-  if [ -z "$STACKREF" ]; then STACK_NOTE="no default branch found (origin/HEAD, main, master): no stack commands are allowed"
+  if [ -n "$DEF_NOTE" ]; then STACK_NOTE="$DEF_NOTE: no stack commands are allowed"
+  elif [ -n "$DEF_SHA" ] && git cat-file -e "$DEF_SHA^{commit}" 2>/dev/null; then STACKREF=$DEF_SHA
+  elif [ -n "$DEF_SHA" ]; then STACK_NOTE="default branch commit $DEF_SHA is not in the local object database (fetch it): no stack commands are allowed"; fi
+  if [ -z "$STACKREF" ]; then [ -n "$STACK_NOTE" ] || STACK_NOTE="no default branch found (remote HEAD, main, master): no stack commands are allowed"
   elif ! git cat-file -e "$STACKREF:scripts/factory-stack.sh" 2>/dev/null; then
-    STACK_NOTE="no scripts/factory-stack.sh on the default branch (${STACKREF#refs/*/}): no stack commands are allowed (HEAD's copy is never used)"
+    STACK_NOTE="no scripts/factory-stack.sh on the default branch (${DEF_NAME:-$DEF_SHA}): no stack commands are allowed (HEAD's copy is never used)"
   else
     mkdir -m 700 "$TMP/stk" && git archive --format=tar "$STACKREF" 2>/dev/null | tar -x -C "$TMP/stk" 2>/dev/null
     if [ -s "$TMP/stk/scripts/factory-stack.sh" ] \
-       && { cd "$TMP/stk" && { if have timeout; then timeout 30 env -i PATH="$PATH" LC_ALL=C bash scripts/factory-stack.sh --list --no-rust; else env -i PATH="$PATH" LC_ALL=C bash scripts/factory-stack.sh --list --no-rust; fi; } < /dev/null > "$TMP/stack.list" 2>/dev/null; rc_s=$?; cd "$ROOT"; [ "$rc_s" = 0 ]; }; then
+       && { cd "$TMP/stk" && with_timeout "$STK_SECS" env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C bash scripts/factory-stack.sh --list --no-rust < /dev/null > "$TMP/stack.list" 2>/dev/null; rc_s=$?; cd "$ROOT"; [ "$rc_s" = 0 ]; }; then
       while IFS="$(printf '\t')" read -r _st nm cmd || [ -n "${nm:-}" ]; do
         [ -n "${cmd:-}" ] || continue
         stack_entry "$nm" "$cmd"
@@ -330,13 +386,11 @@ audit() { # pre|post [exit_code]
 WATCH=""
 for c in $DEFBR main master trunk develop; do case " $WATCH " in *" $c "*) ;; *) WATCH="$WATCH $c";; esac; done
 snap_local() { local b; for b in $WATCH; do git rev-parse -q --verify "refs/heads/$b" 2>/dev/null | sed "s|^|$b |"; done; }
-HAVE_REMOTE=0; git remote get-url origin >/dev/null 2>&1 && HAVE_REMOTE=1
 snap_remote() { # prints "name sha" lines; non-zero when the remote cannot be reached
   local refs="" b out
   for b in $WATCH; do refs="$refs refs/heads/$b"; done
   # shellcheck disable=SC2086
-  if have timeout; then out=$(GIT_TERMINAL_PROMPT=0 timeout 30 git ls-remote origin $refs 2>/dev/null) || return 1
-  else out=$(GIT_TERMINAL_PROMPT=0 git ls-remote origin $refs 2>/dev/null) || return 1; fi
+  out=$(GIT_TERMINAL_PROMPT=0 with_timeout 30 "${GITX[@]}" ls-remote origin $refs 2>/dev/null < /dev/null) || return 1
   printf '%s\n' "$out" | awk 'NF{sub("refs/heads/","",$2); print $2, $1}' | sort
 }
 LOCAL_BEFORE=$(snap_local); REMOTE_BEFORE=""; REMOTE_OK=0
@@ -349,9 +403,10 @@ check_dirs
 # one run per working tree: an atomic `mkdir .factory/runs/.tree.lock` holding pid, start epoch, host and the process start time.
 # The lock dir is the only authority; run records (which an agent can write) never block. Stale = same host and the pid is dead
 # or its start time differs (pid reuse). A lock from another host cannot be checked and blocks. Removed in the exit trap.
-proc_start() { # best effort, same function for writer and checker
-  local v; v=$(ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//')
-  if [ -z "$v" ] && [ -r "/proc/$1/stat" ]; then v=$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'); fi
+proc_start() { # best effort, same function for writer and checker: /proc start ticks on Linux, else ps lstart in a fixed locale and zone
+  local v=""
+  if [ -r "/proc/$1/stat" ]; then v=$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'); fi
+  if [ -z "$v" ]; then v=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'); fi
   printf '%s' "$v"
 }
 lock_field() { [ -f "$LOCKD/$1" ] && [ ! -L "$LOCKD/$1" ] && head -n1 "$LOCKD/$1" 2>/dev/null; return 0; }
@@ -371,14 +426,46 @@ while ! mkdir -m 700 "$LOCKD" 2>/dev/null; do
   fi
   if [ "$stale" = 1 ]; then
     # claim the stale lock by renaming it (atomic: only one runner wins), then delete it
-    if mv "$LOCKD" "$RUNS/.tree.lock.stale.$$" 2>/dev/null; then rm -rf "$RUNS/.tree.lock.stale.$$"; fi
+    check_dirs
+    if mv "$LOCKD" "$RUNS/.tree.lock.stale.$$" 2>/dev/null; then
+      # the lock may have been replaced by a live one between our read and the rename: compare what we moved with what we judged stale
+      SD="$RUNS/.tree.lock.stale.$$"
+      mp=$(head -n1 "$SD/pid" 2>/dev/null); mh=$(head -n1 "$SD/host" 2>/dev/null); ms=$(head -n1 "$SD/proc_start" 2>/dev/null)
+      if [ "$mp" = "$lp" ] && [ "$mh" = "$lh" ] && [ "$ms" = "$lst" ]; then rm -rf "$SD"
+      elif [ ! -e "$LOCKD" ] && mv "$SD" "$LOCKD" 2>/dev/null; then :   # restored: it was a live lock after all
+      else die "the working-tree lock changed while it was being taken over and could not be restored; left $SD in place, check for a running factory run"; fi
+    fi
     continue
   fi
   die "another factory run holds this working tree (pid $lp on ${lh:-unknown host}, lock $LOCKD); two runs would share one checkout. Run in a separate git worktree (scripts/factory-lanes.sh) or wait"
 done
 LOCK_HELD=1
+check_dirs
 { printf '%s\n' "$$" > "$LOCKD/pid"; date +%s > "$LOCKD/start"; printf '%s\n' "$HOSTN" > "$LOCKD/host"; printf '%s\n' "$(proc_start "$$")" > "$LOCKD/proc_start"; } || die "cannot write the lock record"
 if [ -L "$RUNS/.gitignore" ] || [ ! -e "$RUNS/.gitignore" ]; then printf '*\n' | safe_write "$RUNS/.gitignore" || die "cannot write $RUNS/.gitignore"; fi
+
+# ---- guard record: what the tool must not be able to change. A hash of .git/config, the .git/hooks and .git/info listings (with
+# file hashes) and refs/remotes, before and after the run; a change refuses the next run. Plus the default-branch SHA at launch.
+GCD=$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || GCD=""
+gitstate() {
+  [ -n "$GCD" ] || { echo none; return 0; }
+  {
+    echo config; cat "$GCD/config" 2>/dev/null
+    for d in hooks info refs/remotes; do
+      echo "dir $d"
+      ( cd "$GCD" 2>/dev/null && find "$d" -mindepth 1 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+          if [ -L "$f" ]; then printf 'L %s\n' "$f"; elif [ -f "$f" ]; then printf 'F %s %s\n' "$f" "$(sha < "$f")"; else printf 'D %s\n' "$f"; fi
+        done )
+    done
+    echo packed; git --git-dir="$GCD" for-each-ref refs/remotes 2>/dev/null
+  } | sha
+}
+STATE_BEFORE=$(gitstate)
+write_guard() { # DEFAULT-MOVED(true|false) GIT-CHANGED(true|false)
+  jq -nc --arg n "$DEF_NAME" --arg s "$DEF_SHA" --arg src "$DEF_SRC" --argjson mv "$1" --arg gs "$STATE_BEFORE" --argjson gc "$2" \
+    '{default_branch:{name:$n, sha:$s, source:$src, moved:$mv}, git_state:{sha256:$gs, changed:$gc}}' | safe_write "$GUARD"
+}
+if [ "$DEF_SRC" = local ]; then write_guard "$PREV_MOVED" false; else write_guard false false; fi
 
 if [ "$CREATE" = 1 ]; then
   git checkout -q -b "$BRANCH" || die "cannot create branch $BRANCH"
@@ -400,7 +487,7 @@ emit_record() {
     '{id:$id, runner_pid:$pid, goal:$goal, status:$status, outcome:$outcome, phase:$phase, tool:$tool, branch:$branch, head_sha:$head, started:$start,
       ended:(if $end=="" then null else $end end), exit_code:$rc, timed_out:($timed==1),
       caps:{max_turns:$turns, max_budget_usd:($usd|tonumber), timeout_min:$min, timeout_seconds:$secs, enforced:$enforced, timeout_enforced:true},
-      main_sha_unchanged:$main.unchanged, main_check:$main,
+      main_sha_unchanged:$main.unchanged, default_branch_moved:$main.default_branch_moved, main_check:$main,
       acceptance:[], checks:[], reviews:[], plan:$plan, usage:$usage, usage_passes:$usages, docs:$docs}
      + (if $blocked != "" then {blocked_on:$blocked} else {} end)') || die "jq failed building the run record; not writing it (an earlier running marker, if any, is left as is)"
   [ -n "$rec" ] && printf '%s' "$rec" | jq -e 'type=="object" and has("id")' >/dev/null 2>&1 || die "run record came out empty or invalid; not writing it"
@@ -409,6 +496,7 @@ emit_record() {
 
 # approval is one-shot: claim an atomic lock, then mark the record running before the tool starts
 if [ -n "$APPROVE" ]; then
+  check_dirs
   mkdir "$RUNS/$APPROVE.approve.lock" 2>/dev/null || die "run $APPROVE is already approved or being approved (approval is one-shot)"
   PLAN_JSON=$(printf '%s' "$PLAN_OLD" | jq -c --arg t "$START" --argjson ed "$EDITED" --arg h "$C_PLAN" \
     '. + {approved:true, approved_at:$t, edited_after_planning:($ed==1)} + (if $ed==1 then {planned_sha256:.sha256, sha256:$h} else {} end)')
@@ -465,6 +553,19 @@ TIMED=0; [ -e "$FLAG" ] && { TIMED=1; RC=124; }
 if [ "$INTR" = 1 ]; then RC=130; [ "$SIGN" = TERM ] && RC=143; fi
 audit post "$RC"
 
+# ---- tamper checks: git state, and whether the default branch moved (remote HEAD sha, or the local main/master recorded at launch)
+STATE_AFTER=$(gitstate); GIT_CHANGED=false; [ "$STATE_AFTER" = "$STATE_BEFORE" ] || GIT_CHANGED=true
+DEF_MOVED=null
+if [ "$DEF_SRC" = local ]; then
+  if [ "$(git rev-parse -q --verify "refs/heads/$DEF_NAME^{commit}" 2>/dev/null)" = "$DEF_SHA" ]; then DEF_MOVED=false; else DEF_MOVED=true; fi
+elif [ "$DEF_SRC" = remote ]; then
+  if r=$(remote_head); then if [ "${r%% *}" = "$DEF_SHA" ]; then DEF_MOVED=false; else DEF_MOVED=true; fi; fi
+fi
+if [ "$DEF_SRC" = local ]; then
+  MV=$PREV_MOVED; [ "$DEF_MOVED" != true ] || MV=true
+  write_guard "$MV" "$GIT_CHANGED"
+else write_guard false "$GIT_CHANGED"; fi
+
 # ---- main-branch check
 LOCAL_AFTER=$(snap_local); LOC_SAME=true; [ "$LOCAL_AFTER" = "$LOCAL_BEFORE" ] || LOC_SAME=false
 REM_STATE="no remote"; REM_SAME=true
@@ -475,8 +576,8 @@ if [ "$HAVE_REMOTE" = 1 ]; then
 fi
 if [ -z "$WATCH" ]; then MAIN_UNCH=null; else MAIN_UNCH=true; fi
 { [ "$LOC_SAME" = true ] && [ "$REM_SAME" = true ]; } || MAIN_UNCH=false
-MAINJSON=$(jq -nc --argjson u "$MAIN_UNCH" --arg d "$DEFBR" --arg w "${WATCH# }" --arg r "$REM_STATE" --argjson l "$LOC_SAME" --argjson rs "$REM_SAME" \
-  '{unchanged:$u, default_branch:(if $d=="" then null else $d end), watched:($w|split(" ")), local_unchanged:$l, remote_unchanged:$rs, remote:$r}')
+MAINJSON=$(jq -nc --argjson dm "$DEF_MOVED" --arg dsha "$DEF_SHA" --arg dsrc "$DEF_SRC" --argjson gc "$GIT_CHANGED" --argjson u "$MAIN_UNCH" --arg d "$DEFBR" --arg w "${WATCH# }" --arg r "$REM_STATE" --argjson l "$LOC_SAME" --argjson rs "$REM_SAME" \
+  '{unchanged:$u, default_branch_moved:$dm, default_branch_sha:(if $dsha=="" then null else $dsha end), default_branch_source:(if $dsrc=="" then null else $dsrc end), git_state_changed:$gc, default_branch:(if $d=="" then null else $d end), watched:($w|split(" ")), local_unchanged:$l, remote_unchanged:$rs, remote:$r}')
 
 # ---- usage: whatever the tool reports, else null with a note; a second pass appends, never replaces
 RESULT_TXT=$(cat "$TMP/out")
@@ -500,6 +601,10 @@ elif [ "$RC" != 0 ]; then OUTCOME=failed; STATUS=blocked; BLOCKED="tool exited w
 fi
 if [ "$MAIN_UNCH" = false ]; then
   OUTCOME=main_modified; STATUS=blocked; BLOCKED="the default branch changed during the run (local unchanged=$LOC_SAME, remote unchanged=$REM_SAME): inspect and repair before anything else"
+  [ "$RC" != 0 ] || RC=3
+fi
+if [ "$GIT_CHANGED" = true ] && [ "$OUTCOME" != main_modified ]; then
+  OUTCOME=git_state_modified; STATUS=blocked; BLOCKED="the run changed .git/config, .git/hooks, .git/info or refs/remotes: inspect them and delete .factory/runs/.guard.json before the next run"
   [ "$RC" != 0 ] || RC=3
 fi
 if [ "$PHASE" = plan ] && [ "$RC" = 0 ] && [ "$OUTCOME" = completed ]; then

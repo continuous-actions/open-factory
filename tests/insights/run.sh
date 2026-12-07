@@ -6,6 +6,8 @@ S=$PWD/scripts/factory-insights.py
 FX=$PWD/tests/insights/fixtures
 fail=0; n_ok=0; n_fail=0
 T=$(mktemp -d) || exit 1; readonly T; trap 'rm -rf "$T"' EXIT
+# hermetic: default lessons dir is an empty temp root, never the repo's real store
+mkdir -p "$T/emptyroot"; export FACTORY_MEMORY_ROOT="$T/emptyroot"
 
 ok()  { echo "ok  $1"; n_ok=$((n_ok+1)); }
 bad() { echo "FAIL $1 ($2)"; fail=1; n_fail=$((n_fail+1)); }
@@ -405,7 +407,7 @@ R11=$T/root11; mkdir -p "$R11/.factory/memory/lessons"
 printf 'id: %s\nkind: hypothesis\nstatus: candidate\n---\nbody\n' "$ID" > "$R11/.factory/memory/lessons/$ID.md"
 OUT=$(FACTORY_MEMORY_ROOT="$R11" timeout 60 python3 -I "$S" --runs "$M" --json suggest 2>&1); RC=$?
 jt "L11 FACTORY_MEMORY_ROOT lessons suppress" 'len(d["suggestions"])' 2
-OUT=$(cd "$R11" && timeout 60 python3 -I "$S" --runs "$M" --json suggest 2>&1); RC=$?
+OUT=$(cd "$R11" && env -u FACTORY_MEMORY_ROOT timeout 60 python3 -I "$S" --runs "$M" --json suggest 2>&1); RC=$?
 jt "L11 cwd lessons suppress" 'len(d["suggestions"])' 2
 
 # ---- L12/L13 ----

@@ -47,4 +47,19 @@ Five read-only agents each played one adopter, installed the kit into a scratch 
 | Codex and Cursor polyglot | 3 | 5 | 3 | no |
 | **Average** | **2.8** | **4.6** | **2.4** | 0 of 5 |
 
-Common blockers, in order: the gate printed `ok` with zero checks outside Rust; no parallel lanes; no tool-neutral headless runner or cost figure; AGENTS.md described a Rust-only factory; a blanked-field bug in `audit-report.sh --json`. The first four have a PR each (stack gate, lanes, runner, neutral contract); the fifth is fixed in the audit PR. Still open: the installer does not yet copy the new scripts, `.factory/stack.conf` is not yet a protected path in `pr-guard-paths.sh`, the issue-to-PR workflow is Claude and Rust only, and non-code workspaces are still only a roadmap.
+Round 1 blockers, in order: the gate printed `ok` with zero checks outside Rust; no parallel lanes; no tool-neutral headless runner or cost figure; AGENTS.md described a Rust-only factory; `audit-report.sh --json` blanked fields.
+
+Round 2, on a tree with those fixed (PRs 103 to 107 and 109):
+
+| Persona | Satisfaction | Quality | Productivity | Pick over Grok Build? |
+|---|---|---|---|---|
+| Solo indie dev (TypeScript) | 4 | 5 | 3 | no |
+| Startup lead (FastAPI, overnight parallel) | 4 | 6 | 3 | no |
+| Enterprise security team (Go, Java) | 5 | 6 | 4 | only if |
+| Non-developer ops user | 3 | 5 | 3 | no |
+| Codex and Cursor polyglot | 5 | 6 | 4 | no |
+| **Average** | **4.2** | **5.6** | **3.4** | 0 of 5 |
+
+After round 2 we also shipped: monorepo detection (depth 1 and 2), runner permissions derived from the default branch's stack list, a stack-aware installer that skips Rust agents in non-Rust repos, `.gitignore` entries for lanes and runs, and `safe-merge.sh` in installs. `.factory/stack.conf` is a protected path (PR 110).
+
+Still open after round 2: hooks give no feedback on non-Rust edits; the issue-to-PR workflow is Claude and Rust only; lanes do not launch agents or install dependencies; risk tiers do not treat payments, migrations or customer-facing text as sensitive; audit logging is opt-in and lives in the repo by default; non-code workspaces are roadmap only; nothing has run against a live model.

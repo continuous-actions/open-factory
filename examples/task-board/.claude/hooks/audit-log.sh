@@ -109,7 +109,7 @@ def category($n; $hascmd):
     "agent.type": ((.agent_type | s) // (if .agent_id != null then "subagent" elif $tool == "claude-code" then "main" else "unknown" end) | cut(100)),
     "host.name": $host,
     "user.name": $user,
-    "process.cwd": ((.cwd | clean) // "" | cut(1000)),
+    "process.cwd": (((.cwd | select(type == "string" and length > 0)) // $cwd) | clean | cut(1000)),
     "project": $project,
     "target": ({
       "file_path": (($ti.file_path // $ti.filePath // $ti.notebook_path // $ti.absolute_path // $ti.target_file // $patchpath) | clean | cut(1000)),
@@ -149,7 +149,7 @@ build() {
     [ -n "$csha" ] || cbytes=""
   fi
   base=$(printf '%s' "$in" | jq -c --arg phase "$phase" --arg ts "$ts" --arg host "$host" --arg user "$user" --arg envtool "$envtool" \
-    --arg project "$project" --arg cbytes "$cbytes" --arg csha "$csha" "$JQ_NORM $JQ_PROG" 2>/dev/null) || base=""
+    --arg project "$project" --arg cwd "${PWD:-}" --arg cbytes "$cbytes" --arg csha "$csha" "$JQ_NORM $JQ_PROG" 2>/dev/null) || base=""
   case "$base" in
     '{'*'}') printf '%s' "$base";;
     *) fallback "unparseable payload";;

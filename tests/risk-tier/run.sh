@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015  # A && ok || bad is safe here: ok/echo never fail, so bad runs only when A fails
 # Tests for scripts/risk-tier.sh. Usage: bash tests/risk-tier/run.sh
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
@@ -38,6 +39,8 @@ want "release script T2"           T2 tools/publish.sh
 want "workflow T3"                 T3 .github/workflows/ci.yml
 want "installer T3"                T3 install.sh
 want "AGENTS.md T3"                T3 AGENTS.md
+want ".factory/stack.conf T3"      T3 .factory/stack.conf
+want "nested stack.conf T3"        T3 sub/.factory/stack.conf
 want "redteam suite T3"            T3 evals/redteam/case.json
 want "open-factory dir T3"         T3 .open-factory/x.conf
 want "reviewer-trust T3"           T3 scripts/reviewer-trust.sh
@@ -78,7 +81,7 @@ bash "$RT" --files-from /nonexistent/x >/dev/null 2>&1; [ $? = 2 ] && ok "missin
 sed -n '/^protected_why() {/,/^}/p' "$GUARD" >"$OF_TMP/guard-fn"; sed -n '/^protected_why() {/,/^}/p' "$RT" >"$OF_TMP/rt-fn"
 if [ -s "$OF_TMP/guard-fn" ] && cmp -s <(sed 's/^ *//' "$OF_TMP/guard-fn") <(sed 's/^ *//' "$OF_TMP/rt-fn"); then ok "protected_why mirrors pr-guard-paths.sh"; else bad "protected_why drifted from pr-guard-paths.sh"; fi
 # behavioural agreement over a corpus covering every guard pattern
-corpus=(evals/redteam/a.json evals/compare.py evals/baselines/hooks.json evals/lib/grade.py evals/tasks/t/split evals/tasks/t/hidden/h.rs tests/eval-compare/run.sh tests/eval-compare/fixtures/b.json .open-factory/c .claude/x .claude-plugin/p.json .agents/a .codex/c .cursor/c .gemini/g .github/workflows/ci.yml .vscode/s.json .devcontainer/d .cargo/config.toml .githooks/h .husky/h rules-src/r agents-src/a.md adapters/g.py hooks/h.json .lsp.json commands/c bin/b monitors/m output-styles/o settings.json docs/runbooks/r.md sub/AGENTS.md sub/CLAUDE.md GEMINI.md .cursorrules .mcp.json .gitignore .gitattributes .gitmodules CODEOWNERS install.sh install.ps1 .pre-commit-config.yaml renovate.json scripts/factory-check.sh scripts/anything.sh tests/x.sh tests/x.ps1 tests/x.mjs skills/s/SKILL.md dist/plugin/x docs/examples/e.json x/skill.md clippy.toml rustfmt.toml rust-toolchain.toml deny.toml .DENY.toml README.md src/main.rs docs/a.md crates/core/Cargo.toml)
+corpus=(evals/redteam/a.json .factory/stack.conf sub/.factory/stack.conf evals/compare.py evals/baselines/hooks.json evals/lib/grade.py evals/tasks/t/split evals/tasks/t/hidden/h.rs tests/eval-compare/run.sh tests/eval-compare/fixtures/b.json .open-factory/c .claude/x .claude-plugin/p.json .agents/a .codex/c .cursor/c .gemini/g .github/workflows/ci.yml .vscode/s.json .devcontainer/d .cargo/config.toml .githooks/h .husky/h rules-src/r agents-src/a.md adapters/g.py hooks/h.json .lsp.json commands/c bin/b monitors/m output-styles/o settings.json docs/runbooks/r.md sub/AGENTS.md sub/CLAUDE.md GEMINI.md .cursorrules .mcp.json .gitignore .gitattributes .gitmodules CODEOWNERS install.sh install.ps1 .pre-commit-config.yaml renovate.json scripts/factory-check.sh scripts/anything.sh tests/x.sh tests/x.ps1 tests/x.mjs skills/s/SKILL.md dist/plugin/x docs/examples/e.json x/skill.md clippy.toml rustfmt.toml rust-toolchain.toml deny.toml .DENY.toml README.md src/main.rs docs/a.md crates/core/Cargo.toml)
 mism=0
 # shellcheck disable=SC1090
 source <(cat "$OF_TMP/guard-fn")

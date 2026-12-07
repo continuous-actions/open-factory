@@ -8,9 +8,9 @@ kit=$PWD; fail=0
 T=$(mktemp -d) || exit 1; readonly T; trap 'rm -rf "$T"' EXIT
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
-# the stack gate may live on another branch: work on a copy of the kit and stub it only when absent
+# the stack gate (and its --init) may live on another branch: work on a copy of the kit and stub it when absent
 k="$T/kit"; mkdir -p "$k"; (cd "$kit" && tar --exclude=.git -cf - .) | (cd "$k" && tar -xf -)
-if [ ! -f "$k/scripts/factory-stack.sh" ]; then
+if ! grep -q -- '--init' "$k/scripts/factory-stack.sh" 2>/dev/null; then   # absent, or not yet offering --init
   for s in factory-stack factory-lanes factory-run; do [ -f "$k/scripts/$s.sh" ] || printf '#!/usr/bin/env bash\nexit 0\n' > "$k/scripts/$s.sh"; done
   cat > "$k/scripts/factory-stack.sh" <<'STUB'
 #!/usr/bin/env bash

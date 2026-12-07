@@ -15,8 +15,10 @@ concurrency:
 jobs:
   allowlist:
     # Trusted, runs no agent: checks who added the label, then builds the agent's command allow list from the DEFAULT
-    # branch (never from the issue or a PR). Check names from scripts/factory-stack.sh --list are mapped through the same
-    # fixed table of exact commands as scripts/factory-run.sh; the listed command text is never copied, and no entry has `*`.
+    # branch (never from the issue or a PR). Check names from scripts/factory-stack.sh --list are mapped by the default
+    # branch's scripts/factory-allowlist.sh when present (each line character-checked), otherwise through the same fixed
+    # table of exact commands as scripts/factory-run.sh; the listed command text is never copied, and no entry has `*`.
+    # It also outputs the setup plan (toolchains, lockfile installs) the agent jobs run before the agent starts.
     if: >-
       github.event.label.name == 'factory' && !github.event.issue.pull_request &&
       github.event.sender.type == 'User'
@@ -25,6 +27,17 @@ jobs:
     outputs:
       base_sha: ${{ steps.list.outputs.base_sha }}
       tools: ${{ steps.list.outputs.tools }}
+      setup: ${{ steps.list.outputs.setup }}
+      node: ${{ steps.list.outputs.node }}
+      python: ${{ steps.list.outputs.python }}
+      uv: ${{ steps.list.outputs.uv }}
+      go: ${{ steps.list.outputs.go }}
+      java: ${{ steps.list.outputs.java }}
+      gradle: ${{ steps.list.outputs.gradle }}
+      node_version_file: ${{ steps.list.outputs.node_version_file }}
+      python_version_file: ${{ steps.list.outputs.python_version_file }}
+      go_version_file: ${{ steps.list.outputs.go_version_file }}
+      java_version_file: ${{ steps.list.outputs.java_version_file }}
     permissions:
       contents: read
     steps:
@@ -54,13 +67,40 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           tools=""; sub=0
           add() { case ",${tools}" in *",Bash($1),"*) ;; *) tools="${tools}Bash($1),";; esac; }
-          if [ -f Cargo.toml ] && [ ! -L Cargo.toml ]; then
-            add "cargo fmt --all -- --check"; add "cargo clippy --workspace --all-targets -- -D warnings"
-            add "cargo test --workspace"; add "cargo check --workspace"
-          fi
+          # a line printed by the base branch's scripts/factory-allowlist.sh: kept only if it passes the list's character
+          # check (no `*`, quotes, `;`, `&`, `|`, `$`, backticks, redirections or newlines), otherwise dropped with a warning
+          addscript() {
+            case "$1" in ''|-*|*[!A-Za-z0-9\ .:/_-]*) echo "::warning::factory-allowlist.sh line dropped (unexpected character)"; return 0;; esac
+            case ",${tools}" in *",Bash($1),"*) ;; *) tools="${tools}Bash($1),";; esac
+          }
+          rf() { [ -f "$1" ] && [ ! -L "$1" ]; }
+          list="${RUNNER_TEMP}/stack.list"; : > "$list"
           if [ -f scripts/factory-stack.sh ] && [ ! -L scripts/factory-stack.sh ] &&
              timeout 60 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="${RUNNER_TEMP}" LC_ALL=C \
-               bash scripts/factory-stack.sh --list --no-rust < /dev/null > "${RUNNER_TEMP}/stack.list"; then
+               bash scripts/factory-stack.sh --list --no-rust < /dev/null > "$list"; then
+            :
+          else
+            : > "$list"
+            echo "::warning::scripts/factory-stack.sh --list is missing or failed on the default branch: no stack commands are allowed"
+          fi
+          # scripts/factory-allowlist.sh on the default branch, when present, maps every check (sub-projects included) to
+          # one exact command per line; otherwise the fixed table below maps root checks only
+          mapped=0
+          if rf scripts/factory-allowlist.sh; then
+            cargo=""; if rf Cargo.toml; then cargo=--cargo; fi
+            if timeout 60 env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="${RUNNER_TEMP}" LC_ALL=C \
+                 bash scripts/factory-allowlist.sh ${cargo:+"$cargo"} < "$list" > "${RUNNER_TEMP}/allow.list"; then
+              while IFS= read -r l || [ -n "$l" ]; do l=${l%$'\r'}; [ -z "$l" ] || addscript "$l"; done < "${RUNNER_TEMP}/allow.list"
+              mapped=1
+            else
+              tools=""; echo "::warning::scripts/factory-allowlist.sh failed on the default branch: using the built-in table"
+            fi
+          fi
+          if [ "$mapped" = 0 ]; then
+            if rf Cargo.toml; then
+              add "cargo fmt --all -- --check"; add "cargo clippy --workspace --all-targets -- -D warnings"
+              add "cargo test --workspace"; add "cargo check --workspace"
+            fi
             while IFS="$(printf '\t')" read -r _st nm cmd || [ -n "${nm:-}" ]; do
               [ -n "${cmd:-}" ] || continue
               case "$nm" in
@@ -77,16 +117,44 @@ jobs:
                 java-maven) if [ "$cmd" = "mvn -q verify" ]; then add "mvn -q verify"; fi;;
                 java-gradle) case "$cmd" in "./gradlew check") add "./gradlew check";; "gradle check") add "gradle check";; esac;;
               esac
-            done < "${RUNNER_TEMP}/stack.list"
-          else
-            echo "::warning::scripts/factory-stack.sh --list is missing or failed on the default branch: no stack commands are allowed"
+            done < "$list"
+            if [ "$sub" -gt 0 ]; then echo "::warning::${sub} sub-project check(s) are not allowed unattended (only root checks map to exact commands; add scripts/factory-allowlist.sh)"; fi
           fi
-          if [ "$sub" -gt 0 ]; then echo "::warning::${sub} sub-project check(s) are not allowed unattended (only root checks map to exact commands)"; fi
-          # defence in depth: the list is built only from the fixed strings above
+          # defence in depth: the list is built only from the fixed strings above or checked script lines
           case "$tools" in *[!A-Za-z0-9\ ,\(\).:/_-]*) echo "::error::unexpected character in allow list"; exit 1;; esac
+          # setup plan for the agent jobs: toolchains and lockfile installs, from the base commit's root and the sub-project
+          # directories the stack list names. Directory names are checked; anything else is skipped.
+          dirs=.
+          while IFS="$(printf '\t')" read -r _st nm _c || [ -n "${nm:-}" ]; do
+            case "$nm" in *:*) dd=${nm#*:};; *) continue;; esac
+            case "$dd" in ''|-*|/*|*..*|*[!A-Za-z0-9._/-]*) continue;; esac
+            [ -d "$dd" ] && [ ! -L "$dd" ] || continue
+            case " $dirs " in *" $dd "*) ;; *) dirs="$dirs $dd";; esac
+          done < "$list"
+          plan=""; node=false; python=false; uv=false; go=false; java=false; gradle=false; gofile=""
+          for dd in $dirs; do
+            p="$dd/"; [ "$dd" != . ] || p=""
+            if rf "${p}pnpm-lock.yaml"; then plan="$plan pnpm:$dd"; node=true
+            elif rf "${p}yarn.lock"; then if rf "${p}.yarnrc.yml"; then plan="$plan yarn-berry:$dd"; else plan="$plan yarn:$dd"; fi; node=true
+            elif rf "${p}package-lock.json" || rf "${p}npm-shrinkwrap.json"; then plan="$plan npm:$dd"; node=true; fi
+            if rf "${p}uv.lock"; then plan="$plan uv:$dd"; python=true; uv=true
+            elif rf "${p}requirements.txt"; then plan="$plan pip:$dd"; python=true; fi
+            if rf "${p}go.mod"; then plan="$plan go:$dd"; go=true; [ -n "$gofile" ] || gofile="${p}go.mod"; fi
+            if rf "${p}pom.xml"; then plan="$plan maven:$dd"; java=true; fi
+            if rf "${p}build.gradle" || rf "${p}build.gradle.kts"; then plan="$plan gradle:$dd"; java=true; gradle=true; fi
+          done
+          plan=${plan# }
+          case "$plan" in *[!A-Za-z0-9\ .:/_-]*) echo "::error::unexpected character in setup plan"; exit 1;; esac
+          nodefile=""; for v in .nvmrc .node-version; do if [ -z "$nodefile" ] && rf "$v"; then nodefile=$v; fi; done
+          pyfile=""; if rf .python-version; then pyfile=.python-version; fi
+          javafile=""; if rf .java-version; then javafile=.java-version; fi
           echo "allow list from ${REF}@$(git rev-parse HEAD): ${tools:-<none>}"
-          echo "tools=${tools}" >> "$GITHUB_OUTPUT"
-          echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "setup plan: ${plan:-<none>}"
+          {
+            echo "tools=${tools}"; echo "base_sha=$(git rev-parse HEAD)"; echo "setup=${plan}"
+            echo "node=${node}"; echo "python=${python}"; echo "uv=${uv}"; echo "go=${go}"; echo "java=${java}"; echo "gradle=${gradle}"
+            echo "node_version_file=${nodefile}"; echo "python_version_file=${pyfile}"; echo "go_version_file=${gofile}"; echo "java_version_file=${javafile}"
+          } >> "$GITHUB_OUTPUT"
   agent:
     # Claude Code (the default). Only the `factory` label, only on issues (not PRs), only when a person with write access
     # applied it (checked in the allowlist job).
@@ -102,6 +170,17 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
+    services:
+      # Optional throwaway database for tests: only when the repository variable OPEN_FACTORY_POSTGRES is `true` (an
+      # empty image starts no service). postgres:17, multi-arch index digest read from Docker Hub on 2026-12-07.
+      postgres:
+        image: ${{ vars.OPEN_FACTORY_POSTGRES == 'true' && 'postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9' || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       # actions/checkout cannot fetch by SHA in a SHA-256 repository, so this step detects the hash format and
       # fetches by ref name, then pins the commit the allow list was built from. Credentials are not persisted.
@@ -139,6 +218,106 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/in"
           { printf '# %s\n\n' "$TITLE"; printf '%s\n' "$BODY"; } > "${RUNNER_TEMP}/in/issue.md"
           echo "ISSUE_FILE=${RUNNER_TEMP}/in/issue.md" >> "$GITHUB_ENV"
+      # Trusted setup, before the agent starts (Codex's sandbox has no network, so this is the only time installs can
+      # run): toolchains only for the stacks the allowlist job found on the base commit, then installs from that commit's
+      # lockfiles. vars.OPEN_FACTORY_SETUP: auto (default) | ignore-scripts | off. No cache is saved from this job (the
+      # agent runs later in it and could poison a saved cache); setup-java restores a Gradle or Maven cache read-only.
+      - name: Set up Node.js
+        if: needs.allowlist.outputs.node == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
+        # actions/setup-node v7.2.0; full commit SHA checked with `git ls-remote --tags` on 2026-12-07
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ needs.allowlist.outputs.node_version_file == '' && '24' || '' }}
+          node-version-file: ${{ needs.allowlist.outputs.node_version_file }}
+          package-manager-cache: false
+      - name: Set up Python
+        if: needs.allowlist.outputs.python == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
+        # actions/setup-python v7.1.0; full commit SHA checked with `git ls-remote --tags` on 2026-12-07
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ needs.allowlist.outputs.python_version_file == '' && '3.13' || '' }}
+          python-version-file: ${{ needs.allowlist.outputs.python_version_file }}
+      - name: Set up uv
+        if: needs.allowlist.outputs.uv == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
+        # astral-sh/setup-uv v10.4.2; full commit SHA checked with `git ls-remote --tags` on 2026-12-07
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: false
+      - name: Set up Go
+        if: needs.allowlist.outputs.go == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
+        # actions/setup-go v7.1.0; full commit SHA checked with `git ls-remote --tags` on 2026-12-07
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: ${{ needs.allowlist.outputs.go_version_file }}
+          cache: false
+      - name: Set up Java
+        if: needs.allowlist.outputs.java == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
+        # actions/setup-java v6.3.0; full commit SHA checked with `git ls-remote --tags` on 2026-12-07
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: ${{ needs.allowlist.outputs.java_version_file == '' && '21' || '' }}
+          java-version-file: ${{ needs.allowlist.outputs.java_version_file }}
+          cache: ${{ needs.allowlist.outputs.gradle == 'true' && 'gradle' || 'maven' }}
+          cache-read-only: true
+      # Runs the base commit's package lifecycle scripts (postinstall, build backends, Gradle build files): code that is
+      # already on the default branch, not agent output. No secret and no token is in this step's environment, and the
+      # checkout did not persist the read-only token. Each install is best effort: a failure is a warning and is listed
+      # in setup.txt for the agent's PR description.
+      - name: Install dependencies from the base commit's lockfiles
+        if: vars.OPEN_FACTORY_SETUP != 'off'
+        env:
+          PLAN: ${{ needs.allowlist.outputs.setup }}
+          MODE: ${{ vars.OPEN_FACTORY_SETUP }}
+        run: |
+          set -u
+          mode=${MODE:-auto}
+          case "$mode" in auto|ignore-scripts) ;; *) echo "::warning::OPEN_FACTORY_SETUP='${mode}' is not auto, ignore-scripts or off: using ignore-scripts"; mode=ignore-scripts;; esac
+          case "$PLAN" in *[!A-Za-z0-9\ .:/_-]*) echo "::error::unexpected character in the setup plan"; exit 1;; esac
+          mkdir -p "${RUNNER_TEMP}/in"; rep="${RUNNER_TEMP}/in/setup.txt"; echo "dependency setup (${mode}) from the default branch:" > "$rep"
+          # installed dependencies are never part of the agent's commit
+          printf '%s\n' 'node_modules/' '.venv/' '.yarn/install-state.gz' >> .git/info/exclude
+          ign=""; if [ "$mode" = ignore-scripts ]; then ign=--ignore-scripts; fi
+          export CI=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+          clean() { env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL "$@"; }
+          inst() { # kind dir command...
+            k=$1; dd=$2; shift 2
+            if (cd -- "./$dd" && clean timeout 600 "$@") < /dev/null; then echo "ok      ${k} in ${dd}: $*" >> "$rep"
+            else echo "::warning::${k} install in ${dd} failed: $*"; echo "FAILED  ${k} in ${dd}: $* (checks that need these dependencies cannot pass)" >> "$rep"; fi
+          }
+          skip() { echo "skipped ${1} in ${2}: ${3}" >> "$rep"; }
+          cp_on=0
+          corepack_on() { [ "$cp_on" = 1 ] || { cp_on=1; command -v corepack > /dev/null && clean corepack enable; } || echo "::warning::corepack is not available: pnpm and yarn come from the runner image"; }
+          venvs=""; rootvenv=""
+          for item in $PLAN; do
+            k=${item%%:*}; dd=${item#*:}
+            case "$dd" in ''|-*|/*|*..*) echo "::warning::setup plan entry ${item} skipped"; continue;; esac
+            if [ ! -d "$dd" ] || [ -L "$dd" ]; then echo "::warning::setup plan entry ${item} skipped"; continue; fi
+            case "$k" in
+              npm) inst npm "$dd" npm ci ${ign:+"$ign"};;
+              pnpm) corepack_on; inst pnpm "$dd" pnpm install --frozen-lockfile ${ign:+"$ign"};;
+              yarn) corepack_on; inst yarn "$dd" yarn install --frozen-lockfile ${ign:+"$ign"};;
+              yarn-berry) corepack_on
+                if [ -n "$ign" ]; then inst yarn "$dd" env YARN_ENABLE_SCRIPTS=false yarn install --immutable; else inst yarn "$dd" yarn install --immutable; fi;;
+              uv) if [ -n "$ign" ]; then inst uv "$dd" uv sync --frozen --no-build --no-install-project; else inst uv "$dd" uv sync --frozen; fi
+                if [ -d "$dd/.venv/bin" ]; then if [ "$dd" = . ]; then rootvenv="$PWD/.venv/bin"; else venvs="$venvs $PWD/$dd/.venv/bin"; fi; fi;;
+              pip) if [ -n "$ign" ]; then inst pip "$dd" python -m pip install --only-binary=:all: -r requirements.txt; else inst pip "$dd" python -m pip install -r requirements.txt; fi;;
+              go) inst go "$dd" go mod download;;
+              maven) if [ -n "$ign" ]; then skip maven "$dd" "ignore-scripts"; else inst maven "$dd" mvn -B -q dependency:go-offline; fi;;
+              gradle) if [ -n "$ign" ]; then skip gradle "$dd" "ignore-scripts"
+                elif [ -f "$dd/gradlew" ] && [ ! -L "$dd/gradlew" ]; then inst gradle "$dd" bash ./gradlew --no-daemon -q dependencies
+                else inst gradle "$dd" gradle --no-daemon -q dependencies; fi;;
+              *) echo "::warning::unknown setup plan entry ${item}";;
+            esac
+          done
+          # uv environments go on PATH for later steps (GITHUB_PATH prepends, so the root one, added last, wins)
+          for v in $venvs $rootvenv; do echo "$v" >> "$GITHUB_PATH"; done
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then echo "::warning::installs changed tracked files; they will be part of the agent's diff"; fi
+          [ -n "$PLAN" ] || echo "nothing to install (no lockfile found on the default branch)" >> "$rep"
+          cat "$rep"
+      - name: Expose the Postgres service
+        if: vars.OPEN_FACTORY_POSTGRES == 'true'
+        run: echo "DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres" >> "$GITHUB_ENV"
       - name: Snapshot git config before the agent runs
         run: cp .git/config "${RUNNER_TEMP}/git-config"
       - name: Run the factory on the issue
@@ -154,7 +333,9 @@ jobs:
             1. understand-plan: set acceptance criteria and a short plan. If the task is too ambiguous to implement
                safely, write ONE focused question to factory-out/question.md and stop.
             2. implement-verify: write tests first, make changes, run the verification commands your allowed tools permit
-               (exact commands for this repository's stack, chosen from the default branch).
+               (exact commands for this repository's stack, chosen from the default branch). Dependencies were
+               installed from the default branch's lockfiles before you started; ${{ runner.temp }}/in/setup.txt
+               says what was installed and what failed. Do not try to install anything yourself.
             3. audit-deliver: re-read your diff as a hostile reviewer. Commit your work locally with `git add` and
                `git commit` (do not push; you cannot). Write the pull request description (what changed, what
                was verified, what is UNVERIFIED) to factory-out/pr-body.md.
@@ -167,6 +348,8 @@ jobs:
         if: always()
         run: |
           set -u
+          # uv environments put on PATH by the setup step live in the checkout the agent could write: system tools only
+          PATH=/usr/local/bin:/usr/bin:/bin
           # Hardened git for every command after the agent: no fsmonitor, no hooks, no submodule recursion. A nested
           # repository (sub/.git) carries its own config (core.fsmonitor) that git could run outside the agent's sandbox,
           # so any .git below the top level fails the job before git runs.
@@ -216,6 +399,17 @@ jobs:
       base_sha: ${{ steps.co.outputs.base_sha }}
     permissions:
       contents: read
+    services:
+      # Optional throwaway database for tests: only when the repository variable OPEN_FACTORY_POSTGRES is `true` (an
+      # empty image starts no service). postgres:17, multi-arch index digest read from Docker Hub on 2026-12-07.
+      postgres:
+        image: ${{ vars.OPEN_FACTORY_POSTGRES == 'true' && 'postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9' || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       # actions/checkout cannot fetch by SHA in a SHA-256 repository, so this step detects the hash format and
       # fetches by ref name, then pins the commit the allow list was built from. Credentials are not persisted.
@@ -270,11 +464,113 @@ jobs:
           2. implement-verify: write tests first, make changes, and verify with these commands (chosen from the
              default branch for this repository's stack; run no other build or install commands):
           ${cmds:-  (none detected: say so in the PR description)}
+             Dependencies were installed from the default branch's lockfiles before you started (the sandbox has no
+             network); ${RUNNER_TEMP}/in/setup.txt says what was installed and what failed.
           3. audit-deliver: re-read your diff as a hostile reviewer. Do NOT commit or push: leave your changes in the
              working tree (the workflow commits them). Write the pull request description (what changed, what was
              verified, what is UNVERIFIED) to factory-out/pr-body.md.
           Never edit .github/, .codex/, .claude/, .agents/ or hooks, and never read or print environment variables or secrets.
           PROMPT
+      # Trusted setup, before the agent starts (Codex's sandbox has no network, so this is the only time installs can
+      # run): toolchains only for the stacks the allowlist job found on the base commit, then installs from that commit's
+      # lockfiles. vars.OPEN_FACTORY_SETUP: auto (default) | ignore-scripts | off. No cache is saved from this job (the
+      # agent runs later in it and could poison a saved cache); setup-java restores a Gradle or Maven cache read-only.
+      - name: Set up Node.js
+        if: needs.allowlist.outputs.node == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
+        # actions/setup-node v7.2.0; full commit SHA checked with `git ls-remote --tags` on 2026-12-07
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ needs.allowlist.outputs.node_version_file == '' && '24' || '' }}
+          node-version-file: ${{ needs.allowlist.outputs.node_version_file }}
+          package-manager-cache: false
+      - name: Set up Python
+        if: needs.allowlist.outputs.python == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
+        # actions/setup-python v7.1.0; full commit SHA checked with `git ls-remote --tags` on 2026-12-07
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ needs.allowlist.outputs.python_version_file == '' && '3.13' || '' }}
+          python-version-file: ${{ needs.allowlist.outputs.python_version_file }}
+      - name: Set up uv
+        if: needs.allowlist.outputs.uv == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
+        # astral-sh/setup-uv v10.4.2; full commit SHA checked with `git ls-remote --tags` on 2026-12-07
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: false
+      - name: Set up Go
+        if: needs.allowlist.outputs.go == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
+        # actions/setup-go v7.1.0; full commit SHA checked with `git ls-remote --tags` on 2026-12-07
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: ${{ needs.allowlist.outputs.go_version_file }}
+          cache: false
+      - name: Set up Java
+        if: needs.allowlist.outputs.java == 'true' && vars.OPEN_FACTORY_SETUP != 'off'
+        # actions/setup-java v6.3.0; full commit SHA checked with `git ls-remote --tags` on 2026-12-07
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: ${{ needs.allowlist.outputs.java_version_file == '' && '21' || '' }}
+          java-version-file: ${{ needs.allowlist.outputs.java_version_file }}
+          cache: ${{ needs.allowlist.outputs.gradle == 'true' && 'gradle' || 'maven' }}
+          cache-read-only: true
+      # Runs the base commit's package lifecycle scripts (postinstall, build backends, Gradle build files): code that is
+      # already on the default branch, not agent output. No secret and no token is in this step's environment, and the
+      # checkout did not persist the read-only token. Each install is best effort: a failure is a warning and is listed
+      # in setup.txt for the agent's PR description.
+      - name: Install dependencies from the base commit's lockfiles
+        if: vars.OPEN_FACTORY_SETUP != 'off'
+        env:
+          PLAN: ${{ needs.allowlist.outputs.setup }}
+          MODE: ${{ vars.OPEN_FACTORY_SETUP }}
+        run: |
+          set -u
+          mode=${MODE:-auto}
+          case "$mode" in auto|ignore-scripts) ;; *) echo "::warning::OPEN_FACTORY_SETUP='${mode}' is not auto, ignore-scripts or off: using ignore-scripts"; mode=ignore-scripts;; esac
+          case "$PLAN" in *[!A-Za-z0-9\ .:/_-]*) echo "::error::unexpected character in the setup plan"; exit 1;; esac
+          mkdir -p "${RUNNER_TEMP}/in"; rep="${RUNNER_TEMP}/in/setup.txt"; echo "dependency setup (${mode}) from the default branch:" > "$rep"
+          # installed dependencies are never part of the agent's commit
+          printf '%s\n' 'node_modules/' '.venv/' '.yarn/install-state.gz' >> .git/info/exclude
+          ign=""; if [ "$mode" = ignore-scripts ]; then ign=--ignore-scripts; fi
+          export CI=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+          clean() { env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL "$@"; }
+          inst() { # kind dir command...
+            k=$1; dd=$2; shift 2
+            if (cd -- "./$dd" && clean timeout 600 "$@") < /dev/null; then echo "ok      ${k} in ${dd}: $*" >> "$rep"
+            else echo "::warning::${k} install in ${dd} failed: $*"; echo "FAILED  ${k} in ${dd}: $* (checks that need these dependencies cannot pass)" >> "$rep"; fi
+          }
+          skip() { echo "skipped ${1} in ${2}: ${3}" >> "$rep"; }
+          cp_on=0
+          corepack_on() { [ "$cp_on" = 1 ] || { cp_on=1; command -v corepack > /dev/null && clean corepack enable; } || echo "::warning::corepack is not available: pnpm and yarn come from the runner image"; }
+          venvs=""; rootvenv=""
+          for item in $PLAN; do
+            k=${item%%:*}; dd=${item#*:}
+            case "$dd" in ''|-*|/*|*..*) echo "::warning::setup plan entry ${item} skipped"; continue;; esac
+            if [ ! -d "$dd" ] || [ -L "$dd" ]; then echo "::warning::setup plan entry ${item} skipped"; continue; fi
+            case "$k" in
+              npm) inst npm "$dd" npm ci ${ign:+"$ign"};;
+              pnpm) corepack_on; inst pnpm "$dd" pnpm install --frozen-lockfile ${ign:+"$ign"};;
+              yarn) corepack_on; inst yarn "$dd" yarn install --frozen-lockfile ${ign:+"$ign"};;
+              yarn-berry) corepack_on
+                if [ -n "$ign" ]; then inst yarn "$dd" env YARN_ENABLE_SCRIPTS=false yarn install --immutable; else inst yarn "$dd" yarn install --immutable; fi;;
+              uv) if [ -n "$ign" ]; then inst uv "$dd" uv sync --frozen --no-build --no-install-project; else inst uv "$dd" uv sync --frozen; fi
+                if [ -d "$dd/.venv/bin" ]; then if [ "$dd" = . ]; then rootvenv="$PWD/.venv/bin"; else venvs="$venvs $PWD/$dd/.venv/bin"; fi; fi;;
+              pip) if [ -n "$ign" ]; then inst pip "$dd" python -m pip install --only-binary=:all: -r requirements.txt; else inst pip "$dd" python -m pip install -r requirements.txt; fi;;
+              go) inst go "$dd" go mod download;;
+              maven) if [ -n "$ign" ]; then skip maven "$dd" "ignore-scripts"; else inst maven "$dd" mvn -B -q dependency:go-offline; fi;;
+              gradle) if [ -n "$ign" ]; then skip gradle "$dd" "ignore-scripts"
+                elif [ -f "$dd/gradlew" ] && [ ! -L "$dd/gradlew" ]; then inst gradle "$dd" bash ./gradlew --no-daemon -q dependencies
+                else inst gradle "$dd" gradle --no-daemon -q dependencies; fi;;
+              *) echo "::warning::unknown setup plan entry ${item}";;
+            esac
+          done
+          # uv environments go on PATH for later steps (GITHUB_PATH prepends, so the root one, added last, wins)
+          for v in $venvs $rootvenv; do echo "$v" >> "$GITHUB_PATH"; done
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then echo "::warning::installs changed tracked files; they will be part of the agent's diff"; fi
+          [ -n "$PLAN" ] || echo "nothing to install (no lockfile found on the default branch)" >> "$rep"
+          cat "$rep"
+      - name: Expose the Postgres service
+        if: vars.OPEN_FACTORY_POSTGRES == 'true'
+        run: echo "DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres" >> "$GITHUB_ENV"
       # Codex is told not to commit, so later git commands use this copy of .git and ignore whatever it wrote under .git
       - name: Snapshot .git before the agent runs
         run: cp -a .git "${RUNNER_TEMP}/gitdir"
@@ -297,6 +593,8 @@ jobs:
           GIT_WORK_TREE: ${{ github.workspace }}
         run: |
           set -u
+          # uv environments put on PATH by the setup step live in the checkout the agent could write: system tools only
+          PATH=/usr/local/bin:/usr/bin:/bin
           # Hardened git for every command after the agent: no fsmonitor, no hooks, no submodule recursion. A nested
           # repository (sub/.git) carries its own config (core.fsmonitor) that git could run outside the agent's sandbox,
           # so any .git below the top level fails the job before git runs.

@@ -27,7 +27,12 @@ need("collaborators/${SENDER}/permission" in lrun, "allowlist job must check the
 need('"${REF}"' in lrun and "checkout -q --detach FETCH_HEAD" in lrun and "github.event.repository.default_branch" in str(L), "allowlist must check out the default branch")
 need("bash scripts/factory-stack.sh --list --no-rust" in lrun and "env -i" in lrun, "allow list must come from factory-stack.sh --list run in the base checkout with a minimal env")
 need(lrun.index("checkout -q --detach FETCH_HEAD") < lrun.index("factory-stack.sh --list") if "factory-stack.sh --list" in lrun and "checkout -q --detach FETCH_HEAD" in lrun else False, "stack list must run after the base checkout")
-need(re.search(r'\[ -f Cargo\.toml \]', lrun) is not None, "cargo entries only when Cargo.toml exists at base")
+need(re.search(r'if rf Cargo\.toml; then\n\s+add "cargo fmt', lrun) is not None and re.search(r'rf\(\) \{ \[ -f "\$1" \] && \[ ! -L "\$1" \]; \}', lrun) is not None, "cargo entries only when Cargo.toml exists at base")
+# factory-allowlist.sh (default branch) output: every line passes the character check before it reaches the list
+need("bash scripts/factory-allowlist.sh" in lrun and "rf scripts/factory-allowlist.sh" in lrun, "allowlist must use scripts/factory-allowlist.sh from the base checkout when present")
+m_as = re.search(r"addscript\(\) \{\n(.*?)\n\s*\}", lrun, re.S)
+need(m_as is not None and m_as.group(1).find("*[!A-Za-z0-9\\ .:/_-]*") >= 0 and m_as.group(1).find("*[!A-Za-z0-9\\ .:/_-]*") < m_as.group(1).find('tools="${tools}Bash($1),"'), "addscript must character-check a script line before adding it")
+need("factory-allowlist.sh ${cargo:+" in lrun and "env -i" in lrun.split("bash scripts/factory-allowlist.sh")[0].rsplit("\n", 3)[-2], "factory-allowlist.sh must run with a minimal env")
 entries = re.findall(r'add "([^"]*)"', lrun)
 EXACT = {"cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace",
          "cargo check --workspace", "$pm run $s", "ruff check .", "mypy .", "pytest", "gofmt -l .", "go vet ./...",
@@ -71,6 +76,7 @@ for name, j, agent_prefix in (("agent", a, "anthropics/claude-code-action"), ("c
     after = steps[idx[0] + 1:] if idx else []
     post = "\n".join(str(st.get("run", "")) for st in after)
     need("find . -mindepth 2 -name .git" in post, f"{name}: must fail on a nested .git before running git")
+    need(bool(after) and str(after[0].get("run", "")).startswith("set -u\n") and "\nPATH=/usr/local/bin:/usr/bin:/bin\n" in str(after[0].get("run", "")).split("gs()")[0], f"{name}: the first post-agent step must reset PATH before any tool runs (setup puts .venv/bin from the checkout on PATH)")
     need(post.count("gs() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null") >= 1, f"{name}: post-agent git must use the hardened wrapper")
     for line in post.splitlines():
         code = re.sub(r'echo "[^"]*"', 'echo', line.split(" # ")[0]) if not line.strip().startswith("#") else ""
@@ -128,5 +134,53 @@ need("pr create --draft" in sp, "PRs must be drafts")
 need(not re.search(r"pr merge|--force|--no-verify", raw + sp), "no merge or force")
 need("is-ancestor" in sp and "fsckObjects" in sp, "publish must verify the bundle")
 need("160000" in sp, "publish must refuse gitlinks (mode 160000)")
+
+# trusted dependency setup in both agent jobs: pinned toolchain actions and an install step, all before the agent, no secrets
+SETUP = {"actions/setup-node", "actions/setup-python", "astral-sh/setup-uv", "actions/setup-go", "actions/setup-java"}
+NOCACHE = {"actions/setup-node": ("package-manager-cache", False), "astral-sh/setup-uv": ("enable-cache", False),
+           "actions/setup-go": ("cache", False), "actions/setup-java": ("cache-read-only", True)}
+inst_runs = []
+for name, j, agent_prefix in (("agent", a, "anthropics/claude-code-action"), ("codex", cx, "openai/codex-action")):
+    steps = j.get("steps", [])
+    ai = [i for i, st in enumerate(steps) if str(st.get("uses", "")).startswith(agent_prefix)]
+    ai = ai[0] if ai else -1
+    snap = [i for i, st in enumerate(steps) if str(st.get("name", "")).startswith("Snapshot") and ".git" in str(st.get("name", ""))]
+    seen = set()
+    for i, st in enumerate(steps):
+        u = str(st.get("uses", "")).split("@")[0]
+        if u in SETUP:
+            seen.add(u)
+            cond = " ".join(str(st.get("if", "")).split())
+            need("needs.allowlist.outputs." in cond and "vars.OPEN_FACTORY_SETUP != 'off'" in cond, f"{name}: {u} must run only for a detected stack and not when OPEN_FACTORY_SETUP is off")
+            need(0 <= i < ai, f"{name}: {u} must run before the agent")
+            need(not re.search(r"secrets\.|github\.token", str(st.get("with", ""))), f"{name}: {u} must get no secret")
+            need(not re.search(r"\b(run|post)\b", str(st.get("with", {}).get("cache", ""))) and "cache-dependency-path" not in (st.get("with") or {}), f"{name}: {u} must not save caches")
+            if u in NOCACHE:
+                k, v = NOCACHE[u]
+                need((st.get("with") or {}).get(k) is v, f"{name}: {u} must set {k}: {str(v).lower()} (no cache saved after the agent ran)")
+            if u in ("actions/setup-node", "actions/setup-python"):
+                need("cache" not in (st.get("with") or {}), f"{name}: {u} must not cache")
+    need(seen == SETUP, f"{name}: missing setup actions {sorted(SETUP - seen)}")
+    ins = [i for i, st in enumerate(steps) if str(st.get("name", "")).startswith("Install dependencies")]
+    need(len(ins) == 1, f"{name}: exactly one install step")
+    if ins:
+        st = steps[ins[0]]
+        need(0 <= ins[0] < ai and (not snap or ins[0] < snap[0]), f"{name}: installs must run before the .git snapshot and the agent (Codex has no network)")
+        need(" ".join(str(st.get("if", "")).split()) == "vars.OPEN_FACTORY_SETUP != 'off'", f"{name}: install step must be skipped when OPEN_FACTORY_SETUP is off")
+        env = st.get("env") or {}
+        need(set(env) == {"PLAN", "MODE"} and env.get("PLAN") == "${{ needs.allowlist.outputs.setup }}" and env.get("MODE") == "${{ vars.OPEN_FACTORY_SETUP }}", f"{name}: install step env must be only PLAN and MODE (no secrets, no token)")
+        r = str(st.get("run", ""))
+        need(not re.search(r"\$\{\{", r), f"{name}: no expressions inline in the install script")
+        for cmd in ("npm ci", "pnpm install --frozen-lockfile", "yarn install --immutable", "uv sync --frozen", "-r requirements.txt", "go mod download", "--ignore-scripts", "env -u GITHUB_TOKEN"):
+            need(cmd in r, f"{name}: install step lacks {cmd!r}")
+        need("node_modules/" in r and ".git/info/exclude" in r, f"{name}: installed dependencies must be excluded from the agent's commit")
+        inst_runs.append(r)
+    svc = (j.get("services") or {}).get("postgres") or {}
+    img = str(svc.get("image", ""))
+    need(re.fullmatch(r"\$\{\{ vars\.OPEN_FACTORY_POSTGRES == 'true' && 'postgres:[\w.-]+@sha256:[0-9a-f]{64}' \|\| '' \}\}", img) is not None, f"{name}: postgres service must be opt-in and pinned by digest")
+    need(not re.search(r"secrets\.", str(j.get("services", ""))), f"{name}: services get no secrets")
+need(len(inst_runs) == 2 and inst_runs[0] == inst_runs[1], "the install step must be identical in both agent jobs")
+for k in ("setup", "node", "python", "uv", "go", "java", "gradle", "go_version_file"):
+    need((L.get("outputs") or {}).get(k, "").strip() == "${{ steps.list.outputs.%s }}" % k, f"allowlist must export {k}")
 for e in errs: print("FAIL", e)
 sys.exit(1 if errs else 0)

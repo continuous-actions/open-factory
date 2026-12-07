@@ -43,16 +43,42 @@ mutant "claude action unpinned"      's/claude-code-action@[0-9a-f]{40}/claude-c
 mutant "upload unpinned"             '0,/upload-artifact@[0-9a-f]{40}/s//upload-artifact@v4/'
 mutant "concurrency removed"         '/^concurrency:$/,/^  cancel-in-progress: false$/d'
 mutant "concurrency cancels"         's/^  cancel-in-progress: false$/  cancel-in-progress: true/'
+mutant "setup action unpinned"       '0,/setup-node@[0-9a-f]{40}/s//setup-node@v7/'
+mutant "setup action ignores off"    '0,/if: needs.allowlist.outputs.go == .true. && vars.OPEN_FACTORY_SETUP != .off./s//if: needs.allowlist.outputs.go == '"'true'"'/'
+mutant "install ignores off"         '0,/if: vars.OPEN_FACTORY_SETUP != .off./s//if: always()/'
+mutant "secret in install env"       '0,/^          MODE: \$\{\{ vars.OPEN_FACTORY_SETUP \}\}$/s//&\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}/'
+mutant "go cache saved"              '0,/^          cache: false$/s//          cache: true/'
+mutant "node cache saved"            '0,/package-manager-cache: false/s//package-manager-cache: true/'
+mutant "uv cache saved"              '0,/enable-cache: false/s//enable-cache: true/'
+mutant "java cache writable"         '0,/cache-read-only: true/s//cache-read-only: false/'
+mutant "install jobs differ"         '0,/npm\) inst npm "\$dd" npm ci/s//npm) inst npm "$dd" npm install/'
+mutant "postgres unpinned"           's/postgres:17@sha256:[0-9a-f]{64}/postgres:17/'
+mutant "postgres always on"          '0,/vars.OPEN_FACTORY_POSTGRES == .true. && .postgres/s//true \&\& '"'postgres"'/'
+mutant "allowlist script unchecked"  '/^          addscript\(\) \{$/{n;d}'
+# ordering mutant: Codex has no network, so installs moved after the agent must be caught
+python3 -I -c 'import sys, yaml
+w = yaml.safe_load(open(sys.argv[1])); st = w["jobs"]["codex"]["steps"]
+i = [k for k, s in enumerate(st) if str(s.get("name", "")).startswith("Install dependencies")][0]
+s = st.pop(i); j = [k for k, x in enumerate(st) if str(x.get("uses", "")).startswith("openai/codex-action")][0]; st.insert(j + 1, s)
+yaml.safe_dump(w, open(sys.argv[2], "w"), sort_keys=False)' "$f" "$d/o.yml"
+if python3 -I "$c" "$d/o.yml" 2>&1 | grep -q 'installs must run before'; then echo "ok   caught: install after the Codex agent"; else echo "FAIL install after the agent was not caught"; fail=1; fi
 # behavior mutants: the fixture tests must fail when the guards are removed from the real step text
-bmutant() { # name sed-expr
+bmutant() { # name sed-expr [test script]
   sed -E "$2" "$f" > "$d/b.yml"
   if cmp -s "$f" "$d/b.yml"; then echo "FAIL behavior mutant '$1' changed nothing"; fail=1; return; fi
-  if bash tests/factory-workflow/collect.sh "$d/b.yml" > "$d/b.out" 2>&1; then echo "FAIL behavior mutant '$1' was not caught"; fail=1; else echo "ok   caught (fixture): $1"; fi
+  if bash "tests/factory-workflow/${3:-collect.sh}" "$d/b.yml" > "$d/b.out" 2>&1; then echo "FAIL behavior mutant '$1' was not caught"; fail=1; else echo "ok   caught (fixture): $1"; fi
 }
 bmutant "no nested check, plain git" 's/nested=\$\(find[^)]*\)/nested=""/; s/gs\(\) \{ git -c core.fsmonitor=false -c core.hooksPath=\/dev\/null -c submodule.recurse=false/gs() { git/; s/--ignore-submodules=all//'
 bmutant "symlinks copied"            's/cp -P -- /cp -L -- /; s/\[ -f "\$src" \] && \[ ! -L "\$src" \]/[ -f "$src" ]/; s/\[ -L "\$out\/\$f" \] \|\| //'
 bmutant "claude config not restored" 's/^          rm -f \.git\/config && cp .*$/          true/; s/-c core.fsmonitor=false //'
+bmutant "PATH not reset after agent" 's/^          PATH=\/usr\/local\/bin:\/usr\/bin:\/bin$/          :/'
+bmutant "install env keeps tokens"   's/clean\(\) \{ env -u GITHUB_TOKEN[^"]*"\$@"; \}/clean() { "$@"; }/' setup.sh
+bmutant "install plan dir unchecked" 's/case "\$dd" in .*\) echo "::warning::setup plan entry \$\{item\} skipped"; continue;; esac/:/' setup.sh
+bmutant "ignore-scripts not applied" 's/ign=--ignore-scripts; fi/ign=""; fi/' setup.sh
+bmutant "allowlist script unchecked" '/^          addscript\(\) \{$/{n;d}' allowlist.sh
+bmutant "plan dir names unchecked"   "s/case \"\\\$dd\" in ''\|-\*\|\/\*\|\*\.\.\*\|\*\[!A-Za-z0-9._\/-\]\*\) continue;; esac/:/" allowlist.sh
 bash tests/factory-workflow/collect.sh || fail=1
+bash tests/factory-workflow/setup.sh || fail=1
 bash tests/factory-workflow/allowlist.sh || fail=1
 bash tests/factory-workflow/publish.sh || fail=1
 exit $fail

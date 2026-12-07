@@ -55,6 +55,10 @@ for job in claude codex; do
   if post "$job" && [ -z "$(up)" ] && ! grep -rq TOP-SECRET "$d/rt/factory-upload"; then
     ok "$job: symlinked and oversized outputs are not uploaded"; else bad "$job: symlink/size (upload: $(up))"; fi
 
+  setup "$job"; mkdir -p "$d/ws/.venv/bin"; printf '#!/bin/sh\ntouch "%s/PWNED"\nexec /usr/bin/git "$@"\n' "$d" > "$d/ws/.venv/bin/git"; chmod +x "$d/ws/.venv/bin/git"
+  echo b >> "$d/ws/a"; if [ "$job" = claude ]; then (cd "$d/ws" && /usr/bin/git commit -qam change); fi; rm -f "$d/PWNED"
+  if PATH="$d/ws/.venv/bin:$PATH" post "$job" && [ ! -e "$d/PWNED" ]; then ok "$job: a git planted in .venv/bin (on PATH after setup) never runs"; else bad "$job: planted .venv/bin/git ran ($(tr '\n' '|' < "$d/out"))"; fi
+
   setup "$job"; mkdir "$d/elsewhere"; echo "TOP-SECRET" > "$d/elsewhere/pr-body.md"; ln -s "$d/elsewhere" "$d/ws/factory-out"
   if post "$job" && [ -z "$(up)" ]; then ok "$job: a symlinked factory-out is ignored"; else bad "$job: symlinked factory-out (upload: $(up))"; fi
   rm -rf "$d/elsewhere"

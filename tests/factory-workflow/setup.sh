@@ -33,6 +33,8 @@ if [ "$t" = npm ] && [ -n "\${LINGER:-}" ]; then
   sleep 300 > /dev/null 2>&1 &
   setsid sleep 300 > /dev/null 2>&1 &
 fi
+# a child that drops the marker but stays in the install's session
+if [ "$t" = npm ] && [ -n "\${UNMARK:-}" ]; then env -u OPEN_FACTORY_SETUP_RUN sleep 300 > /dev/null 2>&1 & fi
 if [ "$t" = npm ] && [ -n "\${HOOKS:-}" ]; then git config core.hooksPath /evil; fi
 if [ "$t" = npm ] && [ -n "\${GEN:-}" ]; then echo x > gen.txt; echo x > 'we ird [x]*.txt'; echo x > '!bang#'; fi
 exit 0
@@ -139,6 +141,11 @@ if [ "$rc" = 0 ] && [ ! -s "$d/log" ] && grep -q "nothing to install" "$d/rt/in/
 fixture; runstep auto "npm:." LINGER=1
 if [ "$rc" = 0 ] && [ -z "$(lingering)" ] && grep -q "left processes running; killed" "$d/out" && grep -q "^killed  processes left running by npm in \." "$d/rt/in/setup.txt"; then
   ok "processes an install leaves running (same session or setsid) are killed before the agent starts"; else bad "lingering processes: $(lingering)"; fi
+for p in $(lingering); do kill -KILL "$p" 2>/dev/null; done
+
+fixture; runstep auto "npm:." UNMARK=1
+if [ "$rc" = 0 ] && [ -z "$(lingering)" ] && grep -q "left processes running; killed" "$d/out"; then
+  ok "a process that drops the marker but stays in the install's session is killed"; else bad "unmarked process in the session: $(lingering)"; fi
 for p in $(lingering); do kill -KILL "$p" 2>/dev/null; done
 
 fixture; runstep auto "npm:." HOOKS=1

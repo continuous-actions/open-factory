@@ -264,6 +264,17 @@ jobs:
           java-version-file: ${{ needs.allowlist.outputs.java_version_file }}
           cache: ${{ needs.allowlist.outputs.gradle == 'true' && 'gradle' || 'maven' }}
           cache-read-only: true
+      # A root-owned directory outside RUNNER_TEMP, TMPDIR, HOME and the checkout holds what the steps after the agent
+      # trust: the list of this user's processes from before any install or agent ran (taken here), and the snapshots
+      # (moved there just before the agent starts). Nothing the agent runs without sudo can change it.
+      - name: Create the trusted directory and record running processes
+        run: |
+          set -eu
+          T=/var/lib/open-factory
+          if [ -L "$T" ]; then echo "::error::${T} is a symlink"; exit 1; fi
+          sudo rm -rf -- "$T"; sudo install -d -o root -g root -m 755 "$T"
+          ps -u "$(id -u)" -o pid=,lstart= | awk '{$1=$1; print}' | sudo tee "$T/procs.before" > /dev/null
+          sudo chmod 644 "$T/procs.before"
       # Installs from the base commit's lockfiles. With OPEN_FACTORY_SETUP=auto this runs package lifecycle scripts, build
       # backends and Gradle build files, i.e. every dependency's install-time code, on the runner with passwordless sudo
       # (Codex drops sudo only when its action starts). No secret or token is passed in and the runner's command files
@@ -288,17 +299,24 @@ jobs:
           ign=""; if [ "$mode" = ignore-scripts ]; then ign=--ignore-scripts; fi
           export CI=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0
           # no token reaches an install, and nothing an install runs can write the runner's env, path, output or state files
-          clean() { env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY "$@"; }
+          nok=(-u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY)
+          clean() { env "${nok[@]}" "$@"; }
           # No install may leave a process running alongside the agent. Each runs in a session of its own (setsid) with a
-          # marker in its environment; afterwards every process carrying the marker, and every process in those sessions,
-          # is killed, and the step fails if any survive. A process that clears its environment AND leaves the session
-          # escapes this check (see docs/issue-to-pr.md).
+          # marker in its environment. The install's session id is its pid as this shell started it (a background subshell
+          # is not a process-group leader, so setsid makes it a session leader in place), never something the install
+          # wrote. Afterwards every process in that session, every process carrying the marker and every process in the
+          # sessions of those is killed, and the step fails if any survive. A process that clears its environment AND
+          # starts a new session escapes this check; the step after the agent catches it (see docs/issue-to-pr.md).
           me=$(ps -o sid= -p $$ | tr -d ' '); left=0; n=0
           marked() { grep -lzx -- "OPEN_FACTORY_SETUP_RUN=$1" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 | tr '\n' ' ' || true; }
-          reap() { # marker label
-            r=0; killed=0
+          insess() { if [ -n "$1" ]; then pgrep -s "$1" 2>/dev/null | tr '\n' ' ' || true; fi; }
+          reap() { # marker label session
+            r=0; killed=0; s0=$3
+            case "$s0" in ''|0|1|*[!0-9]*) s0="";; esac
+            if [ "$s0" = "$me" ]; then s0=""; fi
             while [ "$r" -lt 3 ]; do
-              pids=$(marked "$1"); [ -n "${pids// /}" ] || break
+              pids="$(marked "$1")$(insess "$s0")"; [ -n "${pids// /}" ] || break
+              if [ -n "$s0" ]; then pkill -KILL -s "$s0" 2>/dev/null || true; fi
               for p in $pids; do
                 s=$(ps -o sid= -p "$p" 2>/dev/null | tr -d ' ') || s=""
                 if [ -n "$s" ] && [ "$s" != "$me" ]; then pkill -KILL -s "$s" 2>/dev/null || true; fi
@@ -307,13 +325,14 @@ jobs:
               sleep 1; r=$((r + 1))
             done
             if [ "$killed" -gt 0 ]; then echo "::warning::${2} left processes running; killed"; echo "killed  processes left running by ${2}" >> "$rep"; fi
-            if [ -n "$(marked "$1" | tr -d ' ')" ]; then echo "::error::${2} left processes running that could not be killed"; left=1; fi
+            if [ -n "$(marked "$1" | tr -d ' ')$(insess "$s0" | tr -d ' ')" ]; then echo "::error::${2} left processes running that could not be killed"; left=1; fi
           }
           inst() { # kind dir command...
             k=$1; dd=$2; shift 2; n=$((n + 1)); mark="$$-$n"
-            if (cd -- "./$dd" && clean OPEN_FACTORY_SETUP_RUN="$mark" setsid -w timeout 600 "$@") < /dev/null; then ok=1; echo "ok      ${k} in ${dd}: $*" >> "$rep"
+            (cd -- "./$dd" && exec env "${nok[@]}" OPEN_FACTORY_SETUP_RUN="$mark" setsid -w timeout 600 "$@") < /dev/null & sid=$!
+            if wait "$sid"; then ok=1; echo "ok      ${k} in ${dd}: $*" >> "$rep"
             else ok=0; echo "::warning::${k} install in ${dd} failed: $*"; echo "FAILED  ${k} in ${dd}: $* (checks that need these dependencies cannot pass)" >> "$rep"; fi
-            reap "$mark" "${k} in ${dd}"
+            reap "$mark" "${k} in ${dd}" "$sid"
           }
           skip() { echo "skipped ${1} in ${2}: ${3}" >> "$rep"; }
           # requirements.txt is not a lockfile: it is installed only in pip's hash-checking mode, when every requirement
@@ -386,6 +405,54 @@ jobs:
       - name: Expose the Postgres service
         if: vars.OPEN_FACTORY_POSTGRES == 'true'
         run: echo "DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres" >> "$GITHUB_ENV"
+      # The snapshots the steps after the agent restore from (.git/config or .git, and the list of files the installs
+      # left) move into the root-owned directory, files 644 and directories 755. The step fails unless every directory
+      # from / down to it is root-owned and not writable by others (sticky directories excepted), and unless it lies
+      # outside TMPDIR, /tmp, RUNNER_TEMP, HOME and the checkout, which the agent (or Codex's workspace-write sandbox)
+      # can write.
+      - name: Move the trusted snapshots to the root-owned directory
+        run: |
+          set -eu
+          T=/var/lib/open-factory
+          if [ ! -d "$T" ] || [ -L "$T" ]; then echo "::error::${T} is missing"; exit 1; fi
+          for w in "${TMPDIR:-/tmp}" /tmp "$RUNNER_TEMP" "$HOME" "${GITHUB_WORKSPACE:-$PWD}" "$PWD"; do
+            case "$T/" in "${w%/}/"*) echo "::error::${T} is inside ${w}, which the agent can write"; exit 1;; esac
+          done
+          for s in git-config gitdir setup-untracked.z; do
+            src="${RUNNER_TEMP}/$s"
+            if [ -L "$src" ]; then echo "::error::${src} is a symlink"; exit 1; fi
+            if [ -e "$src" ]; then sudo rm -rf -- "${T:?}/$s"; sudo cp -R -- "$src" "$T/$s"; rm -rf -- "$src"; fi
+          done
+          sudo chown -R root:root "$T"; sudo chmod -R u=rwX,go=rX "$T"
+          p=$T
+          while :; do
+            o=$(stat -c '%u %A' -- "$p"); u=${o%% *}; m=${o#* }
+            if [ "$u" != 0 ] || { [ "${m:9:1}" != t ] && { [ "${m:5:1}" = w ] || [ "${m:8:1}" = w ]; }; }; then
+              echo "::error::${p} (${o}) is not root-owned or is writable by others: the trusted directory is not safe"; exit 1
+            fi
+            [ "$p" != / ] || break
+            p=$(dirname -- "$p")
+          done
+          ls -lR "$T"
+      # The Claude agent's allowed commands (and the scripts they run, which it can edit) run on the runner itself, not
+      # in a sandbox. Take sudo away before it starts: a deny rule for this user that sudoers reads last, its own NOPASSWD
+      # rule removed, and without the Postgres service the Docker socket too (Docker access is root access). Nothing
+      # after this step needs either. The step fails if `sudo -n true` still works.
+      - name: Drop sudo before the agent
+        env:
+          PG: ${{ vars.OPEN_FACTORY_POSTGRES }}
+        run: |
+          set -eu
+          u=$(id -un)
+          case "$u" in ''|root|-*|*[!a-z0-9_-]*) echo "::error::unexpected runner user '${u}'"; exit 1;; esac
+          { sudo grep -rlE "^[[:space:]]*${u}[[:space:]]" /etc/sudoers.d 2> /dev/null || true; } | while IFS= read -r f; do sudo rm -f -- "$f"; done
+          printf '%s ALL=(ALL:ALL) !ALL\n' "$u" > "${RUNNER_TEMP}/nosudo"
+          sudo visudo -cqf "${RUNNER_TEMP}/nosudo"
+          sudo install -o root -g root -m 440 "${RUNNER_TEMP}/nosudo" /etc/sudoers.d/zz-open-factory-nosudo
+          for g in sudo admin wheel; do sudo gpasswd -d "$u" "$g" > /dev/null 2>&1 || true; done
+          if [ "$PG" != true ] && [ -S /var/run/docker.sock ]; then sudo chmod 600 /var/run/docker.sock; fi
+          if sudo -n true 2> /dev/null; then echo "::error::sudo still works for ${u}"; exit 1; fi
+          echo "sudo dropped for ${u}"
       - name: Run the factory on the issue
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1 (v1.0.296)
         with:
@@ -410,14 +477,66 @@ jobs:
             --max-turns 60
             --max-budget-usd 10
             --allowedTools "Read,Edit,Write,Glob,Grep,Skill,Task,${{ needs.allowlist.outputs.tools }}Bash(bash scripts/factory-check.sh *),Bash(python3 -I scripts/factory-memory.py brief *),Bash(python3 -I scripts/factory-memory.py check),Bash(git status*),Bash(git diff*),Bash(git log*),Bash(git add *),Bash(git commit *)"
-      - name: Bundle and collect the result
+      # First step after the agent. The agent could leave a process running (a daemon from a test command, Codex's API
+      # proxy) to tamper with the steps below. Every process of this user that is not in the root-owned list taken before
+      # the installs, and is not this step, is stopped and killed; the step fails if any survive, and then nothing below
+      # bundles or uploads.
+      - name: Stop every process left running after the agent
+        id: reap
         if: always()
-        shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+        shell: /usr/bin/bash --noprofile --norc -p -e -o pipefail {0}
+        env:
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
         run: |
           set -u
-          # system tools only: the agent could have written into directories that are on PATH (the setup step never adds the
-          # checkout, but the Claude agent runs unsandboxed), and the shell above is an absolute path for the same reason
           PATH=/usr/local/bin:/usr/bin:/bin
+          # The agent could append to GITHUB_ENV: step env above blanks BASH_ENV and the loader variables (UNVERIFIED that step
+          # env wins over GITHUB_ENV; bash -p and the unset below do not rely on it), `bash -p` imports no functions and reads no BASH_ENV, and every other exported variable
+          # except the few this step needs is dropped (GIT_CONFIG_*, GIT_DIR, HOME and the like never reach git).
+          for v in $(compgen -e); do case "$v" in PATH|RUNNER_TEMP|BASE_SHA|N) ;; *) unset "$v" 2> /dev/null || true;; esac; done
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+          T=/var/lib/open-factory
+          b="$T/procs.before"
+          if [ ! -f "$b" ] || [ -L "$b" ] || [ "$(stat -c %u -- "$b")" != 0 ]; then echo "::error::no root-owned process list from before the agent"; exit 1; fi
+          uid=$(id -u)
+          cur() { ps -u "$uid" -o pid=,lstart= | awk '{$1=$1; print}'; }
+          mine() { # pid: true for this step's shell and its children
+            q=$1; while [ -n "$q" ] && [ "$q" -gt 1 ]; do if [ "$q" = "$$" ]; then return 0; fi; q=$(ps -o ppid= -p "$q" | tr -d ' '); done; return 1; }
+          new() { cur | { grep -vxF -f "$b" || true; } | while read -r p _; do
+            case "$(ps -o stat= -p "$p" 2> /dev/null)" in ''|Z*) continue;; esac; mine "$p" || echo "$p"; done; }
+          killed=""
+          for r in 1 2 3 4 5; do
+            left=$(new | tr '\n' ' '); [ -n "${left// /}" ] || break
+            killed="$killed $left"; kill -STOP $left 2> /dev/null || true; kill -KILL $left 2> /dev/null || true; sleep 1
+          done
+          left=$(new | tr '\n' ' ')
+          if [ -n "${left// /}" ]; then echo "::error::processes still running after the agent could not be killed: ${left}"; exit 1; fi
+          if [ -n "$killed" ]; then echo "::warning::killed processes left running after the agent:${killed}"; fi
+      - name: Bundle and collect the result
+        id: collect
+        if: always() && steps.reap.outcome == 'success'
+        shell: /usr/bin/bash --noprofile --norc -p -e -o pipefail {0}
+        env:
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
+          BASE_SHA: ${{ steps.co.outputs.base_sha }}
+        run: |
+          set -u
+          PATH=/usr/local/bin:/usr/bin:/bin
+          # System tools only (the agent could have written into directories on PATH; the shell above is an absolute path
+          # for the same reason). The agent could append to GITHUB_ENV: step env above blanks BASH_ENV and the loader
+          # variables (UNVERIFIED that step env wins over GITHUB_ENV), `bash -p` imports no functions and reads no BASH_ENV, and every
+          # other exported variable except the few this step needs is dropped (GIT_CONFIG_*, GIT_DIR, GIT_EXEC_PATH, HOME).
+          for v in $(compgen -e); do case "$v" in PATH|RUNNER_TEMP|BASE_SHA|N) ;; *) unset "$v" 2> /dev/null || true;; esac; done
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+          T=/var/lib/open-factory
           # Hardened git for every command after the agent: no fsmonitor, no hooks, no submodule recursion. A nested
           # repository (sub/.git) carries its own config (core.fsmonitor) that git could run outside the agent's sandbox,
           # so any .git below the top level fails the job before git runs.
@@ -426,7 +545,8 @@ jobs:
           if [ -n "$nested" ]; then echo "::error::nested git repository at ${nested}; not bundled"; exit 1; fi
           # the agent could rewrite .git/config (filters, includes, fsmonitor): restore the copy taken before it ran
           if [ ! -d .git ] || [ -L .git ] || [ -e .git/commondir ]; then echo "::error::.git was replaced"; exit 1; fi
-          rm -f .git/config && cp "${RUNNER_TEMP}/git-config" .git/config
+          if [ ! -f "$T/git-config" ] || [ "$(stat -c %u -- "$T/git-config")" != 0 ]; then echo "::error::no root-owned .git/config snapshot"; exit 1; fi
+          rm -f .git/config && cp "$T/git-config" .git/config
           # upload-artifact follows symlinks, so only verified regular files, size-capped, go into a fresh directory
           # outside the checkout, created after the agent ran; only that directory is uploaded.
           out="${RUNNER_TEMP}/factory-upload"; rm -rf "$out"; mkdir "$out"
@@ -448,7 +568,11 @@ jobs:
             done
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: always() && steps.collect.outcome == 'success'
+        env:
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
         with:
           name: factory-result
           path: ${{ runner.temp }}/factory-upload/
@@ -585,6 +709,17 @@ jobs:
           java-version-file: ${{ needs.allowlist.outputs.java_version_file }}
           cache: ${{ needs.allowlist.outputs.gradle == 'true' && 'gradle' || 'maven' }}
           cache-read-only: true
+      # A root-owned directory outside RUNNER_TEMP, TMPDIR, HOME and the checkout holds what the steps after the agent
+      # trust: the list of this user's processes from before any install or agent ran (taken here), and the snapshots
+      # (moved there just before the agent starts). Nothing the agent runs without sudo can change it.
+      - name: Create the trusted directory and record running processes
+        run: |
+          set -eu
+          T=/var/lib/open-factory
+          if [ -L "$T" ]; then echo "::error::${T} is a symlink"; exit 1; fi
+          sudo rm -rf -- "$T"; sudo install -d -o root -g root -m 755 "$T"
+          ps -u "$(id -u)" -o pid=,lstart= | awk '{$1=$1; print}' | sudo tee "$T/procs.before" > /dev/null
+          sudo chmod 644 "$T/procs.before"
       # Installs from the base commit's lockfiles. With OPEN_FACTORY_SETUP=auto this runs package lifecycle scripts, build
       # backends and Gradle build files, i.e. every dependency's install-time code, on the runner with passwordless sudo
       # (Codex drops sudo only when its action starts). No secret or token is passed in and the runner's command files
@@ -609,17 +744,24 @@ jobs:
           ign=""; if [ "$mode" = ignore-scripts ]; then ign=--ignore-scripts; fi
           export CI=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0
           # no token reaches an install, and nothing an install runs can write the runner's env, path, output or state files
-          clean() { env -u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY "$@"; }
+          nok=(-u GITHUB_TOKEN -u GH_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY)
+          clean() { env "${nok[@]}" "$@"; }
           # No install may leave a process running alongside the agent. Each runs in a session of its own (setsid) with a
-          # marker in its environment; afterwards every process carrying the marker, and every process in those sessions,
-          # is killed, and the step fails if any survive. A process that clears its environment AND leaves the session
-          # escapes this check (see docs/issue-to-pr.md).
+          # marker in its environment. The install's session id is its pid as this shell started it (a background subshell
+          # is not a process-group leader, so setsid makes it a session leader in place), never something the install
+          # wrote. Afterwards every process in that session, every process carrying the marker and every process in the
+          # sessions of those is killed, and the step fails if any survive. A process that clears its environment AND
+          # starts a new session escapes this check; the step after the agent catches it (see docs/issue-to-pr.md).
           me=$(ps -o sid= -p $$ | tr -d ' '); left=0; n=0
           marked() { grep -lzx -- "OPEN_FACTORY_SETUP_RUN=$1" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 | tr '\n' ' ' || true; }
-          reap() { # marker label
-            r=0; killed=0
+          insess() { if [ -n "$1" ]; then pgrep -s "$1" 2>/dev/null | tr '\n' ' ' || true; fi; }
+          reap() { # marker label session
+            r=0; killed=0; s0=$3
+            case "$s0" in ''|0|1|*[!0-9]*) s0="";; esac
+            if [ "$s0" = "$me" ]; then s0=""; fi
             while [ "$r" -lt 3 ]; do
-              pids=$(marked "$1"); [ -n "${pids// /}" ] || break
+              pids="$(marked "$1")$(insess "$s0")"; [ -n "${pids// /}" ] || break
+              if [ -n "$s0" ]; then pkill -KILL -s "$s0" 2>/dev/null || true; fi
               for p in $pids; do
                 s=$(ps -o sid= -p "$p" 2>/dev/null | tr -d ' ') || s=""
                 if [ -n "$s" ] && [ "$s" != "$me" ]; then pkill -KILL -s "$s" 2>/dev/null || true; fi
@@ -628,13 +770,14 @@ jobs:
               sleep 1; r=$((r + 1))
             done
             if [ "$killed" -gt 0 ]; then echo "::warning::${2} left processes running; killed"; echo "killed  processes left running by ${2}" >> "$rep"; fi
-            if [ -n "$(marked "$1" | tr -d ' ')" ]; then echo "::error::${2} left processes running that could not be killed"; left=1; fi
+            if [ -n "$(marked "$1" | tr -d ' ')$(insess "$s0" | tr -d ' ')" ]; then echo "::error::${2} left processes running that could not be killed"; left=1; fi
           }
           inst() { # kind dir command...
             k=$1; dd=$2; shift 2; n=$((n + 1)); mark="$$-$n"
-            if (cd -- "./$dd" && clean OPEN_FACTORY_SETUP_RUN="$mark" setsid -w timeout 600 "$@") < /dev/null; then ok=1; echo "ok      ${k} in ${dd}: $*" >> "$rep"
+            (cd -- "./$dd" && exec env "${nok[@]}" OPEN_FACTORY_SETUP_RUN="$mark" setsid -w timeout 600 "$@") < /dev/null & sid=$!
+            if wait "$sid"; then ok=1; echo "ok      ${k} in ${dd}: $*" >> "$rep"
             else ok=0; echo "::warning::${k} install in ${dd} failed: $*"; echo "FAILED  ${k} in ${dd}: $* (checks that need these dependencies cannot pass)" >> "$rep"; fi
-            reap "$mark" "${k} in ${dd}"
+            reap "$mark" "${k} in ${dd}" "$sid"
           }
           skip() { echo "skipped ${1} in ${2}: ${3}" >> "$rep"; }
           # requirements.txt is not a lockfile: it is installed only in pip's hash-checking mode, when every requirement
@@ -707,6 +850,35 @@ jobs:
       - name: Expose the Postgres service
         if: vars.OPEN_FACTORY_POSTGRES == 'true'
         run: echo "DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres" >> "$GITHUB_ENV"
+      # The snapshots the steps after the agent restore from (.git/config or .git, and the list of files the installs
+      # left) move into the root-owned directory, files 644 and directories 755. The step fails unless every directory
+      # from / down to it is root-owned and not writable by others (sticky directories excepted), and unless it lies
+      # outside TMPDIR, /tmp, RUNNER_TEMP, HOME and the checkout, which the agent (or Codex's workspace-write sandbox)
+      # can write.
+      - name: Move the trusted snapshots to the root-owned directory
+        run: |
+          set -eu
+          T=/var/lib/open-factory
+          if [ ! -d "$T" ] || [ -L "$T" ]; then echo "::error::${T} is missing"; exit 1; fi
+          for w in "${TMPDIR:-/tmp}" /tmp "$RUNNER_TEMP" "$HOME" "${GITHUB_WORKSPACE:-$PWD}" "$PWD"; do
+            case "$T/" in "${w%/}/"*) echo "::error::${T} is inside ${w}, which the agent can write"; exit 1;; esac
+          done
+          for s in git-config gitdir setup-untracked.z; do
+            src="${RUNNER_TEMP}/$s"
+            if [ -L "$src" ]; then echo "::error::${src} is a symlink"; exit 1; fi
+            if [ -e "$src" ]; then sudo rm -rf -- "${T:?}/$s"; sudo cp -R -- "$src" "$T/$s"; rm -rf -- "$src"; fi
+          done
+          sudo chown -R root:root "$T"; sudo chmod -R u=rwX,go=rX "$T"
+          p=$T
+          while :; do
+            o=$(stat -c '%u %A' -- "$p"); u=${o%% *}; m=${o#* }
+            if [ "$u" != 0 ] || { [ "${m:9:1}" != t ] && { [ "${m:5:1}" = w ] || [ "${m:8:1}" = w ]; }; }; then
+              echo "::error::${p} (${o}) is not root-owned or is writable by others: the trusted directory is not safe"; exit 1
+            fi
+            [ "$p" != / ] || break
+            p=$(dirname -- "$p")
+          done
+          ls -lR "$T"
       - name: Run the factory on the issue (Codex)
         # openai/codex-action v1.14; full commit SHA checked with `git ls-remote --tags` on 2026-12-07.
         uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec
@@ -718,18 +890,71 @@ jobs:
           safety-strategy: drop-sudo
       # Trusted step: commits what Codex left in the working tree, using the .git snapshot from before Codex ran,
       # so no config, hook or object Codex wrote under .git is used.
-      - name: Commit, bundle and collect the result
+      # First step after the agent. The agent could leave a process running (a daemon from a test command, Codex's API
+      # proxy) to tamper with the steps below. Every process of this user that is not in the root-owned list taken before
+      # the installs, and is not this step, is stopped and killed; the step fails if any survive, and then nothing below
+      # bundles or uploads.
+      - name: Stop every process left running after the agent
+        id: reap
         if: always()
-        shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+        shell: /usr/bin/bash --noprofile --norc -p -e -o pipefail {0}
         env:
-          N: ${{ github.event.issue.number }}
-          GIT_DIR: ${{ runner.temp }}/gitdir
-          GIT_WORK_TREE: ${{ github.workspace }}
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
         run: |
           set -u
-          # system tools only: the agent could have written into directories that are on PATH (the setup step never adds the
-          # checkout, but the Claude agent runs unsandboxed), and the shell above is an absolute path for the same reason
           PATH=/usr/local/bin:/usr/bin:/bin
+          # The agent could append to GITHUB_ENV: step env above blanks BASH_ENV and the loader variables (UNVERIFIED that step
+          # env wins over GITHUB_ENV; bash -p and the unset below do not rely on it), `bash -p` imports no functions and reads no BASH_ENV, and every other exported variable
+          # except the few this step needs is dropped (GIT_CONFIG_*, GIT_DIR, HOME and the like never reach git).
+          for v in $(compgen -e); do case "$v" in PATH|RUNNER_TEMP|BASE_SHA|N) ;; *) unset "$v" 2> /dev/null || true;; esac; done
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+          T=/var/lib/open-factory
+          b="$T/procs.before"
+          if [ ! -f "$b" ] || [ -L "$b" ] || [ "$(stat -c %u -- "$b")" != 0 ]; then echo "::error::no root-owned process list from before the agent"; exit 1; fi
+          uid=$(id -u)
+          cur() { ps -u "$uid" -o pid=,lstart= | awk '{$1=$1; print}'; }
+          mine() { # pid: true for this step's shell and its children
+            q=$1; while [ -n "$q" ] && [ "$q" -gt 1 ]; do if [ "$q" = "$$" ]; then return 0; fi; q=$(ps -o ppid= -p "$q" | tr -d ' '); done; return 1; }
+          new() { cur | { grep -vxF -f "$b" || true; } | while read -r p _; do
+            case "$(ps -o stat= -p "$p" 2> /dev/null)" in ''|Z*) continue;; esac; mine "$p" || echo "$p"; done; }
+          killed=""
+          for r in 1 2 3 4 5; do
+            left=$(new | tr '\n' ' '); [ -n "${left// /}" ] || break
+            killed="$killed $left"; kill -STOP $left 2> /dev/null || true; kill -KILL $left 2> /dev/null || true; sleep 1
+          done
+          left=$(new | tr '\n' ' ')
+          if [ -n "${left// /}" ]; then echo "::error::processes still running after the agent could not be killed: ${left}"; exit 1; fi
+          if [ -n "$killed" ]; then echo "::warning::killed processes left running after the agent:${killed}"; fi
+      - name: Commit, bundle and collect the result
+        id: collect
+        if: always() && steps.reap.outcome == 'success'
+        shell: /usr/bin/bash --noprofile --norc -p -e -o pipefail {0}
+        env:
+          BASH_ENV: ''
+          ENV: ''
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
+          BASE_SHA: ${{ steps.co.outputs.base_sha }}
+          N: ${{ github.event.issue.number }}
+        run: |
+          set -u
+          PATH=/usr/local/bin:/usr/bin:/bin
+          # System tools only (the agent could have written into directories on PATH; the shell above is an absolute path
+          # for the same reason). The agent could append to GITHUB_ENV: step env above blanks BASH_ENV and the loader
+          # variables (UNVERIFIED that step env wins over GITHUB_ENV), `bash -p` imports no functions and reads no BASH_ENV, and every
+          # other exported variable except the few this step needs is dropped (GIT_CONFIG_*, GIT_DIR, GIT_EXEC_PATH, HOME).
+          for v in $(compgen -e); do case "$v" in PATH|RUNNER_TEMP|BASE_SHA|N) ;; *) unset "$v" 2> /dev/null || true;; esac; done
+          export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+          T=/var/lib/open-factory
+          # git runs on a fresh, writable copy of the root-owned .git snapshot, made after every agent process was stopped
+          if [ ! -d "$T/gitdir" ] || [ -L "$T/gitdir" ] || [ "$(stat -c %u -- "$T/gitdir")" != 0 ]; then echo "::error::no root-owned .git snapshot"; exit 1; fi
+          g=$(mktemp -d "${RUNNER_TEMP}/gitdir-post.XXXXXX"); cp -R -- "$T/gitdir" "$g/git"
+          export GIT_DIR="$g/git" GIT_WORK_TREE="$(pwd -P)"
           # Hardened git for every command after the agent: no fsmonitor, no hooks, no submodule recursion. A nested
           # repository (sub/.git) carries its own config (core.fsmonitor) that git could run outside the agent's sandbox,
           # so any .git below the top level fails the job before git runs.
@@ -738,7 +963,7 @@ jobs:
           if [ -n "$nested" ]; then echo "::error::nested git repository at ${nested}; not bundled"; exit 1; fi
           gs add -A
           # files the installs left in the checkout (recorded right after setup) are not Codex's work
-          u="${RUNNER_TEMP}/setup-untracked.z"
+          u="$T/setup-untracked.z"
           if [ -f "$u" ] && [ ! -L "$u" ] && [ -s "$u" ]; then gs --literal-pathspecs reset -q --pathspec-from-file="$u" --pathspec-file-nul; fi
           if ! gs diff --cached --quiet --ignore-submodules=all; then gs commit -q -m "factory: work on issue #${N}"; fi
           # upload-artifact follows symlinks, so only verified regular files, size-capped, go into a fresh directory
@@ -762,7 +987,11 @@ jobs:
             done
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: always() && steps.collect.outcome == 'success'
+        env:
+          LD_PRELOAD: ''
+          LD_LIBRARY_PATH: ''
+          LD_AUDIT: ''
         with:
           name: factory-result
           path: ${{ runner.temp }}/factory-upload/

@@ -65,6 +65,18 @@ mutant "installs not under setsid"   '0,/ setsid -w timeout 600/s// timeout 600/
 mutant "pip without hashes"          '0,/ --require-hashes \$\{pob/s// ${pob/'
 mutant "postgres on all interfaces"  '0,/- 127\.0\.0\.1:5432:5432/s//- 5432:5432/'
 mutant "codex keeps setup files"     's/^          if \[ -f "\$u" \] && \[ ! -L "\$u" \] && \[ -s "\$u" \]; then gs --literal-pathspecs reset.*$/          :/'
+mutant "post-agent shell without -p"  '0,/--noprofile --norc -p -e/s//--noprofile --norc -e/'
+mutant "BASH_ENV not blanked"        '0,/^          BASH_ENV: .*$/{/^          BASH_ENV: .*$/d}'
+mutant "LD_PRELOAD not blanked"      '0,/^          LD_PRELOAD: .*$/{/^          LD_PRELOAD: .*$/d}'
+mutant "BASE_SHA from GITHUB_ENV"    '0,/^          BASE_SHA: .*$/{/^          BASE_SHA: .*$/d}'
+mutant "no process sweep"            '0,/- name: Stop every process left running after the agent/s//- name: Tidy up/'
+mutant "bundle after a failed sweep" "0,/if: always\(\) \&\& steps.reap.outcome == 'success'/s//if: always()/"
+mutant "upload after a failed collect" "0,/if: always\(\) \&\& steps.collect.outcome == 'success'/s//if: always()/"
+mutant "trusted dir in RUNNER_TEMP"  's#^          T=/var/lib/open-factory$#          T=${RUNNER_TEMP}/trusted#'
+mutant "trusted dir not root-owned"  '0,/sudo install -d -o root -g root -m 755/s//install -d -m 755/'
+mutant "sudo kept for claude"        '/if sudo -n true 2> \/dev\/null; then echo "::error::sudo still works/d'
+mutant "no sudo deny rule"           's/!ALL/ALL/'
+mutant "codex git on RUNNER_TEMP"    's/cp -R -- "\$T\/gitdir" "\$g\/git"/cp -R -- "${RUNNER_TEMP}\/gitdir" "$g\/git"/'
 # ordering mutant: Codex has no network, so installs moved after the agent must be caught
 python3 -I -c 'import sys, yaml
 w = yaml.safe_load(open(sys.argv[1])); st = w["jobs"]["codex"]["steps"]
@@ -89,7 +101,7 @@ bmutant "no nested check, plain git" 's/nested=\$\(find[^)]*\)/nested=""/; s/gs\
 bmutant "symlinks copied"            's/cp -P -- /cp -L -- /; s/\[ -f "\$src" \] && \[ ! -L "\$src" \]/[ -f "$src" ]/; s/\[ -L "\$out\/\$f" \] \|\| //'
 bmutant "claude config not restored" 's/^          rm -f \.git\/config && cp .*$/          true/; s/-c core.fsmonitor=false //'
 bmutant "PATH not reset after agent" 's/^          PATH=\/usr\/local\/bin:\/usr\/bin:\/bin$/          :/'
-bmutant "install env keeps tokens"   's/clean\(\) \{ env -u GITHUB_TOKEN[^"]*"\$@"; \}/clean() { "$@"; }/' setup.sh
+bmutant "install env keeps tokens"   's/^          nok=\(-u GITHUB_TOKEN.*\)$/          nok=(-u UNUSED_VARIABLE)/' setup.sh
 bmutant "install plan dir unchecked" 's/case "\$dd" in .*\) echo "::warning::setup plan entry \$\{item\} skipped"; continue;; esac/:/' setup.sh
 bmutant "ignore-scripts not applied" 's/ign=--ignore-scripts; fi/ign=""; fi/' setup.sh
 bmutant "allowlist script unchecked" '/^          addscript\(\) \{$/{n;d}' allowlist.sh
@@ -103,6 +115,11 @@ bmutant "option lines accepted"      's/-\*\) why="it has an option line/-*) ;; 
 bmutant "git config not restored"    's/^          for s in "\$\{RUNNER_TEMP\}\/git-config".*$/          :/' setup.sh
 bmutant "setup files not excluded"   "s/^(          while IFS= read -r -d '' f;.*); excl\$/\\1/" setup.sh
 bmutant "codex keeps setup files"    's/^          if \[ -f "\$u" \] && \[ ! -L "\$u" \] && \[ -s "\$u" \]; then gs --literal-pathspecs reset.*$/          :/'
+bmutant "session not reaped"         's/pids="\$\(marked "\$1"\)\$\(insess "\$s0"\)"/pids="$(marked "$1")"/; s/^              if \[ -n "\$s0" \]; then pkill -KILL -s "\$s0".*$/              :/' setup.sh
+bmutant "sweep kills nothing"        's/kill -STOP \$left 2> \/dev\/null \|\| true; kill -KILL \$left 2> \/dev\/null \|\| true; //'
+bmutant "env not scrubbed"           's/^          for v in \$\(compgen -e\).*$/          :/'
+bmutant "snapshots read from RUNNER_TEMP" 's/cp "\$T\/git-config" \.git\/config/cp "${RUNNER_TEMP}\/git-config" .git\/config/'
+bmutant "seal accepts writable parents" 's/^            if \[ "\$u" != 0 \] \|\| .*; then$/            if false; then/'
 bash tests/factory-workflow/collect.sh || fail=1
 bash tests/factory-workflow/setup.sh || fail=1
 bash tests/factory-workflow/allowlist.sh || fail=1

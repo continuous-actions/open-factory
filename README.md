@@ -270,6 +270,7 @@ See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), 
 - [x] User docs and comparison
 - [x] Tool-neutral layout: `AGENTS.md` canonical, adapters for Claude Code, Codex, Cursor, Gemini CLI and Copilot
 - [x] Hook guards for Codex, Cursor, Gemini CLI and Copilot (configs and tests in; live-session verification still to do)
+- [x] Stack-aware gate (Node, Python, Go, Java), parallel lanes in git worktrees, and a capped headless runner for Claude Code, Codex and Gemini CLI (see [gap analysis](docs/competitive-gaps.md); not yet run live)
 - [ ] Verify the other tools' hooks inside live sessions
 - [x] Choose and add a license
 - [ ] Beyond code repos: workspaces for knowledge bases, support, office tasks and customer portals (planned; see the [roadmap](docs/roadmap.md))

@@ -33,3 +33,18 @@ Strong: independent review with trust ratings, risk tiers, audit log, lessons me
 | 7 | Non-code workspaces | Already on docs/roadmap.md. | Not in this batch |
 
 Every item above must keep the security layers: least privilege (no new standing permissions), risk-tiered review (new scripts under `scripts/` count as T2 or higher), run records that feed the audit log and miner, and evals or tests before a skill is promoted.
+
+## Simulated adopter test (2026-12-07)
+
+Five read-only agents each played one adopter, installed the kit into a scratch project of their stack and ran what they could without model calls. Scores are 1 to 10 and are opinions of a model, not user research. Treat them as a way to find blockers, not as a measurement.
+
+| Persona | Satisfaction | Quality | Productivity | Pick over Grok Build? |
+|---|---|---|---|---|
+| Solo indie dev (TypeScript) | 2 | 3 | 2 | no |
+| Startup lead (FastAPI, overnight parallel) | 3 | 6 | 2 | no |
+| Enterprise security team (Go, Java) | 4 | 5 | 3 | only if |
+| Non-developer ops user | 2 | 4 | 2 | no |
+| Codex and Cursor polyglot | 3 | 5 | 3 | no |
+| **Average** | **2.8** | **4.6** | **2.4** | 0 of 5 |
+
+Common blockers, in order: the gate printed `ok` with zero checks outside Rust; no parallel lanes; no tool-neutral headless runner or cost figure; AGENTS.md described a Rust-only factory; a blanked-field bug in `audit-report.sh --json`. The first four have a PR each (stack gate, lanes, runner, neutral contract); the fifth is fixed in the audit PR. Still open: the installer does not yet copy the new scripts, `.factory/stack.conf` is not yet a protected path in `pr-guard-paths.sh`, the issue-to-PR workflow is Claude and Rust only, and non-code workspaces are still only a roadmap.

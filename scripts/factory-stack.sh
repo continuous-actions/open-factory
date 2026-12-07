@@ -1,24 +1,30 @@
 #!/usr/bin/env bash
 # Stack detection for the Open Factory gate: finds the non-Rust (and Rust) stacks in the current directory and lists or runs their checks.
-# Usage: scripts/factory-stack.sh --list|--run [--no-rust] [--quick] [--require-complete] | --init
+# Usage: scripts/factory-stack.sh --list|--run [--no-rust] [--quick] [--require-complete] [--config PATH] | --init
 #   --init      write a commented .factory/stack.conf template if none exists (never overwrites)
 #   --list      print one line per check: stack<TAB>name<TAB>command
 #   --run       run every check; a missing tool or a failing command is a FAIL (exit 1), never a silent skip
 #   --no-rust   leave out the Rust row (factory-check.sh runs cargo itself)
 #   --quick     leave out slow checks (tests, mvn verify, gradle check)
 #   --require-complete  exit 3 when detection was incomplete (projects over the cap, skipped directories or symlinked manifests)
+#   --config PATH  read overrides from PATH instead of .factory/stack.conf (which is then ignored); PATH must be a regular file
 # Detection looks at the root and manifests up to 2 directories deep, at most 12 projects (see docs/stacks.md). `.factory/stack.conf` (`name=command` lines) overrides or extends the
 # built-in checks. In CI that file must come from the default branch, never from the PR under test: its commands run through `bash -c`.
 set -u
-mode=""; norust=0; quick=0; reqcomplete=0; incomplete=0
+mode=""; norust=0; quick=0; reqcomplete=0; incomplete=0; conf=.factory/stack.conf; confset=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;;
-    -h|--help) sed -n 2,11p "$0"; exit 0;;
+    --config) [ $# -ge 2 ] && [ -n "$2" ] || { echo "factory-stack: --config needs a file path" >&2; exit 2; }; conf=$2; confset=1; shift;;
+    -h|--help) sed -n 2,12p "$0"; exit 0;;
     *) echo "factory-stack: unknown option: $1" >&2; exit 2;;
   esac; shift
 done
 [ -n "$mode" ] || { echo "factory-stack: pass --list, --run or --init" >&2; exit 2; }
+if [ "$confset" = 1 ]; then
+  [ "$mode" != init ] || { echo "factory-stack: --config cannot be used with --init" >&2; exit 2; }
+  [ -f "$conf" ] && [ -r "$conf" ] || { echo "factory-stack: --config $(printf '%q' "$conf"): not a readable regular file" >&2; exit 2; }
+fi
 if [ "$mode" = init ]; then
   if [ -L .factory ] || [ -L .factory/stack.conf ]; then echo "factory-stack: refusing --init: .factory or .factory/stack.conf is a symlink" >&2; exit 1; fi
   [ -e .factory/stack.conf ] && { echo "factory-stack: .factory/stack.conf already exists; left untouched"; exit 0; }
@@ -160,8 +166,7 @@ if [ "$capped" -gt 0 ]; then
   echo "factory-stack: WARNING more than 12 projects found; $capped not checked (add them to .factory/stack.conf)" >&2; incomplete=1
 fi
 
-# Owner overrides: .factory/stack.conf, `name=command`, `#` comments. A known name replaces that check; a new name adds one.
-conf=.factory/stack.conf
+# Owner overrides: .factory/stack.conf (or --config PATH), `name=command`, `#` comments. A known name replaces that check; a new name adds one.
 if [ -f "$conf" ]; then
   ln=0
   while IFS= read -r line || [ -n "$line" ]; do

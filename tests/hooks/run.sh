@@ -342,6 +342,10 @@ if command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 && command
   printf 'a[$(touch %s/PWNED)]\n' "$tmp" > "$odir/stop-$ck"
   chkf "fmt: a planted counter file still blocks (not trusted)" "$tmp/c5" 2 "cargo test" '{"stop_hook_active":true}'
   [ ! -e "$tmp/PWNED" ] && ok "fmt: a planted counter file is not evaluated" || bad "fmt counter evaluated" "PWNED exists"
+  # a counter that cannot be written (its path is a directory) never blocks a retry; a first stop still blocks
+  rm -f "$odir/stop-$ck"; mkdir -p "$odir/stop-$ck"
+  chkf "fmt: an unwritable counter lets a retry stop" "$tmp/c5" 0 "counter could not be written" '{"stop_hook_active":true}'
+  chkf "fmt: an unwritable counter still blocks a first stop" "$tmp/c5" 2 "cargo test"
   rm -rf "$odir"
   # a two-crate workspace: a failing test in an untouched crate must not block a change in the other
   mkdir -p "$tmp/ws/a/src" "$tmp/ws/b/src"; ( cd "$tmp/ws" && git init -q . && git config user.email t@t && git config user.name t &&
@@ -418,7 +422,7 @@ if command -v git >/dev/null; then
   cat > "$sstub/npm" <<'STUB'
 #!/usr/bin/env bash
 echo "npm $*" >> "${STUB_LOG:-/dev/null}"
-if [ -n "${STUB_SLEEP:-}" ]; then echo $$ > "${STUB_PIDF:-/dev/null}"; exec sleep "$STUB_SLEEP"; fi
+if [ -n "${STUB_SLEEP:-}" ]; then echo $$ > "${STUB_PIDF:-/dev/null}"; [ -n "${STUB_NOTERM:-}" ] && trap '' TERM; exec sleep "$STUB_SLEEP"; fi
 if [ -n "${STUB_FAIL:-}" ]; then echo "${STUB_OUT:-src/app.ts:3:7 error 'x' is assigned a value but never used}"; exit 1; fi
 exit 0
 STUB
@@ -489,21 +493,30 @@ STUB
   sck "stack: empty STOP_CHECKS opts out" 0 "" "$sp" "" STUB_FAIL=1 OPEN_FACTORY_STOP_CHECKS=
   sck "stack: a STOP_CHECKS list without stack opts out" 0 "" "$sp" "" STUB_FAIL=1 "OPEN_FACTORY_STOP_CHECKS=test clippy"
   sck "stack: STOP_CHECKS with stack runs it" 2 "stack checks failed" "$sp" "" STUB_FAIL=1 "OPEN_FACTORY_STOP_CHECKS=test stack"
-  # tamper resistance (finding 2): the reviewed copy from the merge-base with origin/main runs, never the working one
+  # tamper resistance (finding 2): the reviewed copy from the merge-base with origin/main runs, never the working one.
+  # .factory/stack.conf: only the base copy is used (passed with --config); any working-tree or branch copy is ignored.
   mkdir -p "$sp/.factory"; printf 'node-lint=true\n' > "$sp/.factory/stack.conf"
-  sck "stack: a new .factory/stack.conf makes the hook refuse" 0 "stack.conf is not on the default branch" "$sp" "" STUB_FAIL=1
-  [ ! -s "$SLOG" ] && ok "stack: refusal runs no check" || bad "stack: refusal ran" "$(cat "$SLOG")"
-  sysm "stack: the refusal reaches the user as systemMessage" "stack check not run"
+  sck "stack: a new, uncommitted .factory/stack.conf is ignored (still blocks)" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  grep -q 'npm run lint' "$SLOG" && ok "stack: the real lint ran despite the new stack.conf" || bad "stack: ignored conf" "$(cat "$SLOG")"
   ( cd "$sp" && git add .factory && gc commit -qm conf ) >/dev/null 2>&1
-  sck "stack: a stack.conf committed on the branch (not on origin/main) still refuses" 0 "not on the default branch" "$sp" "" STUB_FAIL=1
-  ( cd "$sp" && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1; printf 'node-lint=npm run lint\n' > "$sp/.factory/stack.conf"
-  sck "stack: an edited .factory/stack.conf makes the hook refuse" 0 "differs from the default branch" "$sp" "" STUB_FAIL=1
-  ( cd "$sp" && git checkout -q -- .factory && git update-ref refs/remotes/origin/main HEAD && printf 'node-lint=echo skipped\n' > .factory/stack.conf && git update-index --skip-worktree .factory/stack.conf ) >/dev/null 2>&1
+  sck "stack: a stack.conf committed on the branch (not on origin/main) is ignored" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+  sck "stack: the default branch's stack.conf is applied" 0 "" "$sp" "" STUB_FAIL=1
+  printf 'node-lint=npm run lint\n' > "$sp/.factory/stack.conf"
+  sck "stack: a working edit of the base stack.conf is ignored (base applies)" 0 "" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git checkout -q -- .factory && printf '# reviewed\n' > .factory/stack.conf && gc commit -qm comment -- .factory && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+  printf '# reviewed\n# a comment edit\n' > "$sp/.factory/stack.conf"
+  sck "stack: a comment edit to stack.conf does not disable the check" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  printf 'node-lint=true\n' > "$sp/.factory/stack.conf"
+  sck "stack: an edited .factory/stack.conf is ignored (still blocks)" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git checkout -q -- .factory && printf 'node-lint=echo skipped\n' > .factory/stack.conf && git update-index --skip-worktree .factory/stack.conf ) >/dev/null 2>&1
   [ -z "$(cd "$sp" && git status --porcelain -- .factory)" ] && ok "stack: (setup) skip-worktree hides the stack.conf edit from git status" || bad "stack: skip-worktree setup" "$(cd "$sp" && git status --porcelain)"
-  sck "stack: a skip-worktree'd edit of stack.conf still makes the hook refuse" 0 "differs from the default branch" "$sp" "" STUB_FAIL=1
-  ( cd "$sp" && git update-index --no-skip-worktree .factory/stack.conf && git checkout -q -- .factory && git rm -rqf .factory && gc commit -qm noconf && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+  sck "stack: a skip-worktree'd edit of stack.conf is ignored (still blocks)" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git update-index --no-skip-worktree .factory/stack.conf && git checkout -q -- .factory ) >/dev/null 2>&1; rm "$sp/.factory/stack.conf"
+  sck "stack: a deleted stack.conf is ignored (still blocks)" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git checkout -q -- .factory && git rm -rqf .factory && gc commit -qm noconf && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
   mkdir -p "$sp/.factory"; printf 'node-lint=true\n' > "$sp/.factory/stack.conf"; printf '.factory/\n' >> "$sp/.git/info/exclude"
-  sck "stack: a git-ignored, uncommitted .factory/stack.conf makes the hook refuse" 0 "stack.conf is not on the default branch" "$sp" "" STUB_FAIL=1
+  sck "stack: a git-ignored, uncommitted .factory/stack.conf is ignored (still blocks)" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
   rm -rf "$sp/.factory"; : > "$sp/.git/info/exclude"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$sp/scripts/factory-stack.sh"
   sck "stack: an edited scripts/factory-stack.sh is not what runs (blocks via the base copy)" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
@@ -536,6 +549,50 @@ STUB
   sck "stack: no scripts/factory-stack.sh anywhere does nothing" 0 "" "$sn" "" STUB_FAIL=1
   cp "$ROOT/scripts/factory-stack.sh" "$sn/scripts/"
   sck "stack: a factory-stack.sh not yet on the default branch is skipped with a reason" 0 "not on the default branch" "$sn" "" STUB_FAIL=1
+  # finding 2 (re-review): changes committed on the branch since the merge-base still count
+  printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"; ( cd "$sp" && gc commit -qam "branch work" ) >/dev/null 2>&1
+  [ -z "$(cd "$sp" && git status --porcelain)" ] && ok "stack: (setup) clean tree after git commit -am" || bad "stack: commit setup" "$(cd "$sp" && git status --porcelain)"
+  sck "stack: a change committed on the branch (clean tree) still blocks" 2 "stack checks failed on files you changed \(first: src/app.ts" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git reset -q --hard refs/remotes/origin/main ) >/dev/null 2>&1
+  sck "stack: back at the base, nothing changed, nothing runs" 0 "" "$sp" "" STUB_FAIL=1
+  # finding 4: a changed root manifest is not matched by a nested one with the same name
+  printf '{"name":"x","scripts":{"lint":"eslint .","test":"vitest"}}\n' > "$sp/package.json"
+  sck "stack: web/package.json in the output is not the changed root package.json" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=web/package.json:1:1 error"
+  sck "stack: /elsewhere/package.json is not the changed root package.json" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=/elsewhere/package.json: error"
+  sck "stack: x$sp/package.json is not the changed root package.json" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=/x$sp/package.json: error"
+  sck "stack: ./package.json names the changed root package.json" 2 "stack checks failed" "$sp" "" STUB_FAIL=1 "STUB_OUT=./package.json:1:1 error"
+  sck "stack: an absolute root package.json path blocks" 2 "stack checks failed" "$sp" "" STUB_FAIL=1 "STUB_OUT=error in $sp/package.json"
+  sck "stack: a bare package.json blocks" 2 "stack checks failed" "$sp" "" STUB_FAIL=1 "STUB_OUT=package.json:2 bad"
+  ( cd "$sp" && git checkout -q -- package.json ) >/dev/null 2>&1
+  # finding 5: a check that ignores TERM is KILLed after the grace period
+  printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"; rm -f "$tmp/stub.pid"
+  t0=$(date +%s); sck "stack: a TERM-ignoring check times out without blocking" 0 "exceeded 1s" "$sp" "" STUB_FAIL=1 STUB_SLEEP=60 STUB_NOTERM=1 STUB_PIDF="$tmp/stub.pid" OPEN_FACTORY_STOP_TIMEOUT=1; t1=$(date +%s)
+  spid=$(cat "$tmp/stub.pid" 2>/dev/null); sleep 1
+  gone() { ! kill -0 "$1" 2>/dev/null || case "$(ps -o stat= -p "$1" 2>/dev/null)" in Z*) true;; *) false;; esac; }   # a zombie is dead (no reaper in some containers)
+  if [ -n "$spid" ] && gone "$spid"; then ok "stack: a TERM-ignoring check is KILLed"; else bad "stack: TERM-ignoring check survived" "pid=$spid"; [ -n "$spid" ] && kill -KILL "$spid" 2>/dev/null; fi
+  [ $((t1 - t0)) -lt 20 ] && ok "stack: the KILL comes after the 5 s grace, promptly" || bad "stack: KILL timing" "$((t1 - t0))s"
+  # finding 7: OPEN_FACTORY_STOP_TIMEOUT is capped at 320 (a sleep stub in a fresh dir turns the 320 s wait into 1 s)
+  slp="$tmp/sleepstub"; mkdir "$slp"; rsl=$(command -v sleep)
+  printf '#!/bin/sh\ncase "$1" in 320) exec %s 1;; esac\nexec %s "$@"\n' "$rsl" "$rsl" > "$slp/sleep"; chmod +x "$slp/sleep"
+  : > "$SLOG"; err=$(printf '%s' "$stopj" | env PATH="$slp:$sstub:$PATH" XDG_RUNTIME_DIR="$sxdg" STUB_LOG="$SLOG" CLAUDE_PROJECT_DIR="$sp" STUB_FAIL=1 STUB_SLEEP=30 STUB_PIDF="$tmp/stub.pid" OPEN_FACTORY_STOP_TIMEOUT=000999999999999999999 bash "$H/$SC" 2>&1 >"$SOUT"); rc=$?
+  [ "$rc" = 0 ] && printf '%s' "$err" | grep -q "exceeded 320s" && ok "stack: OPEN_FACTORY_STOP_TIMEOUT is capped at 320" || bad "stack: timeout cap" "rc=$rc $err"
+  # finding 6: on a retry, a counter that cannot be written does not block
+  sck_cnt="$sxdg/open-factory-$(id -u)/stack-$(printf '%s' "$sp" | cksum | cut -d' ' -f1)"; rm -f "$sck_cnt"; mkdir -p "$sck_cnt"
+  sck "stack: an unwritable counter lets a retry stop" 0 "counter could not be written" "$sp" '{"stop_hook_active":true}' STUB_FAIL=1
+  sck "stack: an unwritable counter still blocks a first stop" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
+  rmdir "$sck_cnt"; ( cd "$sp" && git checkout -q -- src ) >/dev/null 2>&1
+  # finding 1: CLAUDE_PROJECT_DIR is a sub-directory of the repo (paths for git are made top-relative)
+  sm="$tmp/smono"; mkdir -p "$sm"; smk "$sm/app"; rm -rf "$sm/app/.git"
+  mkdir -p "$sm/app/.factory"; printf '# reviewed\n' > "$sm/app/.factory/stack.conf"
+  ( cd "$sm" && git init -q . && git config user.email t@t && git config user.name t && git add -A && gc commit -qm init && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+  printf 'export const a = 1;\nconst x = 2;\n' > "$sm/app/src/app.ts"
+  sck "stack: a project dir below the repo top runs the check and blocks" 2 "stack checks failed on files you changed \(first: app/src/app.ts" "$sm/app" "" STUB_FAIL=1
+  ( cd "$sm" && printf 'node-lint=true\n' > app/.factory/stack.conf && gc commit -qm conf -- app/.factory && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+  sck "stack: a sub-directory project uses its base stack.conf" 0 "" "$sm/app" "" STUB_FAIL=1
+  # finding 8: refs/replace cannot swap the reviewed factory-stack.sh
+  ( cd "$sm" && printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/weak.sh" && w=$(git hash-object -w "$tmp/weak.sh") && o=$(git rev-parse HEAD:app/scripts/factory-stack.sh) && git replace "$o" "$w" && git rm -qf app/.factory/stack.conf && gc commit -qm noconf && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+  [ "$(cd "$sm" && git show HEAD:app/scripts/factory-stack.sh 2>/dev/null)" = "$(cat "$tmp/weak.sh")" ] && ok "stack: (setup) git replace swaps the blob" || bad "stack: replace setup" "replace not active"
+  sck "stack: a git replace of factory-stack.sh is not what runs" 2 "stack checks failed" "$sm/app" "" STUB_FAIL=1
   # wrapper: the other tools' end-of-turn events run the same check
   printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
   sw() { out=$(printf '%s' "$2" | env -u CLAUDE_PROJECT_DIR -u GEMINI_PROJECT_DIR PATH="$sstub:$PATH" XDG_RUNTIME_DIR="$sxdg" STUB_LOG="$SLOG" STUB_FAIL=1 ${3:+"$3"} bash "$ROOT/.agents/hooks/factory-guard.sh" "$1" stack 2>"$tmp/sw.err"); rc=$?; err=$(cat "$tmp/sw.err"); }

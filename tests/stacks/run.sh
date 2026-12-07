@@ -89,6 +89,16 @@ printf 'ci=true\n' > "$p/.factory/stack.conf"; rm "$p/go.mod"
 eq ovr-only "$(cd "$p" && stack --list | cut -f2)" "ci"
 (cd "$p" && stack --run >/dev/null 2>&1); eq ovr-run $? 0
 printf 'ci=false\n' > "$p/.factory/stack.conf"; (cd "$p" && stack --run >/dev/null 2>&1); eq ovr-run-fail $? 1
+# --config PATH: read overrides from PATH; the working .factory/stack.conf is ignored entirely
+printf 'alt=echo ALT\n' > "$tmp/alt.conf"
+out=$(cd "$p" && stack --list --config "$tmp/alt.conf"); eq config-list "$out" "$(printf 'custom\talt\techo ALT')"
+(cd "$p" && stack --run --config "$tmp/alt.conf" >/dev/null 2>&1); eq config-run-ignores-working-conf $? 0
+: > "$tmp/empty.conf"; eq config-empty "$(cd "$p" && stack --list --config "$tmp/empty.conf")" ""
+(cd "$p" && stack --list --config "$tmp/nope.conf" >/dev/null 2>&1); eq config-missing $? 2
+(cd "$p" && stack --list --config "$tmp" >/dev/null 2>&1); eq config-dir $? 2
+(cd "$p" && stack --list --config >/dev/null 2>&1); eq config-noarg $? 2
+(cd "$p" && stack --init --config "$tmp/alt.conf" >/dev/null 2>&1); eq config-init $? 2
+printf 'bad line\n' > "$tmp/bad.conf"; out=$(cd "$p" && stack --list --config "$tmp/bad.conf" 2>&1); eq config-bad-rc $? 2; has config-bad-msg "$out" "bad.conf:1"
 
 # factory-check wiring: needs the kit's scripts and hooks in the project
 kit() { p=$(newproj "$1"); mkdir -p "$p/scripts"; cp "$repo/scripts/factory-check.sh" "$repo/scripts/factory-stack.sh" "$p/scripts/"

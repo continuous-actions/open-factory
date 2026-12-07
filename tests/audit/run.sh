@@ -355,6 +355,33 @@ done
 newdir; hook pre "$(bashev "$(printf 'git push origin main\001\033[31m')")"
 out=$(bash "$REPORT" --json --dir "$D" 2>&1)
 case "$out" in *'\u0001'*|*'\u001b'*) bad "control chars stripped from flag output" "$out";; *) ok "control chars stripped from flag output";; esac
+# C1 controls (U+009B CSI) are stripped, while accented and U+00A0+ text survives
+newdir; hook pre "$(bashev "$(printf 'git push origin main caf\303\251 \302\240x \302\233[31m')")"
+out=$(bash "$REPORT" --json --dir "$D" 2>&1)
+case "$out" in *$'\302\233'*) bad "C1 control U+009B stripped" "raw U+009B in output";; *) ok "C1 control U+009B stripped";; esac
+case "$out" in *"caf"$'\303\251'*) ok "accented text (e-acute) survives";; *) bad "accented text survives" "$out";; esac
+case "$out" in *$'\302\240'"x"*) ok "U+00A0 text survives";; *) bad "U+00A0 text survives" "$out";; esac
+txt=$(bash "$REPORT" --flags-only --dir "$D" 2>&1)
+case "$txt" in *$'\302\233'*) bad "C1 control stripped from text output" "raw";; *) ok "C1 control stripped from text output";; esac
+# --verify prints file names with control characters stripped
+newdir; hook pre "$(bashev ls)"; vf="$D/$(printf 'evil\033[31m\302\233name').jsonl"; cp "$(logfile)" "$vf"
+out=$(bash "$REPORT" --verify "$vf" 2>&1); rc=$?
+check "verify odd file name exit 0" 0 "$rc"
+case "$out" in *$'\033'*|*$'\302\233'*) bad "verify file name sanitised" "raw control in output";; *) ok "verify file name sanitised";; esac
+printf 'junk\n' >"$vf"; out=$(bash "$REPORT" --verify "$vf" 2>&1); rc=$?
+check "verify odd file name broken exit 3" 3 "$rc"
+case "$out" in *$'\033'*|*$'\302\233'*) bad "verify BROKEN file name sanitised" "raw control in output";; *) ok "verify BROKEN file name sanitised";; esac
+# tamper attempts: cwd inside the audit dir, the env var, chattr
+newdir
+ev=$(jq -nc '{session_id:"s1",cwd:"/home/u/.open-factory/audit/sub",tool_name:"Bash",tool_input:{command:"ls"}}'); hook pre "$ev"
+out=$(bash "$REPORT" --json --dir "$D" 2>&1)
+printf '%s\n' "$out" | jq -e 'select(.["flag.id"]=="audit.log_tamper" and .["flag.severity"]=="high")' >/dev/null && ok "process.cwd inside audit dir flagged" || bad "process.cwd inside audit dir flagged" "$out"
+newdir; hook pre "$(bashev 'export OPEN_FACTORY_AUDIT_DIR=/tmp/elsewhere; ls')"; hook pre "$(bashev 'sudo chattr -a /var/log/x/agent-actions-1.jsonl')"
+out=$(bash "$REPORT" --json --dir "$D" 2>&1)
+check "OPEN_FACTORY_AUDIT_DIR mention flagged" 1 "$(printf '%s\n' "$out" | jq -s '[.[] | select(.["flag.id"]=="audit.log_tamper" and (.["flag.reason"] | test("elsewhere")))] | length')"
+check "chattr mention flagged" 1 "$(printf '%s\n' "$out" | jq -s '[.[] | select(.["flag.id"]=="audit.log_tamper" and (.["flag.reason"] | test("-a /var/log")))] | length')"
+newdir; hook pre "$(bashev 'echo chattrs-are-fun; ls /p/proj')"
+check "benign command not tamper" 0 "$(bash "$REPORT" --json --dir "$D" 2>&1 | jq -s '[.[] | select(.["flag.id"]=="audit.log_tamper")] | length')"
 # hook records a cwd even when the payload has none
 newdir; printf '%s' '{"session_id":"s","tool_name":"Bash","tool_input":{"command":"ls"}}' | CLAUDE_PROJECT_DIR=/p/proj bash "$HOOK" pre
 check "empty payload cwd falls back to PWD" "$PWD" "$(head -n 1 "$(logfile)" | jq -r '.["process.cwd"]')"

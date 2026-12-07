@@ -32,6 +32,10 @@ jobs:
       - run: bash tests/safe-merge/run.sh
       - run: bash tests/memory/run.sh
       - run: python3 -I scripts/factory-memory.py check
+      - run: bash tests/insights/run.sh
+      - run: bash tests/eval-compare/run.sh
+      - run: bash tests/skills/run.sh
+      - run: python3 -I scripts/factory-skills.py lint
       - run: bash tests/audit/run.sh
       - run: bash tests/risk-tier/run.sh
       - run: bash tests/reviewer-trust/run.sh

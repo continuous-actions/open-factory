@@ -2,7 +2,7 @@
 # factory-lanes.sh: parallel lanes via git worktrees, tool-neutral.
 #   init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] [--isolate=worktree|clone] FILE | run --tool T [caps] [--dry-run]
 #   | rerun LANE [--yes] [run options] | check [LANE...] | merge [gate options] [LANE...]
-#   | publish [--dry-run] [--no-checks] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes | clean [--force]
+#   | publish [--dry-run] [--no-checks] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]
 # merge gates every lane at a pinned sha: scripts/factory-check.sh --require-checks in a fresh detached
 # worktree of that sha (after any --setup commands) and scripts/risk-tier.sh, both copied from the main
 # checkout's HEAD, against the lane's merge-base with the tip it lands on. A lane that fails checks is refused;
@@ -32,6 +32,9 @@
 set -u
 set -f
 export LC_ALL=C
+# a lane clone can be configured as a partial clone with a promisor remote whose uploadpack is a script; a missing object
+# would then make git run it. Never let any git call here fetch lazily (git >= 2.44; lane_gitdir validation covers older gits).
+export GIT_NO_LAZY_FETCH=1
 shopt -u nocasematch extglob 2>/dev/null || true
 MAXLANES=8
 
@@ -306,14 +309,24 @@ is_ancestor() { # is_ancestor A B -> 0 yes, 1 no; any git error is fatal
 
 # ---- isolation: worktree (default) or clone ---------------------------------
 iso_clone() { [ "$(state_get isolate)" = clone ]; }
-lane_sync() { # lane: clone mode only; the lane branch tip in the clone becomes the main repo's branch (script-run fetch, never the clone's own push)
+lane_sync() { # lane [fresh]: clone mode only; the lane branch tip in the clone becomes the main repo's branch (script-run fetch, never the clone's own push)
   iso_clone || return 0
   local wt="$LDIR/$1" br="factory/$(state_get run)/$1"
   [ -d "$wt/.git" ] && [ ! -L "$wt" ] && [ ! -L "$wt/.git" ] || { echo "lane $1: $wt is not a standalone clone" >&2; return 1; }
+  # fetch runs upload-pack inside the clone, which reads the clone's config: validate it first (a clone this script just made is "fresh")
+  [ "${2-}" = fresh ] || lane_gitdir "$1" >/dev/null || return 1
   g -c transfer.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head -- "$wt" "+refs/heads/$br:refs/heads/$br" </dev/null >/dev/null 2>&1 \
     || { echo "lane $1: cannot fetch $br from $wt" >&2; return 1; }
 }
-sync_lanes() { local l; for l in "${LANES[@]}"; do lane_sync "$l" || die "cannot read lane $l; is its clone intact?"; done; }
+# sync_lanes [lenient]: lenient (merge, publish) skips a clone whose git config is untrusted, without fetching from it; lane_at then
+# refuses that lane with the config hint. check stays strict.
+sync_lanes() {
+  local l
+  for l in "${LANES[@]}"; do
+    if [ "${1-}" = lenient ] && iso_clone && ! lane_gitdir "$l" >/dev/null 2>&1; then continue; fi
+    lane_sync "$l" || die "cannot read lane $l; is its clone intact?"
+  done
+}
 # The git dir a lane's git commands use, resolved by this script and never found through the lane's own
 # .git file or config (a lane can write both). Clone mode: <clone>/.git, whose config must still hash to the
 # value recorded at start, hold no include, and have no commondir, config.worktree or alternates. Worktree
@@ -328,13 +341,13 @@ lane_gitdir() {
     if [ -e "$gd/commondir" ] || [ -L "$gd/commondir" ] || [ -e "$gd/config.worktree" ] || [ -e "$gd/objects/info/alternates" ]; then
       echo "lane $lane: its .git has a commondir, config.worktree or alternates file; refusing to run git in it" >&2; return 1
     fi
-    if [ -n "$(find "$gd" -type l -print -quit 2>/dev/null)" ]; then
+    if [ -n "$(find "$gd" -path "$gd/hooks" -prune -o -type l -print -quit 2>/dev/null)" ]; then
       echo "lane $lane: its .git contains a symlink (a reflog or ref symlink could make git read or write elsewhere); refusing to run git in it. clean --force discards the lane" >&2; return 1
     fi
     want=$(state_get "ccfg.$lane")
     [ -n "$want" ] || { echo "lane $lane: run state has no clone config fingerprint (started by an older factory-lanes.sh); clean --force and start again" >&2; return 1; }
-    have=$(g hash-object --no-filters -- "$gd/config" 2>/dev/null)
-    if [ "$have" != "$want" ] || grep -qiE '^[[:space:]]*\[[[:space:]]*include' "$gd/config"; then
+    have=$(cfg_fp "$gd/config" 2>/dev/null)
+    if [ -z "$have" ] || [ "$have" != "$want" ] || grep -qiE '^[[:space:]]*\[[[:space:]]*include' "$gd/config"; then
       echo "lane $lane: the clone's .git/config changed since start (core.worktree, a filter or an include would make git act elsewhere or run code); refusing to run git in it. Review $gd/config; clean --force discards the lane" >&2; return 1
     fi
   else
@@ -364,7 +377,7 @@ lane_record_git() { # lane: remember the clone's config hash or the worktree's g
   local wt="$LDIR/$1" gd
   if iso_clone; then
     gd="$wt/.git"; [ -d "$gd" ] && [ ! -L "$gd" ] || return 1
-    state_set "ccfg.$1" "$(g hash-object --no-filters -- "$gd/config")"
+    state_set "ccfg.$1" "$(cfg_fp "$gd/config")"
   else
     gd=$(g -C "$wt" rev-parse --absolute-git-dir) && gd=$(cd "$gd" && pwd -P) || return 1
     state_set "gd.$1" "$gd"
@@ -372,19 +385,22 @@ lane_record_git() { # lane: remember the clone's config hash or the worktree's g
 }
 # lane_archive LANE: clone mode. Every branch, the stash and HEAD of the clone are fetched into the main repo under
 # refs/factory-archive/<run>/<lane>/ (heads/*, stash, HEAD) with the same safe fetch as lane_sync, so removing the
-# clone cannot lose a commit. Returns 1 when the clone is not an intact standalone clone or a fetch fails.
+# clone cannot lose a commit. Returns 1 when the clone is not an intact, trusted standalone clone (its git config is validated
+# by lane_gitdir before any fetch or ls-remote touches it) or a fetch fails, and 2 when everything else was archived but a
+# branch had to be skipped (its commits are NOT archived).
 lane_archive() {
   iso_clone || return 0
-  local wt="$LDIR/$1" ar
+  local wt="$LDIR/$1" ar skipped=0
   ar="refs/factory-archive/$(state_get run)/$1"
   [ -d "$wt/.git" ] && [ ! -L "$wt" ] && [ ! -L "$wt/.git" ] || { echo "lane $1: $wt is not a standalone clone; nothing was archived" >&2; return 1; }
+  lane_gitdir "$1" >/dev/null || { echo "lane $1: its clone is not trusted, so nothing was archived or fetched from it" >&2; return 1; }
   if ! g -c transfer.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head -- "$wt" "+refs/heads/*:$ar/heads/*" </dev/null >/dev/null 2>&1; then
     # a directory/file ref conflict (a packed ref a/b next to a branch a) fails the whole batch: archive branch by branch and skip what cannot be stored
     local sha bn bad=0
     while IFS=$'\t' read -r sha bn; do
       case $bn in refs/heads/?*) ;; *) continue ;; esac
       g -c transfer.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head -- "$wt" "+$bn:$ar/heads/${bn#refs/heads/}" </dev/null >/dev/null 2>&1 \
-        || { echo "WARN lane $1: skipped branch ${bn#refs/heads/} (ref conflict or fetch error); its commits are not archived" >&2; bad=1; }
+        || { echo "WARN lane $1: skipped branch ${bn#refs/heads/} (ref conflict or fetch error); its commits are not archived" >&2; bad=1; skipped=1; }
     done < <(g ls-remote --heads -- "$wt" </dev/null 2>/dev/null)
     [ "$bad" -eq 1 ] || { echo "lane $1: cannot archive the branches of $wt" >&2; return 1; }
   fi
@@ -394,6 +410,7 @@ lane_archive() {
   fi
   # a detached HEAD can hold commits no branch has; an unborn HEAD has nothing to archive
   g -c transfer.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head -- "$wt" "+HEAD:$ar/HEAD" </dev/null >/dev/null 2>&1 || true
+  [ "$skipped" -eq 0 ] || return 2
   return 0
 }
 archive_unmerged() { # lane: one line per archived clone ref that is not an ancestor of HEAD (a stash never is)
@@ -423,6 +440,23 @@ lane_clean_or_say() { # lane: 0 when the lane has no changes; otherwise says why
   local st
   st=$(lg "$1" status --porcelain) || { echo "$LDIR/$1: cannot read its git status (see above); --force discards it" >&2; return 1; }
   [ -z "$st" ] || { echo "$LDIR/$1 has changes" >&2; return 1; }
+  if lane_populated_gitlink "$1"; then
+    echo "$LDIR/$1 has a populated submodule or nested repository ($LANE_GITLINK): status never looks inside it, so work there would be lost; --force discards it" >&2; return 1
+  fi
+}
+# lane_populated_gitlink LANE: 0 (and LANE_GITLINK = first path) when the index has a gitlink (mode 160000) whose directory holds a .git.
+# status and diff run with --ignore-submodules=all, so work inside such a directory is invisible to them.
+LANE_GITLINK=""
+lane_populated_gitlink() {
+  local rec path wt="$LDIR/$1"
+  LANE_GITLINK=""
+  lane_gitdir "$1" >/dev/null || die "cannot read the index of lane $1 (see above)"
+  while IFS= read -r -d '' rec; do
+    case $rec in 160000\ *) ;; *) continue ;; esac
+    path=${rec#*$'\t'}
+    if [ -e "$wt/$path/.git" ] || [ -L "$wt/$path/.git" ]; then LANE_GITLINK=$path; return 0; fi
+  done < <(lg "$1" ls-files -s -z)
+  return 1
 }
 lane_dirty_all() { # like lane_dirty, and ignored files count too (an agent can hide a file in .git/info/exclude)
   local st
@@ -451,7 +485,25 @@ state_remove() {
 # Fingerprint of the shared git config (main config and the main worktree's config.worktree). A lane
 # shares .git and could set core.sshCommand, gpg.program, aliases or url rewrites there; merge and
 # publish refuse when it changed since start (or since this script's own last write) recorded it.
-cfg_hash() { cat "$GC/config" "$GC/config.worktree" 2>/dev/null | g hash-object --stdin; }
+# The fingerprint is the parsed key/value list (git config --no-includes -lz) minus core.hooksPath: honest tools (husky)
+# write it, and g overrides it on every call anyway. Every other key, an include included, stays part of the hash.
+cfg_fp_text() { # FILE: one line per entry (newlines inside a value become \002), core.hooksPath left out; fails on an unreadable file
+  local raw
+  raw=$(git config --file "$1" --no-includes -lz 2>/dev/null | tr '\0\n' '\n\002'; exit "${PIPESTATUS[0]}") || return 1
+  printf '%s\n' "$raw" | grep -viE $'^core\\.hookspath(\002|$)' || true
+}
+cfg_fp() { # FILE: hash of cfg_fp_text; empty output and status 1 when the file cannot be parsed
+  local t
+  t=$(cfg_fp_text "$1") || return 1
+  printf '%s\n' "$t" | g hash-object --stdin
+}
+cfg_hash() {
+  local f
+  { for f in "$GC/config" "$GC/config.worktree"; do
+      [ -f "$f" ] || continue
+      printf '== %s\n' "${f##*/}"; cfg_fp_text "$f" || echo UNREADABLE
+    done; } | g hash-object --stdin
+}
 cfg_record() { state_set cfg "$(cfg_hash)"; }
 cfg_verify() { # what
   local want
@@ -508,7 +560,7 @@ lane_create() { # lane branch base
   g clone -q --no-hardlinks --no-checkout --no-tags -- "$TOP" "$wt" >/dev/null 2>&1 || return 1
   g -C "$wt" remote remove origin || return 1
   for k in user.name user.email; do v=$(g config --get "$k") && g -C "$wt" config "$k" "$v"; done
-  g -C "$wt" checkout -q -b "$2" "$3" && lane_sync "$1"
+  g -C "$wt" checkout -q -b "$2" "$3" && lane_sync "$1" fresh
 }
 
 cmd_start() {
@@ -850,8 +902,8 @@ LANE_AT_CFG=0
 lane_at() { # lane sha: the lane branch and its worktree HEAD are both exactly sha; LANE_AT_CFG=1 when it failed because the lane's git state is untrusted
   local t h
   LANE_AT_CFG=0
-  lane_sync "$1" || return 1
   lane_gitdir "$1" >/dev/null 2>&1 || { LANE_AT_CFG=1; return 1; }
+  lane_sync "$1" || return 1
   t=$(g rev-parse --verify -q "refs/heads/factory/$(state_get run)/$1^{commit}") || return 1
   h=$(lg "$1" rev-parse --verify -q 'HEAD^{commit}') || return 1
   [ "$t" = "$2" ] && [ "$h" = "$2" ]
@@ -939,7 +991,7 @@ cmd_merge() {
   cfg_verify merge
   for a in ${accept[@]+"${accept[@]}"}; do select_lanes "$a"; done
   select_lanes ${args[@]+"${args[@]}"}
-  sync_lanes
+  sync_lanes lenient
   run=$(state_get run); base=$(state_get base)
   cur=$(g symbolic-ref -q --short HEAD) || die "main checkout HEAD is detached; check out a branch first"
   plan=$(state_get plan); [ -n "$plan" ] || plan="run-$run"
@@ -1052,11 +1104,12 @@ cmd_merge() {
 
 # ---- drop / publish ---------------------------------------------------------
 cmd_drop() {
-  local yes=0 lane="" run br wt tip l ord
+  local yes=0 force=0 lane="" run br wt tip l ord arc
   while [ $# -gt 0 ]; do
     case $1 in
       --yes) yes=1; shift ;;
-      -*) die "usage: drop LANE --yes" ;;
+      --force) force=1; shift ;;
+      -*) die "usage: drop LANE --yes [--force]" ;;
       *) [ -z "$lane" ] || die "usage: drop LANE --yes (one lane at a time)"; lane=$1; shift ;;
     esac
   done
@@ -1072,8 +1125,12 @@ cmd_drop() {
   fi
   if iso_clone && [ -e "$wt" ]; then
     lane_sync "$lane" || true
-    lane_archive "$lane" || die "cannot archive the clone's refs, so nothing was dropped; if the clone is broken, clean --force discards it"
+    lane_archive "$lane"; arc=$?
+    [ "$arc" -eq 0 ] || { [ "$arc" -eq 2 ] && [ "$force" -eq 1 ]; } || die "cannot archive all of the clone's refs (a skipped branch counts), so nothing was dropped; clean --force discards the clone, or drop --yes --force the lane"
     echo "archived the clone's branches, stash and HEAD under refs/factory-archive/$run/$lane/"
+  fi
+  if [ -d "$wt" ] && [ "$force" -eq 0 ] && lane_populated_gitlink "$lane"; then
+    die "lane $lane has a populated submodule or nested repository ($LANE_GITLINK) whose work status cannot see; nothing was dropped. Add --force to discard it"
   fi
   if [ -d "$wt" ]; then lane_rm "$lane" force || die "cannot remove $wt"; fi
   if g show-ref --verify --quiet "refs/heads/$br"; then g branch -q -D "$br" || die "cannot delete $br"; fi
@@ -1136,7 +1193,7 @@ cmd_publish() {
   g remote get-url origin >/dev/null 2>&1 || die "no git remote named origin; add one first"
   cfg_verify publish
   select_lanes ${args[@]+"${args[@]}"}
-  sync_lanes
+  sync_lanes lenient
   run=$(state_get run); base=$(state_get base); plan=$(state_get plan)
   [ -n "$basebr" ] || basebr=$(state_get branch)
   [ -n "$basebr" ] || die "the run started on a detached HEAD; pass --base BRANCH (the branch the PRs target)"
@@ -1225,7 +1282,7 @@ Review before merging. A T3 lane needs a human reviewer."
 }
 
 cmd_clean() {
-  local force=0 run lane br left=0 wt wthead tip unmerged um archived=0
+  local force=0 run lane br left=0 wt wthead tip unmerged um archived=0 arc
   case ${1-} in --force) force=1; shift ;; esac
   [ $# -eq 0 ] || die "usage: clean [--force]"
   need_main_worktree; load_order gitcopy
@@ -1236,10 +1293,14 @@ cmd_clean() {
     lane_sync "$lane" || true   # best effort: a broken clone keeps its last synced tip
     if iso_clone && [ -e "$wt" ]; then
       # every branch, the stash and HEAD of the clone are kept in the main repo before the clone can be removed
-      if lane_archive "$lane"; then
+      lane_archive "$lane"; arc=$?
+      if [ "$arc" -eq 0 ] || [ "$arc" -eq 2 ]; then
         archived=1
         um=$(archive_unmerged "$lane" | tr '\n' ' ')
         [ -z "$um" ] || unmerged="clone ref(s) not merged into HEAD: ${um% }"
+        # a skipped branch was never archived: its commits exist only in the clone, so it counts as unmerged work
+        [ "$arc" -eq 0 ] || { unmerged="${unmerged:+$unmerged; }branch(es) skipped by the archive (see WARN above), their commits are only in the clone"
+          [ "$force" -eq 0 ] || echo "WARNING lane $lane: removing a clone with branches that could not be archived" >&2; }
       else
         unmerged="the clone's refs could not be archived (see above)"
         [ "$force" -eq 0 ] || echo "WARNING lane $lane: removing a clone whose refs could not be archived" >&2
@@ -1699,7 +1760,8 @@ cmd_run() {
         fi
       done
     fi
-    { [ "$rtip" != "$rbase" ] || lane_dirty "$RERUN_LANE"; } && rwork=1
+    # ignored files count (a lane can hide a file in .git/info/exclude), and so does a populated submodule
+    { [ "$rtip" != "$rbase" ] || lane_dirty_all "$RERUN_LANE" || lane_populated_gitlink "$RERUN_LANE"; } && rwork=1
     if [ "$rwork" -eq 1 ] && [ "$RERUN_YES" -eq 0 ] && [ "$dry" -eq 0 ]; then
       die "rerun resets lane $RERUN_LANE to the run's base, discarding its commits and uncommitted changes; pass --yes"
     fi
@@ -1911,5 +1973,5 @@ case $cmd in
   check) cmd_check "$@" ;;
   merge) cmd_merge "$@" ;;
   clean) cmd_clean "$@" ;;
-  *) echo "usage: factory-lanes.sh init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] [--isolate=worktree|clone] FILE | run --tool claude|codex|gemini|cursor [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--no-derive] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...] | publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes | clean [--force]" >&2; exit 2 ;;
+  *) echo "usage: factory-lanes.sh init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] [--isolate=worktree|clone] FILE | run --tool claude|codex|gemini|cursor [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--no-derive] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...] | publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]" >&2; exit 2 ;;
 esac

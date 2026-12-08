@@ -36,6 +36,16 @@
             "timeout": 330000
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "name": "open-factory-stack-check",
+            "type": "command",
+            "command": "bash \"$GEMINI_PROJECT_DIR/.agents/hooks/factory-guard.sh\" gemini stack",
+            "timeout": 330000
+          }
+        ]
       }
     ]
   }

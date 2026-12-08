@@ -14,9 +14,9 @@ Frontmatter in `agents-src/` and `rules-src/` is read by a small strict stdlib-o
 Hand-kept pieces (not generated): `.claude/settings.json`, `.claude/hooks/`, `.claude-plugin/`, `adapters/hooks/<tool>/` (per-tool hook configs, installed by `install.sh` and `install.ps1`) and `.agents/hooks/factory-guard.sh` (shared wrapper).
 
 ## Hook guards for other tools
-`.agents/hooks/factory-guard.sh <codex|cursor|gemini|copilot> <secret|panic|fmt>` normalizes each tool's payload and block protocol, then runs the same scripts Claude Code uses (`.claude/hooks/secret-guard.sh`, `rust-panic-check.sh`, `fmt-check.sh`). The installer copies those scripts next to the wrapper in `.agents/hooks/` and each tool's config from `adapters/hooks/<tool>/`. Tests: `bash tests/hooks/run.sh` (wrapper section).
+`.agents/hooks/factory-guard.sh <codex|cursor|gemini|copilot> <secret|panic|fmt|stack|audit>` normalizes each tool's payload and block protocol, then runs the same scripts Claude Code uses (`.claude/hooks/secret-guard.sh`, `rust-panic-check.sh`, `fmt-check.sh`, `stack-check.sh`). The `stack` kind runs the fast non-Rust checks (`scripts/factory-stack.sh --run --quick`) at end of turn next to `fmt`, on the same events (Codex Stop, Gemini AfterAgent, Cursor stop); it blocks only on exit 2 and only for failures that name a changed file (see [docs/stacks.md](../docs/stacks.md#end-of-turn-feedback-hooks)). The installer copies those scripts next to the wrapper in `.agents/hooks/` and each tool's config from `adapters/hooks/<tool>/`. Tests: `bash tests/hooks/run.sh` (wrapper section).
 
-| Tool | Config | secret (before read/edit) | panic (after edit) | fmt + scoped tests (end of turn) | Block protocol |
+| Tool | Config | secret (before read/edit) | panic (after edit) | fmt + scoped tests, stack checks (end of turn) | Block protocol |
 |---|---|---|---|---|---|
 | Codex | `.codex/hooks.json` | PreToolUse on `apply_patch`, `Edit`, `Write`, `Bash` | PostToolUse, same tools | Stop | exit 2 + stderr |
 | Gemini CLI | `.gemini/settings.json` | BeforeTool `write_file`, `replace`, `read_file`, `read_many_files`, `run_shell_command`, `grep_search`, `glob` | AfterTool `write_file`, `replace` | AfterAgent | exit 2 + stderr |

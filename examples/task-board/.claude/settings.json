@@ -120,6 +120,15 @@
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fmt-check.sh"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/stack-check.sh",
+            "timeout": 330
+          }
+        ]
       }
     ]
   }

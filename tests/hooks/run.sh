@@ -1140,6 +1140,8 @@ out=$(bash "$FD" "$dd" 2>&1); rc=$?
 { [ "$rc" = 1 ] && grep -q 'gone.md' <<<"$out" && grep -q '#nope' <<<"$out" && ! grep -q ignored.md <<<"$out"; } && ok "factory-docs: broken link and anchor fail, code fence ignored" || bad "factory-docs broken" "rc=$rc $out"
 printf '# Dup\n\n# Dup\n' > "$dd/b.md"; printf '[ok](b.md#dup-1) [sp](My%%20Page.md) [t](a.md "title")\n' > "$dd/c.md"; : > "$dd/My Page.md"
 rm -f "$dd/index.md"; out=$(bash "$FD" "$dd" 2>&1); rc=$?; [ "$rc" = 0 ] && ok "factory-docs: duplicate-heading anchor, %20 and titled links" || bad "factory-docs forms" "rc=$rc $out"
+mkdir -p "$dd/target" "$dd/.venv"; printf '[x](nowhere.md)\n' > "$dd/target/x.md"; cp "$dd/target/x.md" "$dd/.venv/y.md"
+out=$(bash "$FD" "$dd" 2>&1); rc=$?; [ "$rc" = 0 ] && ok "factory-docs: skips target, .venv and other build dirs" || bad "factory-docs excludes" "rc=$rc $out"
 e=$(mktemp -d); bash "$FD" "$e" >/dev/null 2>&1; [ "$?" = 1 ] && ok "factory-docs: empty dir is NOT a pass" || bad "factory-docs empty" "expected rc 1"
 rm -rf "$dd" "$e"
 

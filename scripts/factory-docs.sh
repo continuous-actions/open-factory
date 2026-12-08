@@ -7,7 +7,7 @@ root=${1:-.}
 [ -d "$root" ] || { echo "factory-docs: not a directory: $root" >&2; exit 2; }
 cd "$root" || exit 2
 rc=0; n=0
-files=(); while IFS= read -r -d '' f; do files+=("$f"); done < <(find . \( -name .git -o -name node_modules -o -name vendor \) -prune -o -type f -name '*.md' -print0 | LC_ALL=C sort -z)
+files=(); while IFS= read -r -d '' f; do files+=("$f"); done < <(find . \( -name .git -o -name node_modules -o -name vendor -o -name target -o -name .venv -o -name venv -o -name dist -o -name build -o -name .tox -o -name __pycache__ \) -prune -o -type f -name '*.md' -print0 | LC_ALL=C sort -z)
 [ "${#files[@]}" -gt 0 ] || { echo "factory-docs: no Markdown files found; nothing checked" >&2; exit 1; }
 if command -v markdownlint >/dev/null 2>&1; then
   printf '%s\0' "${files[@]}" | xargs -0 markdownlint -- || rc=1

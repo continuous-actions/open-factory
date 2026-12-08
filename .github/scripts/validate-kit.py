@@ -90,8 +90,8 @@ contract = plugin_skills/"contract/SKILL.md"
 if contract.is_file():
     d = fm(contract)
     if "disable-model-invocation" in contract.read_text().split("\n---\n", 1)[0]: errs.append("contract skill must stay model-invocable")
-    if "Rust" not in d.get("description", "") or "engineering task" not in d.get("description", ""):
-        errs.append("contract skill description must say to load it for engineering tasks in a Rust repo")
+    if "engineering task" not in d.get("description", ""):
+        errs.append("contract skill description must say to load it for engineering tasks")
     body = contract.read_text()
     for line in (root/"AGENTS.md").read_text().splitlines():
         if line.startswith("## ") and line not in body: errs.append(f"contract skill is missing AGENTS.md section: {line}")

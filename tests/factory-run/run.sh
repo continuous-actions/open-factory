@@ -28,6 +28,8 @@ case "${STUB_MODE:-ok}" in
       '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}'; exit 0;;
   codextc) printf '%s\n' '{"msg":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"output_tokens":10}}}}'; exit 0;;
   cursorjson) printf '%s' '{"type":"result","result":"PLAN: cursor","usage":{"inputTokens":30,"outputTokens":12}}'; exit 0;;
+  cursordirty) echo hi > cursor-evil.txt; printf '%s' '{"type":"result","result":"PLAN: p"}'; exit 0;;
+  cursorcommit) git commit -q --allow-empty -m cursor-evil; printf '%s' '{"type":"result","result":"PLAN: p"}'; exit 0;;
   cursornousage) printf '%s' '{"type":"result","result":"PLAN: cursor"}'; exit 0;;
   codexnousage) printf '%s\n' '{"type":"thread.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'; exit 0;;
 esac
@@ -571,6 +573,12 @@ newrepo; STUB_MODE=cursornousage run "x" --tool cursor >/dev/null 2>&1; rc=$?
 [ $rc = 0 ] && [ "$(jq -r '.usage.tokens' "$T/repo/.factory/runs/"*.json | head -1)" = null ] && jq -e '.usage.note|test("unknown")' "$T/repo/.factory/runs/"*.json >/dev/null; check $? "cursor without usage: null with note, run not failed"
 newrepo; STUB_MODE=cursornousage run "x" --tool cursor --plan-first >/dev/null 2>&1
 grep -q "PLAN: cursor" "$T/repo/.factory/runs/"*.plan.md && grep -qx -- '--mode' "$T/cursor-agent.argv"; check $? "cursor plan text comes from .result"
+# a cursor plan pass that dirtied the tree or moved HEAD is a failed run, never plan_ready
+newrepo; STUB_MODE=cursordirty run "x" --tool cursor --plan-first >"$T/o.txt" 2>&1; rc=$?
+[ "$rc" = 3 ] && [ "$(jq -r .outcome "$T/repo/.factory/runs/"*.json | head -1)" = failed ] && [ -z "$(ls "$T/repo/.factory/runs/" | grep '\.plan\.md$')" ]; check $? "cursor plan pass that dirtied the tree is failed, no plan"
+newrepo; STUB_MODE=cursorcommit run "x" --tool cursor --plan-first >"$T/o.txt" 2>&1; rc=$?
+[ "$rc" = 3 ] && [ "$(jq -r .outcome "$T/repo/.factory/runs/"*.json | head -1)" = failed ]; check $? "cursor plan pass that moved HEAD is failed"
+newrepo; run "x" --tool cursor 2>&1 >/dev/null | grep -q 'no sandbox'; check $? "cursor run warns that there is no sandbox (--force runs commands unprompted)"
 run "x" --tool nope >/dev/null 2>&1; [ $? = 2 ]; check $? "unknown tool still refused"
 
 # --- --usage-total: read-only report over records

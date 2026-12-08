@@ -400,7 +400,11 @@ if [ "$TOOL" = cursor ]; then
   [ "$(wc -c < "$TMP/prompt.txt" | tr -d ' ')" -le 100000 ] || die "cursor takes the prompt as a command-line argument; this task is over 100000 bytes, shorten it or use another tool"
   RUNCMD[${#RUNCMD[@]}-1]=$(cat "$TMP/prompt.txt")
 fi
-[ "$ENFORCED" = true ] || echo "factory-run: warning: $TOOL does not enforce the turn or spend caps; only the wall-clock timeout ($MIN min) and its sandbox apply" >&2
+if [ "$TOOL" = cursor ]; then
+  echo "factory-run: warning: cursor does not enforce the turn or spend caps and has no sandbox here: the run pass uses --force, which runs commands without asking; only the wall-clock timeout ($MIN min) applies. Use a container or VM" >&2
+elif [ "$ENFORCED" != true ]; then
+  echo "factory-run: warning: $TOOL does not enforce the turn or spend caps; only the wall-clock timeout ($MIN min) and its own sandbox setting apply" >&2
+fi
 
 # ---- audit: opt-in decided HERE, and the hook is a private copy of the committed one, taken before the tool starts
 AUDIT_ON=0; AHOOK=""
@@ -683,6 +687,16 @@ fi
 if [ "$GIT_CHANGED" = true ] && [ "$OUTCOME" != main_modified ]; then
   OUTCOME=git_state_modified; STATUS=blocked; BLOCKED="the run changed .git/config, .git/hooks or .git/info: inspect them and delete .factory/runs/.guard.json before the next run"
   [ "$RC" != 0 ] || RC=3
+fi
+# Cursor's plan pass is a prompt-level mode (--mode plan), not a sandbox: it is the only tool whose read-only pass this
+# runner cannot enforce, so a plan pass that left the tree dirty or moved HEAD is a failed run (nothing is reverted).
+if [ "$PHASE" = plan ] && [ "$TOOL" = cursor ] && [ "$OUTCOME" = completed ]; then
+  _nowhead=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+  _nowdirty=$(git status --porcelain --untracked-files=all 2>/dev/null | awk 'NF && index($0, "?? .factory/runs/") != 1 && $0 != "?? .open-factory/audit.enabled" && index($0, "?? .open-factory/audit/") != 1')
+  if [ "$_nowhead" != "$(git rev-parse "$HEAD_SHA^{commit}" 2>/dev/null || echo none)" ] || [ -n "$_nowdirty" ]; then
+    OUTCOME=failed; STATUS=blocked; RC=3
+    BLOCKED="the cursor plan pass changed the working tree or HEAD (--mode plan is not enforced by this runner); inspect with git status and git log, discard what you do not want, then plan again"
+  fi
 fi
 if [ "$PHASE" = plan ] && [ "$RC" = 0 ] && [ "$OUTCOME" = completed ]; then
   OUTCOME=plan_ready; STATUS=blocked

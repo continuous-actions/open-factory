@@ -210,7 +210,7 @@ done
 printf '#!/bin/sh\ntouch "%s/fsm-ran"\nexit 0\n' "$T" > "$T/fsm.sh"; chmod +x "$T/fsm.sh"
 git -C "$R" config core.fsmonitor "$T/fsm.sh"
 rm -f "$T/hook-ran" "$T/fsm-ran"
-expect_ok "check with planted fsmonitor" lc "$R" check
+expect_fail "check with planted fsmonitor in the shared config is refused (no in-lane git runs)" 'config changed' lc "$R" check
 expect_fail "merge refused: shared git config changed since start" 'config changed since the run started' lc "$R" merge
 git -C "$R" config --unset core.fsmonitor
 expect_ok "merge with planted hooks" lc "$R" merge
@@ -523,7 +523,6 @@ CFG0=$(git -C "$R" hash-object "$R/.git/config"); HK0=$(ls -A "$R/.git/hooks" | 
 printf '#!/bin/sh\ntouch "%s/clone-hook-ran"\nexit 0\n' "$T" > "$W/.git/hooks/pre-commit"; chmod +x "$W/.git/hooks/pre-commit"
 cp "$W/.git/hooks/pre-commit" "$W/.git/hooks/post-merge"
 printf '#!/bin/sh\ntouch "%s/clone-fsm-ran"\nexit 0\n' "$T" > "$T/clfsm.sh"; chmod +x "$T/clfsm.sh"
-git -C "$W" config core.fsmonitor "$T/clfsm.sh"; git -C "$W" config core.sshCommand "touch $T/clone-ssh-ran"; git -C "$W" config alias.status '!touch '"$T"'/clone-alias-ran'
 git -C "$W" update-ref refs/heads/main "$(git -C "$W" rev-parse HEAD)"
 echo 2 > "$W/a/x.txt"; git -C "$W" -c core.hooksPath=/dev/null commit -qam alpha
 echo 3 > "$R/.factory/lanes/beta/b/y.txt"; git -C "$R/.factory/lanes/beta" commit -qam beta
@@ -531,9 +530,24 @@ rm -f "$T"/clone-*-ran
 expect_ok "check sees the clone's commit" lc "$R" check
 [ "$(git -C "$R" rev-parse "$(git -C "$R" for-each-ref --format='%(refname)' 'refs/heads/factory/*/alpha')")" = "$(git -C "$W" rev-parse HEAD)" ] && ok "check fetched the lane tip into the main repo" || bad "check fetched the lane tip"
 expect_ok "merge in clone mode" lc "$R" merge
-if [ ! -e "$T/clone-hook-ran" ] && [ ! -e "$T/clone-fsm-ran" ] && [ ! -e "$T/clone-ssh-ran" ] && [ ! -e "$T/clone-alias-ran" ]; then ok "clone hooks, fsmonitor, ssh and alias never ran from the script"; else bad "clone hooks/config ran"; fi
+if [ ! -e "$T/clone-hook-ran" ]; then ok "clone hooks never ran from the script"; else bad "clone hooks ran"; fi
 [ "$(git -C "$R" hash-object "$R/.git/config")" = "$CFG0" ] && [ "$(ls -A "$R/.git/hooks" | tr '\n' ' ')" = "$HK0" ] && [ "$(git -C "$R" rev-parse refs/heads/main)" = "$BASE" ] && ok "main repo config, hooks and main ref untouched by the lane" || bad "main repo untouched"
 [ "$(cat "$R/a/x.txt")" = 2 ] && [ "$(cat "$R/b/y.txt")" = 3 ] && [ "$(git -C "$R" log --merges --oneline lanes/cl | wc -l | tr -d ' ')" = 2 ] && ok "both clone lanes merged on the integration branch" || bad "clone lanes merged"
+# in-lane git is pinned to the clone's own git dir and refuses once the clone's config changed: core.worktree, a clean filter,
+# fsmonitor, ssh, an alias or an include in it never run code or act on another directory
+mkdir -p "$T/victim2"; echo keep > "$T/victim2/f"; cp "$W/.git/config" "$T/clone-config.orig"
+printf '#!/bin/sh\ntouch "%s/clone-filter-ran"\ncat\n' "$T" > "$T/clfilt.sh"; chmod +x "$T/clfilt.sh"
+git -C "$W" config core.worktree "$T/victim2"; git -C "$W" config filter.x.clean "$T/clfilt.sh"; git -C "$W" config filter.x.smudge "$T/clfilt.sh"
+git -C "$W" config core.fsmonitor "$T/clfsm.sh"; git -C "$W" config core.sshCommand "touch $T/clone-ssh-ran"; git -C "$W" config alias.status '!touch '"$T"'/clone-alias-ran'
+printf '* filter=x\n' > "$W/.gitattributes"; echo changed > "$W/a/x.txt"; echo more > "$W/a/new.txt"
+rm -f "$T"/clone-*-ran
+expect_fail "check refuses a clone whose config changed" "clone's \.git/config changed" lc "$R" check
+expect_fail "merge refuses a clone whose config changed" "config changed|check failed" lc "$R" merge
+if [ ! -e "$T/clone-filter-ran" ] && [ ! -e "$T/clone-fsm-ran" ] && [ ! -e "$T/clone-ssh-ran" ] && [ ! -e "$T/clone-alias-ran" ] && [ "$(cat "$T/victim2/f")" = keep ] && [ "$(ls -A "$T/victim2" | wc -l | tr -d ' ')" = 1 ]; then ok "planted filter, fsmonitor, ssh, alias and core.worktree never ran or touched anything"; else bad "hostile clone config ran" "$(ls "$T"/clone-*-ran 2>&1 | tr '\n' ' ')"; fi
+{ cat "$T/clone-config.orig"; printf '[include]\n\tpath = /dev/null\n'; } > "$W/.git/config"
+expect_fail "an include in the clone's config is refused" "config changed" lc "$R" check
+cp "$T/clone-config.orig" "$W/.git/config"; rm -f "$W/.gitattributes"; git -C "$W" checkout -q -- a/x.txt; rm -f "$W/a/new.txt"
+expect_ok "check works again once the clone's config is back" lc "$R" check
 # a lane that swaps its .git for a gitfile aimed at the main repo is refused
 rm -rf "$W/.git"; printf 'gitdir: %s\n' "$R/.git" > "$W/.git"
 expect_fail "gitfile instead of a clone refused" 'cannot read lane alpha' lc "$R" check
@@ -565,6 +579,60 @@ expect_fail "clone start fails when the branch cannot be mirrored" 'creating lan
 R=$(newrepo cl5)
 expect_ok "start (default)" lc "$R" start "$(m cl5 'p: a/')"
 grep -qx 'isolate=worktree' "$R/.git/factory-lanes/run" && [ -f "$R/.factory/lanes/p/.git" ] && [ "$(git -C "$R" worktree list | wc -l | tr -d ' ')" = 2 ] && ok "default isolation is still a worktree" || bad "default isolation is a worktree"
+lc "$R" clean --force >/dev/null 2>&1
+
+# ---- worktree lanes share the main config: a filter or core.worktree planted there is refused, never run or followed ----
+R=$(newrepo wh); mkdir -p "$T/victim3"; echo keep > "$T/victim3/f"
+expect_ok "start wh" lc "$R" start "$(m wh $'p: a/\nq: b/')"
+WP="$R/.factory/lanes/p"
+printf '#!/bin/sh\ntouch "%s/wt-filter-ran"\ncat\n' "$T" > "$T/wtfilt.sh"; chmod +x "$T/wtfilt.sh"
+git -C "$WP" config filter.x.clean "$T/wtfilt.sh"; printf '* filter=x\n' > "$WP/.gitattributes"; echo 5 > "$WP/a/x.txt"
+expect_fail "worktree lane: a filter planted in the shared config is refused" 'config changed' lc "$R" check
+[ ! -e "$T/wt-filter-ran" ] && ok "the planted clean filter never ran (check)" || bad "the planted filter ran"
+expect_fail "worktree lane: clean (no --force) will not run git through it" 'keep p' lc "$R" clean
+[ ! -e "$T/wt-filter-ran" ] && ok "the planted clean filter never ran (clean)" || bad "the planted filter ran in clean"
+expect_ok "clean --force still works" lc "$R" clean --force
+R=$(newrepo wh2)
+expect_ok "start wh2" lc "$R" start "$(m wh2 $'p: a/\nq: b/')"
+git -C "$R/.factory/lanes/p" config core.worktree "$T/victim3"
+expect_fail "worktree lane: core.worktree planted in the shared config is refused" 'core\.worktree' lc "$R" check
+expect_fail "core.worktree is refused by every command" 'core\.worktree' lc "$R" merge --no-checks
+[ "$(cat "$T/victim3/f")" = keep ] && [ "$(ls -A "$T/victim3" | wc -l | tr -d ' ')" = 1 ] && ok "nothing outside the repo was touched" || bad "victim3 changed"
+git --git-dir="$R/.git" config --unset core.worktree; lc "$R" clean --force >/dev/null 2>&1
+
+# ---- clone lanes: clean and drop archive every clone ref before the clone can go ----
+R=$(newrepo ca); RUNID=""
+expect_ok "start ca (clone)" lc "$R" start --isolate=clone "$(m ca $'p: a/\nq: b/')"
+RUNID=$(sed -n 's/^run=//p' "$(psd "$R")/run"); W="$R/.factory/lanes/p"; WQ="$R/.factory/lanes/q"
+PB=$(git -C "$W" symbolic-ref --short HEAD)
+git -C "$W" branch side; git -C "$W" checkout -q side; echo 7 > "$W/a/x.txt"; git -C "$W" commit -qam side; SIDE=$(git -C "$W" rev-parse HEAD)
+git -C "$W" checkout -q "$PB"; echo 8 > "$W/a/stashed.txt"; git -C "$W" add a/stashed.txt; git -C "$W" stash -q; STASH=$(git -C "$W" rev-parse refs/stash)
+echo 6 > "$W/a/z.txt"; git -C "$W" add a/z.txt; git -C "$W" commit -qm lane-commit
+echo 4 > "$WQ/b/y.txt"; git -C "$WQ" commit -qam q-work; QTIP=$(git -C "$WQ" rev-parse HEAD)
+expect_ok "drop q --yes (clone with work)" lc "$R" drop q --yes
+[ ! -e "$WQ" ] && [ "$(git -C "$R" rev-parse "refs/factory-archive/$RUNID/q/heads/factory/$RUNID/q" 2>/dev/null)" = "$QTIP" ] && ok "drop archived the clone's branch before deleting it" || bad "drop archive" "$(git -C "$R" for-each-ref refs/factory-archive | tr '\n' '|')"
+expect_fail "drop preview reads the clone first" 'pass --yes' lc "$R" drop p
+grep -q 'has commits not merged into HEAD' "$T/out" && ok "drop preview sees the clone's unsynced commit" || bad "drop preview" "$(tr '\n' '|' <"$T/out")"
+expect_fail "clean keeps a clone with unmerged branches and a stash" 'keep p' lc "$R" clean
+grep -q 'side' "$T/out" && grep -q 'stash' "$T/out" && ok "clean names the unmerged side branch and the stash" || bad "clean names refs" "$(tr '\n' '|' <"$T/out")"
+[ -d "$W" ] && [ "$(git -C "$R" rev-parse "refs/factory-archive/$RUNID/p/heads/side" 2>/dev/null)" = "$SIDE" ] && [ "$(git -C "$R" rev-parse "refs/factory-archive/$RUNID/p/stash" 2>/dev/null)" = "$STASH" ] && ok "side branch and stash archived in the main repo even though clean refused" || bad "archive refs" "$(git -C "$R" for-each-ref refs/factory-archive | tr '\n' '|')"
+expect_ok "clean --force after archiving" lc "$R" clean --force
+[ ! -e "$W" ] && git -C "$R" cat-file -e "$SIDE" && git -C "$R" cat-file -e "$STASH" && [ "$(git -C "$R" rev-parse "refs/factory-archive/$RUNID/p/heads/side")" = "$SIDE" ] && ok "clean --force removed the clone; its side branch and stash survive in refs/factory-archive" || bad "survivors"
+# a clone whose config was tampered is never trusted by a plain clean; --force still removes it
+R=$(newrepo ca2); mkdir -p "$T/victim5"; echo keep > "$T/victim5/f"
+expect_ok "start ca2 (clone)" lc "$R" start --isolate=clone "$(m ca2 'p: a/')"
+git -C "$R/.factory/lanes/p" config core.worktree "$T/victim5"
+expect_fail "clean keeps a clone with a changed config" 'keep p' lc "$R" clean
+expect_ok "clean --force removes it" lc "$R" clean --force
+[ "$(cat "$T/victim5/f")" = keep ] && ok "core.worktree victim untouched" || bad "victim5 changed"
+
+# ---- review INFO: the gate snapshot copies scripts/factory-docs.sh from HEAD ----
+R=$(newrepo gd); printf '#!/bin/sh\necho docs-from-head\n' > "$R/scripts/factory-docs.sh"; git -C "$R" add -A; git -C "$R" commit -qm docs
+printf 'if [ -f "$(dirname "$0")/factory-docs.sh" ]; then cp "$(dirname "$0")/factory-docs.sh" "$STUB_DOCS_OUT"; else echo missing > "$STUB_DOCS_OUT"; fi\n' > "$T/docs-probe.sh"
+expect_ok "start gd" lc "$R" start "$(m gd 'p: a/')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam docs-lane
+rm -f "$T/docs-seen"; STUB_DOCS_OUT="$T/docs-seen" STUB_CHECK_SCRIPT="$T/docs-probe.sh" lc "$R" merge --no-derive >"$T/out" 2>&1
+[ -f "$T/docs-seen" ] && cmp -s "$T/docs-seen" <(git -C "$R" show HEAD:scripts/factory-docs.sh) && ok "the gate snapshot carries scripts/factory-docs.sh from HEAD" || bad "gate snapshot lacks factory-docs.sh" "$(cat "$T/docs-seen" 2>&1) $(tr '\n' '|' <"$T/out")"
 lc "$R" clean --force >/dev/null 2>&1
 
 # ---- run: parallel factory-run.sh per lane, stub tool on PATH (no model, no network) ----
@@ -630,6 +698,12 @@ git -C "$R" add -A; git -C "$R" commit -qm many
 expect_ok "init with many dirs" lc "$R" init "$T/i2.lanes"
 expect_ok "init output with many dirs plans" lc "$R" plan "$T/i2.lanes"
 [ "$(grep -cE '^[a-z0-9-]+: ' "$T/i2.lanes")" -le 8 ] && grep -q '^misc: ' "$T/i2.lanes" && ok "init caps at MAXLANES with a misc lane" || bad "init cap" "$(cat "$T/i2.lanes")"
+# a directory already named misc: the overflow lane de-duplicates its name
+R=$(newrepo i5); mkdir -p "$R/misc" "$R/d1" "$R/d2" "$R/d3" "$R/d4" "$R/d5" "$R/d6"; for k in 1 2 3 4 5; do echo 1 > "$R/misc/f$k"; done; for k in d1 d2 d3 d4 d5 d6; do echo 1 > "$R/$k/f"; done
+git -C "$R" add -A; git -C "$R" commit -qm misc
+expect_ok "init with a misc directory" lc "$R" init "$T/i5.lanes"
+expect_ok "init output with a misc directory plans" lc "$R" plan "$T/i5.lanes"
+[ "$(grep -E '^[a-z0-9-]+: ' "$T/i5.lanes" | cut -d: -f1 | sort | uniq -d | wc -l | tr -d ' ')" = 0 ] && grep -qE '^misc: misc/$' "$T/i5.lanes" && grep -qE '^misc-2: ' "$T/i5.lanes" && ok "overflow lane is misc-2, not a duplicate misc" || bad "misc collision" "$(cat "$T/i5.lanes")"
 # colliding lane names ("Foo_Bar" and "foo-bar") and a root file that prefixes a dir name
 R=$(newrepo i3); mkdir -p "$R/Foo_Bar" "$R/foo-bar" "$R/docs"; echo 1 > "$R/Foo_Bar/f"; echo 1 > "$R/foo-bar/f"; echo 1 > "$R/docs/f"; echo 1 > "$R/doc"
 git -C "$R" add -A; git -C "$R" commit -qm odd
@@ -672,6 +746,13 @@ grep -qE '^alpha +completed +0 +\.factory/lanes/alpha/\.factory/runs/[^ ]+\.json
 ! grep -q 'evil.json' "$T/r1.out" && ok "task text cannot forge the record path" || bad "task text cannot forge the record path"
 [ "$(git -C "$R" rev-parse HEAD)" = "$MAIN" ] && [ -z "$(git -C "$R" log --merges --oneline)" ] && ok "run never merges" || bad "run never merges"
 expect_ok "check passes after run (run records are ignored)" lc "$R" check
+# the lanes' run records are copied (as data) into the main .factory/runs, so --usage-total counts them
+RSRC=${L%/factory-lanes.sh}/factory-run.sh
+grep -q 'records: copied 2 lane run record' "$T/r1.out" && ok "run reports the copied records" || bad "records message" "$(tr '\n' '|' <"$T/r1.out")"
+ls "$R/.factory/runs"/lane-*-alpha-*.json >/dev/null 2>&1 && ls "$R/.factory/runs"/lane-*-beta-*.json >/dev/null 2>&1 && [ -z "$(find "$R/.factory/runs" -type l)" ] && ok "records copied as regular files, prefixed by run and lane" || bad "record copies" "$(ls -A "$R/.factory/runs" 2>&1 | tr '\n' ' ')"
+(cd "$R" && bash "$RSRC" --usage-total) > "$T/ut.out" 2>&1
+grep -E '^ALL' "$T/ut.out" | grep -q 'runs=2' && grep -E '^ALL' "$T/ut.out" | grep -q 'cost_usd=0.5 ' && grep -E '^ALL' "$T/ut.out" | grep -q 'tokens=300 ' && ok "--usage-total in the main checkout counts both lanes' runs" || bad "usage-total" "$(tr '\n' '|' <"$T/ut.out")"
+[ -z "$(git -C "$R" status --porcelain)" ] && ok "copied records leave the main checkout clean" || bad "main dirty after record copy"
 
 # repeatable --setup runs in order; repeatable --allow-cmd reaches factory-run; each value validated
 stub_reset
@@ -845,6 +926,41 @@ expect_ok "publish --dry-run derives the gate setup" lc "$R" publish --dry-run
 grep -q 'gate setup: derived from the stack at HEAD' "$T/out" && grep -qF '  npm ci --ignore-scripts' "$T/out" && ok "publish shows derived gate setup" || bad "publish derived gate setup" "$(tr '\n' '|' <"$T/out")"
 expect_ok "publish --dry-run --no-derive" lc "$R" publish --dry-run --no-derive
 ! grep -q 'gate setup' "$T/out" && ok "publish --no-derive derives nothing" || bad "publish --no-derive"
+# derived setup is hardened and only used while the lanes are untouched: pnpmfile and uv project build off, nothing derived over agent-written trees
+mkd3() { # name: a repo with pnpm, uv and npm-free stack files, a lane manifest and a local origin
+  local r; r=$(newrepo "$1"); mkdir -p "$T/$1t"
+  cp "$PWD/scripts/factory-stack.sh" "$PWD/scripts/factory-allowlist.sh" "$r/scripts/"
+  printf '{"scripts":{"test":"x"}}\n' > "$r/package.json"; echo 'lockfileVersion: 9' > "$r/pnpm-lock.yaml"
+  printf '[project]\nname = "x"\nversion = "0"\n' > "$r/pyproject.toml"; echo 'version = 1' > "$r/uv.lock"
+  git -C "$r" add -A; git -C "$r" commit -qm stack; echo task > "$T/$1t/a.md"; echo task > "$T/$1t/b.md"
+  git init -q --bare "$T/$1origin.git"; git -C "$r" remote add origin "$T/$1origin.git"; echo "$r"
+}
+R=$(mkd3 d3)
+expect_ok "start d3" lc "$R" start --tasks "$T/d3t" "$(m d3 $'a: a/\nb: b/')"
+expect_ok "d3 dry-run derives hardened installs" lc "$R" run --tool claude --dry-run
+grep -qF '  pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile' "$T/out" && grep -qF '  uv sync --frozen --no-install-project' "$T/out" && ok "pnpm gets --ignore-pnpmfile and uv sync gets --no-install-project" || bad "hardened derived installs" "$(tr '\n' '|' <"$T/out")"
+echo 2 > "$R/.factory/lanes/a/a/x.txt"; git -C "$R/.factory/lanes/a" commit -qam lane-change
+expect_ok "d3 dry-run after a lane commit" lc "$R" run --tool claude --dry-run
+grep -q 'derivation skipped: lane a differs from the base' "$T/out" && ! grep -q 'pnpm install' "$T/out" && grep -q 'allow-cmd: derived' "$T/out" && ok "no setup derived once a lane differs from the base (allow-cmds still derived)" || bad "derive skipped for committed lane" "$(tr '\n' '|' <"$T/out")"
+expect_ok "explicit --setup still works then" lc "$R" run --tool claude --setup 'stubsetup x' --dry-run
+grep -qE '^setup: explicit' "$T/out" && grep -q 'setup: stubsetup x' "$T/out" && ok "explicit setup unaffected" || bad "explicit setup" "$(tr '\n' '|' <"$T/out")"
+expect_ok "d3 publish --dry-run with a changed lane" lc "$R" publish --dry-run
+grep -q 'gate setup derivation skipped' "$T/out" && ! grep -q 'gate setup:' "$T/out" && ok "gate setup is not derived for a lane that differs from the base" || bad "gate derive skipped" "$(tr '\n' '|' <"$T/out")"
+R=$(mkd3 d4)
+expect_ok "start d4" lc "$R" start --tasks "$T/d4t" "$(m d4 $'a: a/\nb: b/')"
+echo '{}' > "$R/.factory/lanes/b/b/.pnpmfile.cjs"
+expect_ok "d4 dry-run with an untracked file in a lane" lc "$R" run --tool claude --dry-run
+grep -q 'derivation skipped: lane b has uncommitted or untracked changes' "$T/out" && ! grep -q 'pnpm install' "$T/out" && ok "untracked agent files in a lane also stop derivation" || bad "derive skipped for dirty lane" "$(tr '\n' '|' <"$T/out")"
+expect_ok "d4 rerun of the dirty lane derives (it is reset first)" lc "$R" rerun b --tool claude --dry-run
+grep -q 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile' "$T/out" && ok "rerun derives: the lane is reset to the base before setup" || bad "rerun derive" "$(tr '\n' '|' <"$T/out")"
+# rerun in clone mode: a clone whose config was tampered is refused before any reset; nothing outside the clone is touched
+R=$(newrepo rr); mkdir -p "$T/rrt" "$T/victim4"; echo task > "$T/rrt/p.md"; echo keep > "$T/victim4/f"; echo untracked > "$T/victim4/u"
+expect_ok "start rr (clone, task)" lc "$R" start --isolate=clone --tasks "$T/rrt" "$(m rr 'p: a/')"
+echo 3 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam rr-work
+git -C "$R/.factory/lanes/p" config core.worktree "$T/victim4"
+expect_fail "rerun --yes refuses a clone whose config changed" "config changed" lc "$R" rerun p --yes --tool claude --max-budget-usd 1
+[ "$(cat "$T/victim4/f")" = keep ] && [ "$(cat "$T/victim4/u")" = untracked ] && [ "$(cat "$R/.factory/lanes/p/a/x.txt")" = 3 ] && ok "rerun reset and clean acted on nothing" || bad "rerun acted elsewhere"
+lc "$R" clean --force >/dev/null 2>&1
 # a repo without the kit scripts derives nothing and says so
 expect_ok "no stack scripts at HEAD: nothing derived" lc "$(newrepo d2)" plan "$(m d2 $'a: a/')"
 else

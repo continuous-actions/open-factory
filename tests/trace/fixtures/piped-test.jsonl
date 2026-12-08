@@ -1,0 +1,2 @@
+{"tool":"Edit","file_path":"a.rs"}
+{"tool":"Bash","command":"cargo test 2>&1 | tail -n 5","exit_code":0}

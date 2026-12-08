@@ -216,8 +216,8 @@ p=$(newproj usercode); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_option
 mkdir "$p/evals" "$p/scripts"; echo 'import os' > "$p/evals/x.py"; echo 'def test_a(): pass' > "$p/scripts/test_a.py"
 out=$(cd "$p" && stack --list)
 case "$out" in *evals*|*"--ignore"*|*.factory*|*.claude*|*.agents*) bad "user dirs excluded: $out";; *) ok;; esac
-has kit-exact "$out" "scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py"
-has kit-mypy-anchor "$out" "^scripts/factory-(memory|insights|skills)\\.py\$"
+has kit-exact "$out" "scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py"
+has kit-mypy-anchor "$out" "^scripts/factory-(memory|insights|skills|trace-eval)\\.py\$"
 cat > "$tmp/ruffreal" <<'S'
 #!/bin/bash
 # stub ruff that reports any unexcluded evals/x.py

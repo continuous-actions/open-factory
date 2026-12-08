@@ -113,8 +113,8 @@ if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; the
   # keep the kit's own installed scripts out of the user's linters (exact files only: user code in scripts/ or evals/ is still checked)
   kitruff=""; kitmypy=""
   if [ "$cur" = . ]; then
-    kitruff='--extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py'
-    kitmypy="--exclude '^scripts/factory-(memory|insights|skills)\\.py\$'"
+    kitruff='--extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py'
+    kitmypy="--exclude '^scripts/factory-(memory|insights|skills|trace-eval)\\.py\$'"
   fi
   inreq() { [ -n "$reqs" ] && printf '%s\n' "$reqs" | while IFS= read -r r; do grep -qiE "^[[:space:]]*$1([[:space:]]|[<>=!~\[;#]|\$)" "$r" && echo y; done | grep -q y; }
   if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "ruff check .${kitruff:+ $kitruff}"; fi

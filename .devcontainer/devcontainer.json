@@ -1,0 +1,19 @@
+{
+  "name": "open-factory (contained agent workspace)",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "remoteUser": "vscode",
+  "runArgs": [
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges",
+    "--pids-limit=2048"
+  ],
+  "containerEnv": {
+    "OPEN_FACTORY_AUDIT": "1",
+    "OPEN_FACTORY_AUDIT_DIR": "/var/lib/open-factory/audit"
+  },
+  "mounts": [
+    "source=open-factory-audit,target=/var/lib/open-factory/audit,type=volume"
+  ]
+}

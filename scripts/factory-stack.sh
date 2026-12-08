@@ -263,8 +263,19 @@ while [ "$i" -lt "${#nm[@]}" ]; do
     echo "== ${st[$i]}: ${nm[$i]}" >&2
     if [ "${dr[$i]}" = . ]; then bash -c "${cm[$i]}" </dev/null >&2; rc=$?
     else (cd -- "./${dr[$i]}" && bash -c "${rw[$i]}" </dev/null >&2); rc=$?; fi
+    # pytest exits 5 when it collects no tests: a fresh project has none yet, so that is a note, not a failure
+    # only the built-in check, and only when no test file exists (a collection error with tests present stays a failure)
+    if [ "$rc" = 5 ] && [ "${st[$i]}" = python ] && [ "${ov[$i]}" = 0 ]; then case "${nm[$i]}" in python-pytest|python-pytest:*)
+      if ! find "./${dr[$i]}" \( -name .venv -o -name node_modules -o -name .git \) -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print 2>/dev/null | grep -q .; then
+        echo "NOTE: ${nm[$i]}: pytest collected no tests (exit 5); not a failure. Add a test to make this check meaningful." >&2; rc=0
+      fi;; esac; fi
     if [ "$rc" -ne 0 ]; then
       [ "$rc" = 127 ] && echo "FAIL: ${nm[$i]}: command or tool not found (a missing tool is a failure, not a skip)" >&2 || echo "FAIL: ${nm[$i]} exited $rc" >&2
+      case "${nm[$i]}" in
+        node-*) echo "HINT: ${nm[$i]}: if dependencies are not installed yet, run the project's install first (npm install, pnpm install, yarn install or bun install)." >&2;;
+        python-ruff*) [ "$rc" = 127 ] || echo "HINT: ${nm[$i]}: a new project often fails import sorting (I001) or formatting; try 'ruff check --fix .'." >&2;;
+        python-*) [ "$rc" = 127 ] && echo "HINT: ${nm[$i]}: install the tool (for example 'uv sync' or 'pip install' of the project's dependencies) and re-run." >&2;;
+      esac
       failed=$((failed+1))
     fi
   fi

@@ -141,7 +141,7 @@ function Test-ValidRel([string]$p) {
   foreach ($seg in $p.Split('/')) {   # also Windows spellings of .git (trailing dot or space, 8.3 short name)
     if ($seg -ieq '.git' -or $seg.StartsWith('.git.', [StringComparison]::OrdinalIgnoreCase) -or $seg.StartsWith('.git ', [StringComparison]::OrdinalIgnoreCase) -or $seg -imatch '^git~[0-9]') { return $false }
   }
-  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-publish.sh', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/safe-merge.sh') -ccontains $p) { return $true }
+  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-publish.sh', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-allowlist.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/safe-merge.sh') -ccontains $p) { return $true }
   foreach ($pre in '.agents/', '.claude/', '.codex/', '.cursor/', '.gemini/', 'rules-src/', '.github/instructions/', '.github/agents/', '.github/hooks/') { if ($p.StartsWith($pre, [StringComparison]::Ordinal)) { return $true } }
   return $false
 }
@@ -224,7 +224,7 @@ if ($Uninstall) {
     $drop = New-Object System.Collections.Generic.List[string]
     foreach ($g in $oldIgnored) {
       # local data written by the audit log and the runner stays ignored while it is on disk
-      $dir = $(if ($g -ceq '.open-factory/audit/') { '.open-factory/audit' } elseif ($g -ceq '.factory/runs/') { '.factory/runs' } else { '' })
+      $dir = $(if ($g -ceq '.open-factory/audit/') { '.open-factory/audit' } elseif ($g -ceq '.factory/runs/') { '.factory/runs' } elseif ($g -ceq '.gradle/') { '.gradle' } else { '' })
       if ($dir -and (Test-Path -LiteralPath (Join-Path $dst $dir) -PathType Container)) { Write-Host "kept $g in .gitignore: $dir still holds local data"; continue }
       $drop.Add($g)
     }
@@ -520,7 +520,7 @@ Copy-Kit 'scripts\factory-check.sh' 'scripts\factory-check.sh'
 Copy-Kit 'scripts\pr-guard-paths.sh' 'scripts\pr-guard-paths.sh'
 Copy-Kit 'scripts\factory-memory.py' 'scripts\factory-memory.py'
 foreach ($s in 'factory-insights', 'factory-skills') { Copy-Kit "scripts\$s.py" "scripts\$s.py" }
-foreach ($s in 'risk-tier', 'audit-report', 'reviewer-trust', 'factory-stack', 'factory-lanes', 'factory-run', 'safe-merge') { Copy-Kit "scripts\$s.sh" "scripts\$s.sh" }
+foreach ($s in 'risk-tier', 'audit-report', 'reviewer-trust', 'factory-stack', 'factory-allowlist', 'factory-lanes', 'factory-run', 'safe-merge') { Copy-Kit "scripts\$s.sh" "scripts\$s.sh" }
 if ($skipRust) {
   Write-Host "detected non-Rust stack ($otherStacks) and no Cargo.toml: skipping the Rust-only agents (rust-specialist, wasm-specialist) and rules (rust, wasm-core); pass --with-rust to install them"
   # scaffold .factory/stack.conf once, only if the stack script offers --init and you have none
@@ -538,7 +538,7 @@ if ($useClaude) {
   if (Test-SafeWrite '.gitignore') {
     $giExisted = Test-Path -LiteralPath (Join-Path $dst '.gitignore')
     # only the lines the installer itself adds are recorded (and removed on uninstall)
-    foreach ($g in '.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc') {
+    foreach ($g in '.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/') {
       if (Add-Line (Join-Path $dst '.gitignore') $g) {
         $script:giAdded.Add($g)
         if ($g -ceq '.claude/settings.local.json') { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
@@ -567,7 +567,7 @@ if ($Workflow) {
   if (-not $useClaude) { $warnings.Add('--workflow runs Claude Code in CI, but you did not install the claude tool: add --tool claude (CLAUDE.md, skills and hook guards) for it to work as designed.') }
   Copy-Kit '.github\workflows\factory.yml' '.github\workflows\factory.yml'
   Copy-Kit 'scripts\factory-publish.sh' 'scripts\factory-publish.sh'
-  $warnings.Add("issue-to-PR workflow installed but NOT active until you: add the ANTHROPIC_API_KEY secret, create a 'factory' label, enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', and commit scripts/factory-stack.sh (and .factory/stack.conf if you use one) to the default branch: the agent's allowed verification commands are generated from that copy's detected stack, so you do not edit --allowedTools. See docs/issue-to-pr.md in the kit.")
+  $warnings.Add("issue-to-PR workflow installed but NOT active until you: add the ANTHROPIC_API_KEY secret, create a 'factory' label, enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', and commit scripts/factory-stack.sh and scripts/factory-allowlist.sh (and .factory/stack.conf if you use one) to the default branch: the agent's allowed verification commands are generated from that copy's detected stack, so you do not edit --allowedTools. See docs/issue-to-pr.md in the kit.")
 }
 
 # Manifest: what this installer wrote (kit version, tools, content hashes), merged with what earlier runs recorded.
@@ -636,7 +636,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
   $ErrorActionPreference = $prevEap
 }
 if ($inGit) {
-  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/safe-merge.sh', '.factory/stack.conf', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
+  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-allowlist.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/safe-merge.sh', '.factory/stack.conf', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
   Write-Host "Next: commit the kit on its own (cd $dst && git add $($kitPaths -join ' ') && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 } else {
   Write-Host "Next: start your tool in $dst and describe an outcome."

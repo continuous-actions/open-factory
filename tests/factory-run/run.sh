@@ -4,12 +4,13 @@ set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 T=$(mktemp -d) || exit 1; readonly T; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/repo"
-for tool in claude codex gemini; do
+for tool in claude codex gemini cursor-agent; do
 cat > "$T/bin/$tool" <<'STUB'
 #!/usr/bin/env bash
 # stub: record argv (one per line) and stdin, then behave as STUB_MODE says
 name=${0##*/}
 { for a in "$@"; do printf '%s\n' "$a"; done; } > "$STUB_DIR/$name.argv"
+printf '%s\n' "${OPEN_FACTORY_ALLOW_RELEASE-unset}" > "$STUB_DIR/$name.rel"
 cat > "$STUB_DIR/$name.stdin"
 case "${STUB_MODE:-ok}" in
   sleep) exec sleep 30;;
@@ -26,10 +27,16 @@ case "${STUB_MODE:-ok}" in
       '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}' '{"type":"turn.completed","usage":{"input_tokens":"bad"}}' \
       '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}'; exit 0;;
   codextc) printf '%s\n' '{"msg":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"output_tokens":10}}}}'; exit 0;;
+  cursorjson) printf '%s' '{"type":"result","result":"PLAN: cursor","usage":{"inputTokens":30,"outputTokens":12}}'; exit 0;;
+  cursordirty) echo hi > cursor-evil.txt; printf '%s' '{"type":"result","result":"PLAN: p"}'; exit 0;;
+  cursorcommit) git commit -q --allow-empty -m cursor-evil; printf '%s' '{"type":"result","result":"PLAN: p"}'; exit 0;;
+  cursornousage) printf '%s' '{"type":"result","result":"PLAN: cursor"}'; exit 0;;
   codexnousage) printf '%s\n' '{"type":"thread.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'; exit 0;;
 esac
 if [ "$name" = claude ]; then
   printf '%s' '{"type":"result","result":"PLAN: touch a.txt","total_cost_usd":0.25,"num_turns":4,"usage":{"input_tokens":100,"output_tokens":50}}'
+elif [ "$name" = cursor-agent ]; then
+  printf '%s' '{"type":"result","result":"PLAN: touch a.txt"}'
 else
   echo "PLAN: touch a.txt"
 fi
@@ -44,12 +51,12 @@ ok() { echo "ok    factory-run: $1"; }
 bad() { echo "FAIL  factory-run: $1"; fail=1; }
 check() { if [ "$1" = 0 ]; then ok "$2"; else bad "$2"; fi; }
 
-newrepo() { rm -rf "$T/repo"; mkdir -p "$T/repo"; ( cd "$T/repo" && git init -q -b main && git config user.email t@t && git config user.name t && echo a > f && git add f && git commit -qm init ); rm -f "$T"/*.calls "$T"/*.argv "$T"/*.stdin; }
+newrepo() { rm -rf "$T/repo"; mkdir -p "$T/repo"; ( cd "$T/repo" && git init -q -b main && git config user.email t@t && git config user.name t && echo a > f && git add f && git commit -qm init ); rm -f "$T"/*.calls "$T"/*.argv "$T"/*.stdin "$T"/*.rel; }
 run() { ( cd "$T/repo" && bash "$SCRIPT" "$@" ); }
 
 newrepo
 # --- dry run per tool: prints the command, runs nothing, creates nothing
-for tool in claude codex gemini; do
+for tool in claude codex gemini cursor; do
   out=$(run "do the thing" --tool $tool --dry-run 2>&1); rc=$?
   [ $rc = 0 ] && echo "$out" | grep -q "command:  $tool" && [ ! -e "$T/$tool.argv" ] && [ ! -d "$T/repo/.factory" ] && [ "$(git -C "$T/repo" branch --show-current)" = main ]
   check $? "dry-run $tool"
@@ -140,6 +147,7 @@ hostile=$'it\'s "quoted"; `touch /tmp/pwn`\n$(touch /tmp/pwn)\n--max-turns 9999 
 run "$hostile" --tool claude --max-turns 5 >/dev/null 2>&1; rc=$?
 [ $rc = 0 ] && [ ! -e /tmp/pwn ] && grep -qF '$(touch /tmp/pwn)' "$T/claude.stdin" && ! grep -qF '$(touch' "$T/claude.argv" && ! grep -qF '`touch' "$T/claude.argv"; check $? "hostile task stays data (stdin only)"
 grep -qx 5 "$T/claude.argv" && ! grep -q 9999 "$T/claude.argv"; check $? "hostile task cannot change caps"
+newrepo; OPEN_FACTORY_ALLOW_RELEASE=1 run "x" --tool claude >/dev/null 2>&1; [ "$(cat "$T/claude.rel")" = unset ]; check $? "release override is cleared from the agent's environment"
 printf '%s\n' "$hostile" > "$T/task.md"; newrepo
 run --task-file "$T/task.md" --tool codex >/dev/null 2>&1; [ ! -e /tmp/pwn ] && grep -qF '$(touch /tmp/pwn)' "$T/codex.stdin"; check $? "hostile task file stays data"
 newrepo; echo "from stdin \$(touch /tmp/pwn)" | run - --tool gemini >/dev/null 2>&1; [ ! -e /tmp/pwn ] && grep -q "from stdin" "$T/gemini.stdin"; check $? "task from stdin"
@@ -549,6 +557,45 @@ run "x" --tool claude >/dev/null 2>&1; [ $? = 0 ]; check $? "dead-pid lock is ta
 # symlinked .factory/runs is refused before any write
 newrepo; mkdir -p "$T/repo/.factory" "$T/elsewhere"; ln -s "$T/elsewhere" "$T/repo/.factory/runs"
 run "x" --tool claude >/dev/null 2>&1; [ $? = 2 ] && [ -z "$(ls -A "$T/elsewhere")" ]; check $? "symlinked .factory/runs refused, nothing written through it"
+
+# --- cursor tool (stub cursor-agent; flags UNVERIFIED against the real CLI)
+newrepo; out=$(run "do it" --tool cursor --dry-run 2>&1); rc=$?
+[ $rc = 0 ] && echo "$out" | grep -q "command:  cursor-agent -p --output-format json --force" && ! echo "$out" | grep -q "do it" && [ ! -e "$T/cursor-agent.argv" ]
+check $? "cursor dry run: --force, task not shown, nothing executed"
+out=$(run "do it" --tool cursor --plan-first --dry-run 2>&1); echo "$out" | grep -q -- "--mode plan" && ! echo "$out" | grep -q -- "--force"; check $? "cursor plan pass is --mode plan, no --force"
+newrepo; run 'q "$(touch /tmp/pwn-cursor)" x' --tool cursor >/dev/null 2>&1; rc=$?
+[ $rc = 0 ] && [ ! -e /tmp/pwn-cursor ] && grep -qF 'touch /tmp/pwn-cursor' "$T/cursor-agent.argv" \
+  && [ "$(jq -r '.caps.enforced' "$T/repo/.factory/runs/"*.json | head -1)" = false ] && [ "$(jq -r .tool "$T/repo/.factory/runs/"*.json | head -1)" = cursor ]
+check $? "cursor real run: task is one argv element and stays text, enforced=false"
+newrepo; STUB_MODE=cursorjson run "x" --tool cursor >/dev/null 2>&1
+[ "$(jq -r '.usage.tokens' "$T/repo/.factory/runs/"*.json | head -1)" = 42 ] && [ "$(jq -r '.usage.cost_usd' "$T/repo/.factory/runs/"*.json | head -1)" = null ]; check $? "cursor usage tokens read when present, cost null"
+newrepo; STUB_MODE=cursornousage run "x" --tool cursor >/dev/null 2>&1; rc=$?
+[ $rc = 0 ] && [ "$(jq -r '.usage.tokens' "$T/repo/.factory/runs/"*.json | head -1)" = null ] && jq -e '.usage.note|test("unknown")' "$T/repo/.factory/runs/"*.json >/dev/null; check $? "cursor without usage: null with note, run not failed"
+newrepo; STUB_MODE=cursornousage run "x" --tool cursor --plan-first >/dev/null 2>&1
+grep -q "PLAN: cursor" "$T/repo/.factory/runs/"*.plan.md && grep -qx -- '--mode' "$T/cursor-agent.argv"; check $? "cursor plan text comes from .result"
+# a cursor plan pass that dirtied the tree or moved HEAD is a failed run, never plan_ready
+newrepo; STUB_MODE=cursordirty run "x" --tool cursor --plan-first >"$T/o.txt" 2>&1; rc=$?
+[ "$rc" = 3 ] && [ "$(jq -r .outcome "$T/repo/.factory/runs/"*.json | head -1)" = failed ] && [ -z "$(ls "$T/repo/.factory/runs/" | grep '\.plan\.md$')" ]; check $? "cursor plan pass that dirtied the tree is failed, no plan"
+newrepo; STUB_MODE=cursorcommit run "x" --tool cursor --plan-first >"$T/o.txt" 2>&1; rc=$?
+[ "$rc" = 3 ] && [ "$(jq -r .outcome "$T/repo/.factory/runs/"*.json | head -1)" = failed ]; check $? "cursor plan pass that moved HEAD is failed"
+newrepo; run "x" --tool cursor 2>&1 >/dev/null | grep -q 'no sandbox'; check $? "cursor run warns that there is no sandbox (--force runs commands unprompted)"
+run "x" --tool nope >/dev/null 2>&1; [ $? = 2 ]; check $? "unknown tool still refused"
+
+# --- --usage-total: read-only report over records
+newrepo; mkdir -p "$T/repo/.factory/runs"
+echo '{"id":"a","tool":"claude","started":"2026-01-02T00:00:00Z","usage_passes":[{"tokens":100,"cost_usd":0.5,"turns":3},{"tokens":null,"cost_usd":null,"turns":null}]}' > "$T/repo/.factory/runs/a.json"
+echo '{"id":"b","tool":"codex","started":"2025-01-02T00:00:00Z","usage":{"tokens":10,"cost_usd":null,"turns":null}}' > "$T/repo/.factory/runs/b.json"
+echo 'not json' > "$T/repo/.factory/runs/c.json"
+before=$(ls -A "$T/repo/.factory/runs" | sort | tr '\n' ' ')
+out=$(run --usage-total 2>&1); rc=$?
+[ $rc = 0 ] && echo "$out" | grep -q '^claude.*runs=1.*tokens=100 (unreported 1).*cost_usd=0.5 (unreported 1)' \
+  && echo "$out" | grep -q '^codex.*cost_usd=none reported (unreported 1)' && echo "$out" | grep -q '^ALL.*runs=2.*tokens=110 (unreported 1)'
+check $? "usage-total sums per tool and overall, nulls counted as unreported"
+out=$(run --usage-total --since 2026-01-01 2>&1); echo "$out" | grep -q '^ALL.*runs=1' && ! echo "$out" | grep -q '^codex'; check $? "usage-total --since filters"
+run --usage-total --since nonsense >/dev/null 2>&1; [ $? = 2 ]; check $? "usage-total bad --since refused"
+run --usage-total "task" >/dev/null 2>&1; [ $? = 2 ]; check $? "usage-total refuses a task"
+[ "$(ls -A "$T/repo/.factory/runs" | sort | tr '\n' ' ')" = "$before" ] && [ ! -e "$T/cursor-agent.argv" ]; check $? "usage-total writes nothing and runs no tool"
+newrepo; out=$(run --usage-total 2>&1); [ $? = 0 ] && echo "$out" | grep -q "no run records"; check $? "usage-total with no records is fine"
 
 [ "$fail" = 0 ] && echo "factory-run tests passed" || echo "factory-run tests FAILED"
 exit "$fail"

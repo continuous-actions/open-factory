@@ -1,0 +1,3 @@
+{"tool":"Write","file_path":"n.rs"}
+{"tool":"Edit","file_path":"n.rs"}
+{"tool":"Bash","command":"cargo test","exit_code":0}

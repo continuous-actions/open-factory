@@ -1,6 +1,6 @@
 # Roadmap: beyond code repos
 
-Status: **planned, not built.** Today Open Factory is a kit for Rust and WASM code repositories. This page describes where it is going, what would stay the same and what has to be solved first. Nothing here is a commitment to a date.
+Status: **planned, mostly not built.** Today Open Factory is a kit for code repositories (Rust, TypeScript, Python, Go, Java). Two pieces exist: `scripts/factory-docs.sh` (Markdown lint when `markdownlint` is installed, plus a relative link and anchor check) and `.claude/hooks/connector-guard.sh` (blocks connector tools whose names send, publish, delete, cancel or share, unless a human starts the session with `OPEN_FACTORY_ALLOW_RELEASE=1` (turns all release blocking off) or lists single tools in `OPEN_FACTORY_ALLOW_TOOLS`; Claude Code only and name-based, so catch-all tools such as `run_action` or `execute_sql` pass; it is a safety net and not a permission model). This page describes where it is going, what would stay the same and what has to be solved first. Nothing here is a commitment to a date.
 
 ## Idea
 
@@ -31,7 +31,7 @@ The factory loop is not specific to code: take a request, investigate, delegate 
 - **Three permission levels.** *Read*; *draft* (write to a staging area that is not visible outside the workspace); *release* (send, publish, or change anything customer-visible). Draft and release are off by default.
 - **Release is human-initiated.** Release happens through a manual, user-invoked skill, following the `land-pr` pattern. There are no standing rules that release automatically.
 - **The manifest is permission config.** It is owned by a human and guarded like tool settings: the agent never edits it. Scopes are enforced with tool permissions and deny rules on connector write tools, not with prose.
-- **New guards.** Today's guards cover `.env` paths, secret-looking writes and Rust code, and none sees connector calls. Zero-exception rules for non-code work (no release, no write outside scope) need new guards, verified in live sessions. Pilots would run on Claude Code only until the other tools' hooks are verified live.
+- **New guards.** Today's guards cover `.env` paths, secret-looking writes and Rust code, and the connector guard above is the first that sees connector calls. Zero-exception rules for non-code work (no release, no write outside scope) need new guards, verified in live sessions. Pilots would run on Claude Code only until the other tools' hooks are verified live.
 - **Checks instead of a test suite.** Mechanical checks per type: link and reference checks, numeric reconciliation against source sheets, redaction scans. Duplicate and staleness findings are reviewer judgment.
 - **Records without git.** Each run keeps a log of IDs and URLs (with tokens and query strings removed) for sources read, changes proposed and checks run, not their content, so customer data does not end up in logs.
 

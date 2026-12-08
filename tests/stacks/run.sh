@@ -368,7 +368,10 @@ p=$(newproj kb); mkdir "$p/scripts"; printf '#!/bin/bash\necho docs-ran >> "%s/d
 out=$(cd "$p" && stack --list); eq kb-list "$out" "$(printf 'docs\tdocs-links\tbash scripts/factory-docs.sh')"
 (cd "$p" && stack --run >/dev/null 2>&1); eq kb-run $? 0; has kb-ran "$(cat "$tmp/docslog")" docs-ran
 echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; case "$(cd "$p" && stack --list)" in *docs-links*) bad kb-with-node;; *) ok;; esac
-rm "$p/package.json" "$p/README.md"; eq kb-no-md "$(cd "$p" && stack --list)" ""
+rm "$p/package.json"; mkdir -p "$p/a/b/c/d"; echo '{}' > "$p/a/b/c/d/package.json"; eq kb-deep-manifest "$(cd "$p" && stack --list)" ""
+rm -r "$p/a"; echo x > "$p/tool.rb"; touch "$p/Cargo.toml"; eq kb-cargo-norust "$(cd "$p" && stack --list --no-rust)" ""; rm "$p/Cargo.toml"; eq kb-ruby "$(cd "$p" && stack --list)" ""; rm "$p/tool.rb"
+mkdir -p "$p/.factory"; echo 'mine=true' > "$p/.factory/stack.conf"; has kb-conf "$(cd "$p" && stack --list)" "mine"; case "$(cd "$p" && stack --list)" in *docs-links*) bad kb-conf-docs;; *) ok;; esac; rm -r "$p/.factory"
+rm "$p/README.md"; eq kb-no-md "$(cd "$p" && stack --list)" ""
 
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

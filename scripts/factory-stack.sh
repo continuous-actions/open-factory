@@ -207,10 +207,6 @@ if [ "$capped" -gt 0 ]; then
   echo "factory-stack: WARNING more than 12 projects found; $capped not checked (add them to .factory/stack.conf)" >&2; incomplete=1
 fi
 
-# Markdown-only repo (a knowledge base or docs): no other stack detected, but the kit's docs checker is installed and .md files exist
-if [ "${#nm[@]}" -eq 0 ] && mfok scripts/factory-docs.sh && [ -n "$(find . -maxdepth 4 \( -name .git -o -name node_modules -o -name vendor \) -prune -o -type f -name '*.md' -print 2>/dev/null | head -n 1)" ]; then
-  cur=.; add docs docs-links 'bash scripts/factory-docs.sh' 1
-fi
 
 # Owner overrides: .factory/stack.conf (or --config PATH), `name=command`, `#` comments. A known name replaces that check; a new name adds one.
 if [ -f "$conf" ]; then
@@ -254,6 +250,18 @@ while [ "$i" -lt "${#nm[@]}" ]; do
   fi
   i=$((i+1))
 done
+
+# Markdown-only repo (a knowledge base or docs): nothing else detected (counting rows hidden by --no-rust and stack.conf rows),
+# no Cargo.toml, no manifest or source file at any depth (the kit's own files do not count), the kit's docs checker is installed
+# and .md files exist
+if [ "${#nm[@]}" -eq 0 ] && [ "$norust" = 0 -o ! -e Cargo.toml ] && mfok scripts/factory-docs.sh; then
+  skipd='-name .git -o -name node_modules -o -name vendor -o -name target -o -name .venv -o -name dist -o -name build -o -name .claude -o -name .agents -o -name .codex -o -name .cursor -o -name .gemini -o -name .factory -o -name .open-factory -o -name .github'
+  # shellcheck disable=SC2086
+  if [ -z "$(find . \( $skipd \) -prune -o -type f \( -name Cargo.toml -o -name package.json -o -name 'pyproject.toml' -o -name 'requirements*.txt' -o -name setup.py -o -name setup.cfg -o -name go.mod -o -name pom.xml -o -name 'build.gradle*' -o -name Gemfile -o -name composer.json -o -name '*.csproj' -o -name '*.sln' -o -name Makefile -o -name '*.py' -o -name '*.js' -o -name '*.ts' -o -name '*.go' -o -name '*.rs' -o -name '*.java' -o -name '*.kt' -o -name '*.rb' -o -name '*.cs' -o -name '*.c' -o -name '*.cpp' -o -name '*.php' -o -name '*.swift' \) -print 2>/dev/null | head -n 1)" ] \
+     && [ -n "$(find . \( $skipd \) -prune -o -type f -name '*.md' -print 2>/dev/null | head -n 1)" ]; then
+    cur=.; add docs docs-links 'bash scripts/factory-docs.sh' 1
+  fi
+fi
 
 i=0; total=0; failed=0
 while [ "$i" -lt "${#nm[@]}" ]; do

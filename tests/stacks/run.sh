@@ -131,7 +131,7 @@ p=$(newproj uvroot); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]
 out=$(cd "$p" && stack --list)
 has uv-ruff "$out" "python-ruff	uv run --frozen ruff check . --extend-exclude"; has uv-mypy "$out" "python-mypy	uv run --frozen mypy . --exclude"; has uv-pytest "$out" "python-pytest	uv run --frozen pytest"
 p=$(newproj uvtool); printf '[tool.uv]\ndev-dependencies=[]\n[tool.ruff]\n' > "$p/pyproject.toml"
-eq uv-toolsec "$(cd "$p" && stack --list | cut -f3)" "uv run --frozen ruff check . --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py"
+eq uv-toolsec "$(cd "$p" && stack --list | cut -f3)" "uv run --frozen ruff check . --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py"
 p=$(newproj uvws); : > "$p/uv.lock"; mkdir -p "$p/services/api" "$p/plain"; printf '[tool.ruff]\n' > "$p/services/api/pyproject.toml"
 out=$(cd "$p" && stack --list); has uv-member "$out" "python-ruff:services/api	cd services/api && uv run --frozen ruff check ."
 p=$(newproj nouv); mkdir -p "$p/svc"; printf '[tool.ruff]\n' > "$p/svc/pyproject.toml"

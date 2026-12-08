@@ -39,6 +39,13 @@ in=$(cat)
 active=$(printf '%s' "$in" | jq -r '.stop_hook_active // false' 2>/dev/null)
 cd "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null || exit 0
 proj=$PWD
+# State directory (retry counter, once-only notes, last unnamed failure), private to this user.
+od="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/open-factory-$(id -u 2>/dev/null || echo 0)"
+mkdir -m 700 "$od" 2>/dev/null || true
+if [ -d "$od" ] && [ ! -L "$od" ] && [ -O "$od" ]; then pk=$(printf '%s' "$proj" | cksum | cut -d' ' -f1); else od=""; pk=""; fi
+once() { # once <key>: true the first time for this project (and records it); true always when there is no state directory
+  [ -n "$od" ] || return 0
+  local m="$od/once-$pk-$1"; [ -e "$m" ] && return 1; : > "$m" 2>/dev/null; return 0; }
 command -v git >/dev/null || exit 0
 export GIT_NO_REPLACE_OBJECTS=1   # refs/replace cannot swap the reviewed blobs or the merge-base
 # Every git call runs from the repo top, so paths in and out of git are top-relative whatever the project dir is.
@@ -80,7 +87,7 @@ stackfile() { # stackfile <path>: set st to the stack (node, python, go, java) a
     *.go|go.mod) st=go;;
     *.java|*.kt|*.kts|*.groovy|pom.xml) st=java;;
   esac; }
-headnote="no default branch to compare with (no origin/HEAD, origin/main or origin/master, and no local main or master other than the current branch), so the stack check ran the copy of scripts/factory-stack.sh committed at HEAD with built-in detection only (custom .factory/stack.conf rows ignored): weaker tamper protection than a reviewed default-branch copy, and only uncommitted changes are checked. "
+headnote="no default branch to compare with, so the stack check ran the scripts/factory-stack.sh and .factory/stack.conf committed at HEAD (only uncommitted changes are checked; weaker than an origin default branch: add an origin for strong protection). "
 # headcommitted: in the HEAD-copy mode, did the last commit touch stack source? Then a stop with nothing (stack-related)
 # uncommitted is reported, not silent: the committed changes were never checked.
 headcommitted() {
@@ -90,6 +97,7 @@ headcommitted() {
   while IFS= read -r -d '' f; do
     stackfile "$f"
     if [ -n "$st" ]; then
+      once "head-$(T rev-parse HEAD 2>/dev/null)" || return 0   # tell the user once per commit, not at every stop
       report "${headnote}The last commit (${f}, ...) changed stack source that this check never saw; run bash scripts/factory-stack.sh --run --quick --no-rust yourself and report the result."
     fi
   done < <(T diff-tree --no-commit-id --name-only -r -z --root HEAD 2>/dev/null)
@@ -134,7 +142,7 @@ smode=$(mode_at "$base" "$S")
 note=""
 if [ "$headonly" = 1 ]; then note=$headnote
 elif [ "$localbase" = 1 ]; then
-  note="no origin, so the stack check compared with the local $deflabel branch and ran its copy of scripts/factory-stack.sh with built-in detection only (custom .factory/stack.conf rows ignored): weaker tamper protection, because a local branch can be moved (git branch -f $deflabel HEAD). Add an origin, or deny writes to .git/refs and .factory in the sandbox, for strong protection. "
+  note="no origin, so the stack check compared with the local $deflabel branch (weaker than an origin default branch, because a local branch can be moved; custom .factory/stack.conf rows are ignored; add an origin for strong protection). "
 fi
 case "$smode" in
   100644|100755) ;;
@@ -150,17 +158,20 @@ T show "$base:$S" > "$priv/factory-stack.sh" 2>/dev/null || report "stack check 
 # The base copy of .factory/stack.conf (an empty file when the base has none) goes to --config, so the working tree's
 # stack.conf is never read: editing, adding or deleting it on the branch changes nothing until it is merged.
 cmode=$(mode_at "$base" "$C")
-[ "$localbase" = 1 ] && cmode=''   # no origin: a movable local base, so its custom rows are not trusted (empty --config)
+# Custom rows are trusted from a base that is the HEAD commit itself (local-only main: the same copy that supplies the script, so
+# no weaker than it). With a movable local base on another branch they are ignored, because that base can be moved.
+[ "$localbase" = 1 ] && [ "$headonly" = 0 ] && cmode=''
 case "$cmode" in
   '') : > "$priv/stack.conf" || report "stack check not run: could not write the private config copy.";;
   100644|100755) T show "$base:$C" > "$priv/stack.conf" 2>/dev/null || report "stack check not run: could not extract .factory/stack.conf from ${base:0:12}.";;
   *) report "stack check not run: .factory/stack.conf on the default branch is not a regular file (mode $cmode).";;
 esac
+nn() { once weak-base && printf '%s' "$note"; }   # the weaker-protection note: shown once per project, and never on a quiet pass
 FS=(bash "$priv/factory-stack.sh" --quick --no-rust --config "$priv/stack.conf")
 
 # Only run when factory-stack.sh detects one of those stacks (or the owner added custom checks in stack.conf).
 list=$("${FS[@]}" --list 2>/dev/null </dev/null) ||
-  report "${note}scripts/factory-stack.sh --list (the default branch copy, with its .factory/stack.conf) failed, so the Stop-time stack check did not run; run it by hand to see why (a default-branch copy older than the --config option fails here: update it)."
+  report "$(nn)scripts/factory-stack.sh --list (the default branch copy, with its .factory/stack.conf) failed, so the Stop-time stack check did not run; run it by hand to see why (a default-branch copy older than the --config option fails here: update it)."
 hit=0; subs=()
 while IFS=$'\t' read -r st nm _; do
   [ -n "$st" ] || continue
@@ -172,9 +183,7 @@ EOF
 [ "$hit" = 1 ] || exit 0
 
 # Retry bound, same scheme as fmt-check.sh (own counter file, so the two hooks never cut each other short).
-od="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/open-factory-$(id -u 2>/dev/null || echo 0)"
-mkdir -m 700 "$od" 2>/dev/null || true
-if [ -d "$od" ] && [ ! -L "$od" ] && [ -O "$od" ]; then cnt="$od/stack-$(printf '%s' "$proj" | cksum | cut -d' ' -f1)"; else cnt=""; fi
+if [ -n "$od" ]; then cnt="$od/stack-$pk"; else cnt=""; fi
 n=0; [ -n "$cnt" ] && [ -f "$cnt" ] && [ ! -L "$cnt" ] && n=$(cat "$cnt" 2>/dev/null)
 case "$n" in ''|*[!0-9]*) n=0;; esac
 [ "$active" = "true" ] || { n=0; [ -n "$cnt" ] && rm -f "$cnt"; }
@@ -203,9 +212,9 @@ wait "$pid"; rc=$?
 # Timed out: the group leader died of TERM, but a child that ignores TERM may live on, so let the watchdog send KILL.
 if [ -e "$priv/timedout" ]; then wait "$wd" 2>/dev/null; else kill -TERM "$wd" 2>/dev/null; wait "$wd" 2>/dev/null; fi
 if [ -e "$priv/timedout" ]; then
-  report "${note}stack checks (factory-stack.sh --run --quick) exceeded ${tmo}s and were stopped; not enforced. Run them yourself and report the result, or raise OPEN_FACTORY_STOP_TIMEOUT."
+  report "$(nn)stack checks (factory-stack.sh --run --quick) exceeded ${tmo}s and were stopped; not enforced. Run them yourself and report the result, or raise OPEN_FACTORY_STOP_TIMEOUT."
 fi
-if [ "$rc" = 0 ]; then [ -n "$cnt" ] && rm -f "$cnt"; [ -n "$note" ] && report "$note"; exit 0; fi
+if [ "$rc" = 0 ]; then [ -n "$cnt" ] && rm -f "$cnt"; [ -n "$od" ] && rm -f "$od/seen-$pk"; exit 0; fi
 fails=$(grep '^FAIL:' "$out" 2>/dev/null)
 
 # Diff scope: block only when the output names a changed file, as a whole path (relative to the repo top, the
@@ -245,17 +254,31 @@ for f in "${changed[@]}"; do
     done;;
   esac
 done
+# An old failure must not hide a new one. When the output names none of the changed files, compare it with the output
+# of the last such run (kept per project): lines that were not there before (timings aside) are new failure output, so
+# that is treated as a failure of this change and blocks, showing only the new lines. The first sight of a failure is
+# reported and remembered; an identical repeat stays a non-blocking report.
+if [ -z "$hitf" ] && [ -n "$od" ]; then
+  seen="$od/seen-$pk"
+  if [ -f "$seen" ] && [ ! -L "$seen" ]; then
+    newl=$(grep -v -x -F -f "$seen" "$out" 2>/dev/null | grep -Ev '^[[:space:]]*$|^== |[0-9.]+ ?(ms|s|sec|seconds?)\b|^(Time|Duration|Done in)' | head -n 20)
+    [ -n "$newl" ] && hitf="new failure output (nothing in the changed files is named)"
+  fi
+  [ -n "$hitf" ] || { [ -L "$seen" ] && rm -f "$seen"; sort -u "$out" > "$seen" 2>/dev/null; }
+fi
 if [ -z "$hitf" ]; then
   [ -n "$cnt" ] && rm -f "$cnt"
-  report "${note}stack checks fail, but the output names none of the files you changed, so the stop is not blocked (an older problem or a missing tool). ${fails:+$(printf '%s\n' "$fails" | head -n 10 | tr '\n' ' ')}Run bash scripts/factory-stack.sh --run --quick --no-rust to see it."
+  report "$(nn)stack checks fail, but the output names none of the files you changed, so the stop is not blocked (an older problem or a missing tool). ${fails:+$(printf '%s\n' "$fails" | head -n 10 | tr '\n' ' ')}Run bash scripts/factory-stack.sh --run --quick --no-rust to see it."
 fi
 # Count this block. On a retry, a count that cannot be written could block forever, so let the agent stop instead.
 if ! { [ -n "$cnt" ] && [ ! -L "$cnt" ] && { echo $((n + 1)) > "$cnt"; } 2>/dev/null; }; then
   [ "$active" = "true" ] && report "stack checks failed on files you changed (first: $hitf), but the retry counter could not be written, so the stop is not blocked. Report the failure to the user."
 fi
 {
-  echo "stack checks failed on files you changed (first: $hitf), from bash scripts/factory-stack.sh --run --quick --no-rust. ${note}Fix these, then stop again:"
-  [ -n "$fails" ] && printf '%s\n--- last 40 lines ---\n' "$fails"
+  echo "stack checks failed on files you changed (first: $hitf), from bash scripts/factory-stack.sh --run --quick --no-rust. $(nn)Fix these, then stop again:"
+  [ -n "$fails" ] && printf '%s\n' "$fails"
+  [ -n "${newl:-}" ] && printf -- '--- new since the last check (an earlier failure elsewhere does not excuse these) ---\n%s\n' "$newl"
+  printf -- '--- last 40 lines ---\n'
   tail -n 40 "$out"
 } >&2
 exit 2

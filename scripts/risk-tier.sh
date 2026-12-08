@@ -30,6 +30,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+NL=$'\n'
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 san() { printf '%s' "$1" | tr '\000-\037\177' '?'; }
 # MIRROR of protected_why in scripts/pr-guard-paths.sh (that script cannot be sourced: it runs on load).
@@ -56,21 +57,42 @@ name_t3() {
     */.claude*|.claude*|*/skills/*|skills/*|*/agents/*|agents/*|*/hooks/*|hooks/*|*settings*.json|*safe-merge*|*land-pr*|*pr-guard*|*risk-tier*|*reviewer-trust*|.open-factory/*|*/.open-factory/*|*/agents.md|*/claude.md|agents.md|claude.md|*/copilot-instructions.md) echo "agent, skill, hook, settings, instruction or review-control path"; return;; esac
 }
 
-# Optional repo override: only ever raises. Malformed lines are ignored.
-ov_t=(); ov_g=()
+# Optional repo override: only ever raises. Every non-comment line must be `T2|T3 <glob>` or `preset <name> T2|T3`
+# (tier words in any case); any other line fails closed (T3 + NEXT): an owner who wrote a rule must not silently lose it.
+PRESETS="customer-text payments migrations infra supply-chain"
+ov_t=(); ov_g=(); pr_n=(); pr_t=(); ov_err="" ln=0 conf_read=0
 top=$(git rev-parse --show-toplevel 2>/dev/null || true)
 conf="${top:-.}/.open-factory/risk-tiers.conf"
 if [ -f "$conf" ] && [ ! -L "$conf" ]; then
+  conf_read=1
   while IFS= read -r line || [ -n "$line" ]; do
+    ln=$((ln+1))
     line=${line%$'\r'}
-    case "$line" in ""|"#"*) continue;; esac
+    [ "$ln" = 1 ] && line=${line#$'\357\273\277'}   # UTF-8 BOM
+    case "$line" in "#"*) continue;; esac
     set -f
     # shellcheck disable=SC2086  # deliberate word splitting of the config line, with globbing off (set -f)
     set -- $line
     set +f
-    [ $# -eq 2 ] || continue
-    case "$1" in T2|T3) ;; *) continue;; esac
-    ov_t+=("${1#T}"); ov_g+=("$(lower "$2")")
+    [ $# -eq 0 ] && continue
+    case "$1" in "#"*) continue;; esac
+    [ -n "$ov_err" ] && continue
+    w1=$(lower "$1"); tw=""
+    if [ "$w1" = preset ]; then
+      pn=$(lower "${2:-}"); tw=$(lower "${3:-}")
+      case " $PRESETS " in *" $pn "*) ;; *) pn="";; esac
+      if [ $# -eq 3 ] && [ -n "$pn" ] && { [ "$tw" = t2 ] || [ "$tw" = t3 ]; }; then
+        pr_n+=("$pn"); pr_t+=("${tw#t}")
+      else
+        ov_err="line $ln of .open-factory/risk-tiers.conf is not a known preset ($(san "$line"))"
+      fi
+      continue
+    fi
+    if [ $# -eq 2 ] && { [ "$w1" = t2 ] || [ "$w1" = t3 ]; }; then
+      ov_t+=("${w1#t}"); ov_g+=("$(lower "$2")")
+    else
+      ov_err="line $ln of .open-factory/risk-tiers.conf is not a T2|T3 glob override or a preset ($(san "$line"))"
+    fi
   done <"$conf"
 fi
 
@@ -137,9 +159,10 @@ raise() { [ "$1" -gt "$TIER" ] && TIER=$1; }
 # classify <path> <status> <oldmode> <newmode>: sets C (0-3) and CW (reasons, newline separated)
 C=1 CW=""
 classify() {
-  local p=$1 st=$2 om=$3 nm=$4 lc t=1 why="" w i g
+  local p=$1 st=$2 om=$3 nm=$4 lc t=1 why="" w i g cats=" "
   lc=$(lower "$p")
-  r() { [ "$1" -gt "$t" ] && t=$1; case "$why" in *"$2"*) ;; *) why="$why${why:+$'\n'}$2";; esac; }
+  # why: one "<tier> <reason>" line per trigger; record keeps only the lines at the file's final tier
+  r() { [ "$1" -gt "$t" ] && t=$1; case "$NL$why$NL" in *"$NL$1 $2$NL"*) ;; *) why="$why${why:+$'\n'}$1 $2";; esac; }
   # hostile names
   case "$p" in
     "") C=0; CW=""; return;;
@@ -157,12 +180,33 @@ classify() {
   # T3: factory guard paths (mirrors pr-guard-paths.sh), then names that say secrets, auth, review control
   w=$(name_t3 "$lc"); [ -n "$w" ] && r 3 "$w"
   [ -n "$ALIASES" ] && alias_hit "$lc" && r 3 "target of a symlink at a T3 path"
-  # T2: sensitive build, dependency, release, API and config surface
+  local bn=${lc##*/}
+  # supply chain (category supply-chain), any depth. T3: build-tool wrappers, package-manager binaries and plugins, and
+  # dependency verification metadata: they execute (or decide what executes) on every dev and CI machine.
+  case "/$lc" in
+    */gradlew|*/gradlew.bat|*/gradle/wrapper/*|*/gradle-wrapper.jar|*/gradle-wrapper.properties|*/mvnw|*/mvnw.cmd|*/.mvn/*|\
+    */gradle/verification-metadata.xml|*/gradle/verification-keyring*|*/verification-metadata.xml|*/.yarn/releases/*|*/.yarn/plugins/*|*/.pnpmfile.cjs) \
+      r 3 "supply chain: build-tool wrapper or dependency verification metadata (runs on every dev and CI machine)"; cats="$cats supply-chain ";;
+    */.yarnrc|*/.yarnrc.yml|*/.yarnrc.yaml|*/.npmrc) \
+      r 3 "supply chain: package-manager config can point the build at arbitrary code (yarnPath, pnpmfile, node-options, script-shell)"; cats="$cats supply-chain ";;
+    */cargo.lock|*/package-lock.json|*/npm-shrinkwrap.json|*/yarn.lock|*/pnpm-lock.yaml|*/go.sum|*/go.work.sum|*/poetry.lock|*/pipfile.lock|*/uv.lock|*/pdm.lock|\
+    */gemfile.lock|*/composer.lock|*/bun.lockb|*/bun.lock|*/gradle.lockfile|*.lockfile|*/gradle/dependency-locks/*|*/flake.lock|*/package.resolved|*/podfile.lock|\
+    */mix.lock|*/pubspec.lock|*/packages.lock.json|*/libs.versions.toml|*/gradle/*.versions.toml|*/vendor/*|*/settings.gradle|*/settings.gradle.kts) \
+      r 2 "supply chain: lockfile, vendored dependency, version catalog or build settings"; cats="$cats supply-chain ";;
+    */cargo.toml|*/package.json|*/go.mod|*/go.work|*requirements*.txt|*/pyproject.toml|*/pipfile|*/gemfile|*/composer.json|*/.yarnrc*|*/cargo.toml.orig) \
+      r 2 "supply chain: dependency manifest or registry config"; cats="$cats supply-chain ";;
+    */pom.xml|*/build.gradle|*/build.gradle.kts|*/setup.py|*/buildsrc/*|*/build-logic/*) \
+      r 2 "supply chain: build file that declares dependencies and runs build plugins"; cats="$cats supply-chain ";;
+  esac
+  # request gates: web middleware runs before every matched request (an *auth* path is already T3 by name)
+  case "$bn" in
+    middleware.[jt]s|middleware.[jt]sx|middleware.[cm][jt]s|_middleware.[jt]s|_middleware.[jt]sx|proxy.[jt]s|proxy.[cm][jt]s) r 2 "request gate: web middleware runs before every matched request";;
+    next.config.*) r 2 "request gate: Next.js config (headers, redirects, rewrites)";;
+  esac
+  # T2: sensitive build, release, API and config surface
   # shellcheck disable=SC2221,SC2222  # harmless overlap: */tsconfig*.json is covered by *config*.json, same arm and result; arms mirror pr-guard-paths.sh, so not reordered
   case "$lc" in
-    */cargo.toml|cargo.toml|*/cargo.lock|cargo.lock|*/package.json|package.json|*/package-lock.json|package-lock.json|*/npm-shrinkwrap.json|*/yarn.lock|yarn.lock|*/pnpm-lock.yaml|pnpm-lock.yaml|*/go.mod|go.mod|*/go.sum|go.sum|\
-    *requirements*.txt|*/pyproject.toml|pyproject.toml|*/poetry.lock|*/pipfile|*/pipfile.lock|*/gemfile|*/gemfile.lock|*/composer.json|*/composer.lock|*/.npmrc|.npmrc|*/uv.lock|*/bun.lockb|*/bun.lock|*/cargo/config*|*/cargo.toml.orig) r 2 "dependency manifest or lockfile";;
-    */build.rs|build.rs|*/build.gradle*|*/pom.xml|*/makefile|makefile|*.mk|*.cmake|*/cmakelists.txt|cmakelists.txt|*/justfile|justfile|*/meson.build|*/build.bazel|*/build.zig|*/build.sbt|*/build.ps1|*/build.sh|build.sh|*/dockerfile*|dockerfile*|*/docker-compose*|*/.dockerignore|*/setup.py|*/setup.cfg|*/wasm-pack*|*/trunk.toml) r 2 "build script or build config";;
+    */build.rs|build.rs|*/makefile|makefile|*.mk|*.cmake|*/cmakelists.txt|cmakelists.txt|*/justfile|justfile|*/meson.build|*/build.bazel|*/build.zig|*/build.sbt|*/build.ps1|*/build.sh|build.sh|*/dockerfile*|dockerfile*|*/docker-compose*|*/.dockerignore|*/setup.cfg|*/wasm-pack*|*/trunk.toml) r 2 "build script or build config";;
     *install.sh|*install.ps1|*release*.sh|*publish*.sh|*release*.ps1|*publish*.ps1|*/release/*|*/releases/*|*/.goreleaser*|*/release-plz.toml|*/.releaserc*|*/dist/*) r 2 "installer or release/publish script";;
     *.sh|*.ps1|*.bat|*.cmd|*.bash|*.zsh) r 2 "executable script";;
     */lib.rs|lib.rs|*/api/*|api/*|*.d.ts|*.wit|*.proto|*.udl|*/openapi*|*/swagger*|*/public_api*|*.pub-api*|*/cbindgen.toml|*.h|*.hpp) r 2 "public API, FFI or schema file";;
@@ -171,53 +215,57 @@ classify() {
   esac
   # T2: business-sensitive surface (money, schema, infrastructure, customer-facing text, financial data). Case-insensitive,
   # any depth, substring matches on purpose: a false positive costs a second reviewer, a miss lets a refund rule through.
-  local bn=${lc##*/}
   case "/$lc" in
-    *payment*|*billing*|*checkout*|*invoice*|*stripe*|*paypal*|*subscription*|*refund*|*payroll*) r 2 "payments, billing or money path";;
+    *payment*|*billing*|*checkout*|*invoice*|*stripe*|*paypal*|*subscription*|*refund*|*payroll*) r 2 "payments, billing or money path"; cats="$cats payments ";;
   esac
   case "/$lc" in
-    */migrations/*|*/migrate/*|*/alembic/*|*/flyway/*|*/liquibase/*|*.sql|*/schema.rb|*/schema.prisma) r 2 "database migration or schema";;
+    */migrations/*|*/migrate/*|*/alembic/*|*/flyway/*|*/liquibase/*|*.sql|*/schema.rb|*/schema.prisma) r 2 "database migration or schema"; cats="$cats migrations ";;
   esac
   case "/$lc" in
     *.tf|*.tfvars|*.tf.json|*.hcl|*/terraform/*|*/k8s/*|*/kubernetes/*|*/kustomization.yaml|*/kustomization.yml|*/helm/*|*/chart.yaml|*/charts/*.yaml|*/charts/*.yml|*/charts/*.tpl|\
-    */dockerfile*|*/containerfile*|*/docker-compose*|*/compose.yaml|*/compose.yml|*/pulumi.*|*/cloudformation/*|*/ansible/*|*/procfile|*/fly.toml|*/netlify.toml|*/vercel.json|*/serverless.yml|*/serverless.yaml) r 2 "infrastructure or deployment config";;
+    */dockerfile*|*/containerfile*|*/docker-compose*|*/compose.yaml|*/compose.yml|*/pulumi.*|*/cloudformation/*|*/ansible/*|*/procfile|*/fly.toml|*/netlify.toml|*/vercel.json|*/serverless.yml|*/serverless.yaml) r 2 "infrastructure or deployment config"; cats="$cats infra ";;
   esac
   case "/$lc" in
-    */templates/email*|*/templates/mail*|*/emails/*|*/email-templates/*|*/email_templates/*|*/mail/templates/*|*/mailers/*|*/locales/*|*/locale/*|*/i18n/*|*/l10n/*|*/translations/*|*.po|*.pot|*.xliff|*.xlf) r 2 "customer-facing text: email template or translation";;
+    */templates/email*|*/templates/mail*|*/emails/*|*/email-templates/*|*/email_templates/*|*/mail/templates/*|*/mailers/*|*/locales/*|*/locale/*|*/i18n/*|*/l10n/*|*/translations/*|*.po|*.pot|*.xliff|*.xlf) r 2 "customer-facing text: email template or translation"; cats="$cats customer-text ";;
   esac
   case "$bn" in
-    terms|terms[._-]*|privacy|privacy[._-]*|tos|tos.*|eula|eula[._-]*|*policy*.md|*policy*.mdx|*policy*.txt|*policy*.html|*policy*.htm|*policy*.rst|*policy*.adoc) r 2 "customer-facing text: legal or policy page";;
+    terms|terms[._-]*|privacy|privacy[._-]*|tos|tos.*|eula|eula[._-]*|*policy*.md|*policy*.mdx|*policy*.txt|*policy*.html|*policy*.htm|*policy*.rst|*policy*.adoc) r 2 "customer-facing text: legal or policy page"; cats="$cats customer-text ";;
   esac
   case "/$lc" in
-    */finance/*|*/accounting/*|*/ledger/*|*/ledgers/*) case "$bn" in *.csv|*.tsv|*.xlsx|*.xlsm|*.xls|*.ods|*.parquet|*.json) r 2 "financial data file";; esac;;
+    */finance/*|*/accounting/*|*/ledger/*|*/ledgers/*) case "$bn" in *.csv|*.tsv|*.xlsx|*.xlsm|*.xls|*.ods|*.parquet|*.json) r 2 "financial data file"; cats="$cats payments ";; esac;;
   esac
-  # tests: a deleted test removes a safeguard; any other test change (new files too) is run by cargo test: T1
+  # tests: a deleted test removes a safeguard; any other test change (new files too) runs in the test suite: T1
   local is_test=0
   # shellcheck disable=SC2221,SC2222  # harmless overlap: /test_* is covered by */test_*, same arm and result; mirrors pr-guard-paths.sh
   case "/$lc" in /tests/*|*/tests/*|*_test.*|*_tests.*|*.test.*|*.spec.*|*/test_*|/test_*|*/tests.rs|*/test.rs|*.snap) is_test=1;; esac
   if [ "$is_test" = 1 ]; then
     case "$st" in D*) r 2 "test deleted";; esac
   fi
-  # overrides can only raise
+  # overrides can only raise: presets first (a whole category), then globs; each reason names the override
+  i=0
+  while [ "$i" -lt "${#pr_n[@]}" ]; do
+    case "$cats" in *" ${pr_n[$i]} "*) r "${pr_t[$i]}" "override: preset ${pr_n[$i]} T${pr_t[$i]} in .open-factory/risk-tiers.conf";; esac
+    i=$((i+1))
+  done
   i=0
   while [ "$i" -lt "${#ov_g[@]}" ]; do
     g=${ov_g[$i]}
     case "$g" in */) g="$g*";; esac   # a trailing slash means "everything under"
     # shellcheck disable=SC2254  # $g is a user-supplied glob override and must stay an unquoted pattern
-    case "$lc" in $g) r "${ov_t[$i]}" "override T${ov_t[$i]} glob $(san "${ov_g[$i]}")";; esac
+    case "$lc" in $g) r "${ov_t[$i]}" "override: T${ov_t[$i]} glob $(san "${ov_g[$i]}") in .open-factory/risk-tiers.conf";; esac
     # shellcheck disable=SC2254  # $g is a user-supplied glob override and must stay an unquoted pattern
-    case "/$lc" in $g) r "${ov_t[$i]}" "override T${ov_t[$i]} glob $(san "${ov_g[$i]}")";; esac
+    case "/$lc" in $g) r "${ov_t[$i]}" "override: T${ov_t[$i]} glob $(san "${ov_g[$i]}") in .open-factory/risk-tiers.conf";; esac
     i=$((i+1))
   done
   # T0 only when nothing above fired: docs and assets. Build files, tests and unknown types are never T0.
   if [ "$t" = 1 ]; then
     case "$lc" in
-      *.md|*.markdown|*.rst|*.adoc|*.png|*.jpg|*.jpeg|*.gif|*.webp|*.ico|*/license|license|*/license-*|license-*|*/notice|notice|*/changelog|changelog) t=0; why="docs or asset";;
-      *.txt) case "$lc" in */readme*|readme*|*/license*|license*|*/changelog*|changelog*|*/notice*|notice*|docs/*|*/docs/*) t=0; why="docs or asset";; esac;;
+      *.md|*.markdown|*.rst|*.adoc|*.png|*.jpg|*.jpeg|*.gif|*.webp|*.ico|*/license|license|*/license-*|license-*|*/notice|notice|*/changelog|changelog) t=0; why="0 docs or asset";;
+      *.txt) case "$lc" in */readme*|readme*|*/license*|license*|*/changelog*|changelog*|*/notice*|notice*|docs/*|*/docs/*) t=0; why="0 docs or asset";; esac;;
     esac
-    [ "$is_test" = 1 ] && { t=1; why="test file (cargo test runs it)"; }
+    [ "$is_test" = 1 ] && { t=1; why="1 test file"; }
   fi
-  [ "$t" = 1 ] && [ -z "$why" ] && why="ordinary source or unrecognised file type"
+  [ "$t" = 1 ] && [ -z "$why" ] && why="1 ordinary source or unrecognised file type"
   C=$t CW=$why
 }
 
@@ -227,27 +275,47 @@ record() { # record <path> <status> <oldmode> <newmode> [<oldpath>]
   if [ -n "${5:-}" ]; then
     classify "$5" "$2" "$3" "$4"
     if [ "$C" -gt "$best" ]; then best=$C; bw=$CW; elif [ "$C" -eq "$best" ] && [ -n "$CW" ]; then bw="$bw${bw:+$'\n'}$CW"; fi
-    case "$2" in R*|C*) [ "$best" -ge 3 ] && bw="$bw${bw:+$'\n'}rename or copy touching a T3 path";; esac
+    case "$2" in R*|C*) [ "$best" -ge 3 ] && bw="$bw${bw:+$'\n'}3 rename or copy touching a T3 path";; esac
   fi
   raise "$best"
-  local wj="" wl
-  while IFS= read -r wl; do [ -n "$wl" ] && wj="$wj${wj:+; }$wl"; done <<<"$bw"
+  # keep only the triggers at the final tier, so a raised file names what raised it (an override, not "config keys")
+  local wj="" wl top_w=""
+  while IFS= read -r wl; do
+    case "$wl" in "$best "*) wl=${wl#"$best "}; case "$NL$top_w$NL" in *"$NL$wl$NL"*) ;; *) top_w="$top_w${top_w:+$'\n'}$wl";; esac;; esac
+  done <<<"$bw"
+  while IFS= read -r wl; do [ -n "$wl" ] && wj="$wj${wj:+; }$wl"; done <<<"$top_w"
   FILES+=("T$best $(san "$1")"); WHYS+=("$(san "$wj")")
-  [ "$best" -ge 2 ] && while IFS= read -r t; do [ -n "$t" ] && add_reason "T$best $(san "$1"): $t"; done <<<"$bw"
+  [ "$best" -ge 2 ] && while IFS= read -r t; do [ -n "$t" ] && add_reason "T$best $(san "$1"): $t"; done <<<"$top_w"
   return 0
 }
 
-je() { # JSON string body: escape backslash, quote and every control character (as \u00XX); no ${//} (bash 3.2 quoting)
-  local s=$1 out="" c hex
-  case "$s" in *[\\\"[:cntrl:]]*) ;; *) printf '%s' "$s"; return;; esac
-  while [ -n "$s" ]; do
-    c=${s:0:1}; s=${s:1}
+je() { # JSON string body: escape backslash, quote, every control character (\u00XX); a byte that is not part of valid
+  # UTF-8 becomes ? so the output always parses. No ${//} (bash 3.2 quoting). LC_ALL=C: ${s:i:1} is one byte.
+  local s=$1 out="" c hex i=0 len k need lo hi v
+  case "$s" in *[!\ -~]*|*[\\\"]*) ;; *) printf '%s' "$s"; return;; esac
+  len=${#s}
+  while [ "$i" -lt "$len" ]; do
+    c=${s:$i:1}; i=$((i+1))
     case "$c" in
-      \\) out="$out\\\\";;
-      \") out="$out\\\"";;
-      [[:cntrl:]]) printf -v hex '\\u%04x' "'$c"; out="$out$hex";;
-      *) out="$out$c";;
+      \\) out="$out\\\\"; continue;;
+      \") out="$out\\\""; continue;;
+      [\ -~]) out="$out$c"; continue;;
     esac
+    printf -v v '%d' "'$c"; [ "$v" -lt 0 ] && v=$((v+256))
+    if [ "$v" -lt 128 ]; then printf -v hex '\\u%04x' "$v"; out="$out$hex"; continue; fi
+    need=0 lo=128 hi=191
+    if [ "$v" -ge 194 ] && [ "$v" -le 223 ]; then need=1
+    elif [ "$v" -ge 224 ] && [ "$v" -le 239 ]; then need=2; [ "$v" = 224 ] && lo=160; [ "$v" = 237 ] && hi=159
+    elif [ "$v" -ge 240 ] && [ "$v" -le 244 ]; then need=3; [ "$v" = 240 ] && lo=144; [ "$v" = 244 ] && hi=143
+    fi
+    [ "$need" -gt 0 ] && [ $((i+need)) -le "$len" ] || { out="$out?"; continue; }
+    k=0
+    while [ "$k" -lt "$need" ]; do
+      printf -v v '%d' "'${s:$((i+k)):1}"; [ "$v" -lt 0 ] && v=$((v+256))
+      [ "$v" -ge "$lo" ] && [ "$v" -le "$hi" ] || break
+      lo=128 hi=191; k=$((k+1))
+    done
+    if [ "$k" = "$need" ]; then out="$out$c${s:$i:$need}"; i=$((i+need)); else out="$out?"; fi
   done
   printf '%s' "$out"
 }
@@ -260,6 +328,7 @@ fail_closed() { # fail_closed <message> <next step, one line>: T3, exit 1, and s
   fi
   exit 1
 }
+[ -z "$ov_err" ] || fail_closed "$ov_err" "fix or delete that line: the forms are T2|T3 <glob> and preset <name> T2|T3, and the names are $PRESETS"
 
 # Kit install hint (git mode). The manifest's hashes are written in the same change, so a match proves only that the
 # files agree with a manifest the same author could have written, not that they are the genuine kit. It never lowers
@@ -430,6 +499,11 @@ if [ "$n" -eq 0 ]; then
     fail_closed "no changed paths on the input (an empty list can mean the command that produced it failed)" "check that command's output (e.g. gh pr diff <n> --name-only), use git mode (--base/--head), or pass --allow-empty if the change is truly empty"
   fi
 fi
+nr=${#REASONS[@]}
+if [ -n "$ffrom" ] && [ -z "$top" ] && [ "$conf_read" = 0 ]; then
+  echo "risk-tier: note: not inside a git checkout and no ./.open-factory/risk-tiers.conf here, so no risk-tiers.conf was read (run from the repository root to apply its overrides and presets)" >&2
+  add_reason "info: no risk-tiers.conf was read (not inside a git checkout): the repository's overrides and presets were not applied"
+fi
 case $TIER in 0) review=none;; 1) review=one-narrow;; 2) review=two-narrow;; *) review=human;; esac
 if [ "$json" = 1 ]; then
   printf '{"tier":"T%s","review":"%s","reasons":[' "$TIER" "$review"
@@ -442,7 +516,7 @@ if [ "$json" = 1 ]; then
 else
   echo "TIER=T$TIER"; echo "REVIEW=$review"
   for r in "${REASONS[@]+"${REASONS[@]}"}"; do echo "REASON=$r"; done
-  [ "$TIER" -le 1 ] && [ "${#REASONS[@]}" -eq 0 ] && echo "REASON=highest tier among $n changed file(s): ordinary source, docs or assets"
+  [ "$TIER" -le 1 ] && [ "$nr" -eq 0 ] && echo "REASON=highest tier among $n changed file(s): ordinary source, docs or assets"
   [ -n "$NEXT" ] && echo "NEXT=$NEXT"
   if [ "$explain" = 1 ]; then i=0; while [ "$i" -lt "${#FILES[@]}" ]; do echo "FILE=${FILES[$i]}${WHYS[$i]:+ (${WHYS[$i]})}"; i=$((i+1)); done; fi
 fi

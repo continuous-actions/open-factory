@@ -10,6 +10,7 @@ cat > "$T/bin/$tool" <<'STUB'
 # stub: record argv (one per line) and stdin, then behave as STUB_MODE says
 name=${0##*/}
 { for a in "$@"; do printf '%s\n' "$a"; done; } > "$STUB_DIR/$name.argv"
+printf '%s\n' "${OPEN_FACTORY_ALLOW_RELEASE-unset}" > "$STUB_DIR/$name.rel"
 cat > "$STUB_DIR/$name.stdin"
 case "${STUB_MODE:-ok}" in
   sleep) exec sleep 30;;
@@ -48,7 +49,7 @@ ok() { echo "ok    factory-run: $1"; }
 bad() { echo "FAIL  factory-run: $1"; fail=1; }
 check() { if [ "$1" = 0 ]; then ok "$2"; else bad "$2"; fi; }
 
-newrepo() { rm -rf "$T/repo"; mkdir -p "$T/repo"; ( cd "$T/repo" && git init -q -b main && git config user.email t@t && git config user.name t && echo a > f && git add f && git commit -qm init ); rm -f "$T"/*.calls "$T"/*.argv "$T"/*.stdin; }
+newrepo() { rm -rf "$T/repo"; mkdir -p "$T/repo"; ( cd "$T/repo" && git init -q -b main && git config user.email t@t && git config user.name t && echo a > f && git add f && git commit -qm init ); rm -f "$T"/*.calls "$T"/*.argv "$T"/*.stdin "$T"/*.rel; }
 run() { ( cd "$T/repo" && bash "$SCRIPT" "$@" ); }
 
 newrepo
@@ -144,6 +145,7 @@ hostile=$'it\'s "quoted"; `touch /tmp/pwn`\n$(touch /tmp/pwn)\n--max-turns 9999 
 run "$hostile" --tool claude --max-turns 5 >/dev/null 2>&1; rc=$?
 [ $rc = 0 ] && [ ! -e /tmp/pwn ] && grep -qF '$(touch /tmp/pwn)' "$T/claude.stdin" && ! grep -qF '$(touch' "$T/claude.argv" && ! grep -qF '`touch' "$T/claude.argv"; check $? "hostile task stays data (stdin only)"
 grep -qx 5 "$T/claude.argv" && ! grep -q 9999 "$T/claude.argv"; check $? "hostile task cannot change caps"
+newrepo; OPEN_FACTORY_ALLOW_RELEASE=1 run "x" --tool claude >/dev/null 2>&1; [ "$(cat "$T/claude.rel")" = unset ]; check $? "release override is cleared from the agent's environment"
 printf '%s\n' "$hostile" > "$T/task.md"; newrepo
 run --task-file "$T/task.md" --tool codex >/dev/null 2>&1; [ ! -e /tmp/pwn ] && grep -qF '$(touch /tmp/pwn)' "$T/codex.stdin"; check $? "hostile task file stays data"
 newrepo; echo "from stdin \$(touch /tmp/pwn)" | run - --tool gemini >/dev/null 2>&1; [ ! -e /tmp/pwn ] && grep -q "from stdin" "$T/gemini.stdin"; check $? "task from stdin"

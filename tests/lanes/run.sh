@@ -244,7 +244,7 @@ expect_fail "new commit in main flagged" 'new commits|main checkout' lc "$R" che
 # ---- MED6: a failed start leaves nothing behind ----
 R=$(newrepo m6)
 git -C "$R" branch factory      # a ref named 'factory' blocks every factory/<run>/<lane> branch
-expect_fail "start fails when branch cannot be created" 'worktree add failed' lc "$R" start "$(m m6 $'p: a/\nq: b/')"
+expect_fail "start fails when branch cannot be created" 'creating lane p \(worktree\) failed' lc "$R" start "$(m m6 $'p: a/\nq: b/')"
 if [ ! -e "$R/.factory/lanes/p" ] && [ ! -e "$R/.git/factory-lanes/run" ]; then ok "failed start rolled back"; else bad "failed start rolled back"; fi
 git -C "$R" branch -q -D factory
 expect_ok "start works after a failed start" lc "$R" start "$(m m6 $'p: a/\nq: b/')"
@@ -505,6 +505,67 @@ expect_fail "clean respects a live run.lock" 'run\.lock' lc "$R" clean
 [ -d "$R/.factory/lanes/p" ] && ok "clean under a lock removes nothing" || bad "clean under a lock removes nothing"
 rm -rf "$R/.git/factory-lanes/run.lock"
 expect_ok "clean ft (q holds the plant)" lc "$R" clean --force
+
+# ---- --isolate=clone: each lane is its own clone; worktrees stay the default ----
+R=$(newrepo cl); BASE=$(git -C "$R" rev-parse HEAD)
+expect_fail "start --isolate=bogus refused" 'must be worktree or clone' lc "$R" start --isolate=bogus "$(m cl $'alpha: a/\nbeta: b/')"
+expect_ok "start --isolate=clone" lc "$R" start --isolate=clone "$(m cl $'alpha: a/\nbeta: b/')"
+W="$R/.factory/lanes/alpha"
+[ -d "$W/.git" ] && [ ! -L "$W/.git" ] && ! grep -q '^gitdir:' "$W/.git" 2>/dev/null && ok "clone has its own .git directory" || bad "clone has its own .git directory"
+[ -z "$(git -C "$W" remote)" ] && [ ! -e "$W/.git/objects/info/alternates" ] && ok "clone has no remote and no alternates" || bad "clone has no remote and no alternates"
+[ "$(git -C "$W" symbolic-ref HEAD)" = "$(git -C "$R" for-each-ref --format='%(refname)' 'refs/heads/factory/*/alpha')" ] && ok "lane branch lives in the clone and is mirrored in the main repo" || bad "lane branch in clone and main"
+[ "$(git -C "$R" worktree list | wc -l | tr -d ' ')" = 1 ] && ok "no git worktree registered in clone mode" || bad "no git worktree registered in clone mode"
+grep -qx 'isolate=clone' "$R/.git/factory-lanes/run" && cmp -s "$(psd "$R")/run" "$R/.git/factory-lanes/run" && ok "mode recorded in the private copy and the mirror" || bad "mode recorded"
+[ -z "$(git -C "$R" status --porcelain)" ] && ok "clone dirs are ignored by the main checkout" || bad "clone dirs ignored"
+expect_ok "check clean (clone)" lc "$R" check
+# a hostile lane writes its clone's config, hooks and refs; none of it reaches the main repo
+CFG0=$(git -C "$R" hash-object "$R/.git/config"); HK0=$(ls -A "$R/.git/hooks" | tr '\n' ' '); REFS0=$(git -C "$R" for-each-ref | tr '\n' '|')
+printf '#!/bin/sh\ntouch "%s/clone-hook-ran"\nexit 0\n' "$T" > "$W/.git/hooks/pre-commit"; chmod +x "$W/.git/hooks/pre-commit"
+cp "$W/.git/hooks/pre-commit" "$W/.git/hooks/post-merge"
+printf '#!/bin/sh\ntouch "%s/clone-fsm-ran"\nexit 0\n' "$T" > "$T/clfsm.sh"; chmod +x "$T/clfsm.sh"
+git -C "$W" config core.fsmonitor "$T/clfsm.sh"; git -C "$W" config core.sshCommand "touch $T/clone-ssh-ran"; git -C "$W" config alias.status '!touch '"$T"'/clone-alias-ran'
+git -C "$W" update-ref refs/heads/main "$(git -C "$W" rev-parse HEAD)"
+echo 2 > "$W/a/x.txt"; git -C "$W" -c core.hooksPath=/dev/null commit -qam alpha
+echo 3 > "$R/.factory/lanes/beta/b/y.txt"; git -C "$R/.factory/lanes/beta" commit -qam beta
+rm -f "$T"/clone-*-ran
+expect_ok "check sees the clone's commit" lc "$R" check
+[ "$(git -C "$R" rev-parse "$(git -C "$R" for-each-ref --format='%(refname)' 'refs/heads/factory/*/alpha')")" = "$(git -C "$W" rev-parse HEAD)" ] && ok "check fetched the lane tip into the main repo" || bad "check fetched the lane tip"
+expect_ok "merge in clone mode" lc "$R" merge
+if [ ! -e "$T/clone-hook-ran" ] && [ ! -e "$T/clone-fsm-ran" ] && [ ! -e "$T/clone-ssh-ran" ] && [ ! -e "$T/clone-alias-ran" ]; then ok "clone hooks, fsmonitor, ssh and alias never ran from the script"; else bad "clone hooks/config ran"; fi
+[ "$(git -C "$R" hash-object "$R/.git/config")" = "$CFG0" ] && [ "$(ls -A "$R/.git/hooks" | tr '\n' ' ')" = "$HK0" ] && [ "$(git -C "$R" rev-parse refs/heads/main)" = "$BASE" ] && ok "main repo config, hooks and main ref untouched by the lane" || bad "main repo untouched"
+[ "$(cat "$R/a/x.txt")" = 2 ] && [ "$(cat "$R/b/y.txt")" = 3 ] && [ "$(git -C "$R" log --merges --oneline lanes/cl | wc -l | tr -d ' ')" = 2 ] && ok "both clone lanes merged on the integration branch" || bad "clone lanes merged"
+# a lane that swaps its .git for a gitfile aimed at the main repo is refused
+rm -rf "$W/.git"; printf 'gitdir: %s\n' "$R/.git" > "$W/.git"
+expect_fail "gitfile instead of a clone refused" 'cannot read lane alpha' lc "$R" check
+expect_ok "clean --force removes the clones (even with a swapped .git)" lc "$R" clean --force
+[ ! -e "$R/.factory/lanes/alpha" ] && [ ! -e "$R/.factory/lanes/beta" ] && [ ! -e "$R/.git/factory-lanes/run" ] && [ -z "$(branch_of "$R" alpha)" ] && ok "clean removed clones, branches and state" || bad "clean removed clones"
+# rm -rf guard: a symlinked lane dir is never followed
+R=$(newrepo cl2); mkdir -p "$T/victim"; echo keep > "$T/victim/f"
+expect_ok "start cl2 (clone)" lc "$R" start --isolate=clone "$(m cl2 'p: a/')"
+rm -rf "$R/.factory/lanes/p"; ln -s "$T/victim" "$R/.factory/lanes/p"
+lc "$R" clean --force >"$T/out" 2>&1
+[ -f "$T/victim/f" ] && ok "clean never removes through a symlinked lane dir" || bad "clean followed a symlink"
+rm -f "$R/.factory/lanes/p"; lc "$R" clean --force >/dev/null 2>&1
+# publish pushes with the main repo's remote, from objects fetched into the main repo
+R=$(newrepo cl3); git init -q --bare "$T/cl3-origin.git"; git -C "$R" remote add origin "$T/cl3-origin.git"
+expect_ok "start cl3 (clone)" lc "$R" start --isolate=clone "$(m cl3 $'p: a/\nq: b/')"
+echo 4 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+PATH_BIN=$T/nogh; mkdir -p "$PATH_BIN"; printf '#!/bin/sh\nexit 1\n' > "$PATH_BIN/gh"; chmod +x "$PATH_BIN/gh"
+PATH="$PATH_BIN:$PATH" lc "$R" publish --no-checks >"$T/out" 2>&1
+[ "$(git -C "$T/cl3-origin.git" for-each-ref --format='%(refname)' 'refs/heads/factory/*/p' | wc -l | tr -d ' ')" = 1 ] && ok "publish pushed the clone lane's tip through the main repo's origin" || bad "publish in clone mode" "$(tr '\n' '|' <"$T/out")"
+[ -z "$(git -C "$R/.factory/lanes/p" remote)" ] && ok "the clone never had a remote" || bad "clone has a remote"
+expect_ok "drop (clone)" lc "$R" drop q --yes
+[ ! -e "$R/.factory/lanes/q" ] && [ -z "$(branch_of "$R" q)" ] && ok "drop removed the clone and its branch" || bad "drop clone"
+lc "$R" clean --force >/dev/null 2>&1
+# start rollback in clone mode
+R=$(newrepo cl4); git -C "$R" branch factory
+expect_fail "clone start fails when the branch cannot be mirrored" 'creating lane p \(clone\) failed' lc "$R" start --isolate=clone "$(m cl4 $'p: a/\nq: b/')"
+[ ! -e "$R/.factory/lanes/p" ] && [ ! -e "$R/.git/factory-lanes/run" ] && ok "failed clone start rolled back" || bad "failed clone start rolled back"
+# default mode is unchanged: worktrees, no isolate=clone, shared .git
+R=$(newrepo cl5)
+expect_ok "start (default)" lc "$R" start "$(m cl5 'p: a/')"
+grep -qx 'isolate=worktree' "$R/.git/factory-lanes/run" && [ -f "$R/.factory/lanes/p/.git" ] && [ "$(git -C "$R" worktree list | wc -l | tr -d ' ')" = 2 ] && ok "default isolation is still a worktree" || bad "default isolation is a worktree"
+lc "$R" clean --force >/dev/null 2>&1
 
 # ---- run: parallel factory-run.sh per lane, stub tool on PATH (no model, no network) ----
 mkdir -p "$T/bin" "$T/stub"

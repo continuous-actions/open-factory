@@ -7,6 +7,8 @@
 # a shell string or an eval. Needs bash, git and jq (Bash 3.2 compatible). Never merges, never pushes to main.
 set -u
 umask 077
+# A headless agent must not inherit the release-guard override: only a human sets it, in their own shell.
+unset OPEN_FACTORY_ALLOW_RELEASE
 
 DEF_TURNS=40; DEF_USD=10; DEF_MIN=60          # defaults when a cap is not given
 MAX_TURNS=200; MAX_USD=50; MAX_MIN=480        # hard maxima, refused unless --allow-high

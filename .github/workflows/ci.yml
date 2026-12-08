@@ -23,7 +23,7 @@ jobs:
           git -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --depth=1 origin "${REF}"
           test "$(git rev-parse FETCH_HEAD)" = "${GITHUB_SHA}" || { echo "ref moved since event; re-run"; exit 1; }
           git checkout --detach FETCH_HEAD
-      - run: shellcheck install.sh .claude/hooks/*.sh .agents/hooks/*.sh scripts/factory-check.sh tests/run.sh tests/hooks/run.sh tests/smoke/run.sh tests/factory-workflow/run.sh tests/factory-workflow/publish.sh scripts/factory-publish.sh tests/parity.sh tests/parity-lifecycle.sh tests/lifecycle.sh scripts/safe-merge.sh tests/safe-merge/run.sh scripts/pr-guard-paths.sh tests/memory/run.sh scripts/risk-tier.sh scripts/audit-report.sh scripts/audit-seal.sh scripts/audit-export.sh scripts/factory-scan.sh scripts/reviewer-trust.sh tests/audit/run.sh tests/audit/enterprise.sh tests/risk-tier/run.sh tests/reviewer-trust/run.sh evals/redteam/run.sh evals/redteam/selftest.sh tests/insights/run.sh tests/eval-compare/run.sh tests/skills/run.sh tests/install-stacks.sh evals/run_hooks.sh
+      - run: shellcheck install.sh .claude/hooks/*.sh .agents/hooks/*.sh scripts/factory-check.sh tests/run.sh tests/hooks/run.sh tests/smoke/run.sh tests/factory-workflow/run.sh tests/factory-workflow/publish.sh scripts/factory-publish.sh tests/parity.sh tests/parity-lifecycle.sh tests/lifecycle.sh scripts/safe-merge.sh tests/safe-merge/run.sh scripts/pr-guard-paths.sh tests/memory/run.sh scripts/risk-tier.sh scripts/audit-report.sh scripts/audit-seal.sh scripts/audit-export.sh scripts/factory-scan.sh scripts/reviewer-trust.sh tests/audit/run.sh tests/audit/enterprise.sh tests/risk-tier/run.sh tests/reviewer-trust/run.sh evals/redteam/run.sh evals/redteam/selftest.sh tests/insights/run.sh tests/eval-compare/run.sh tests/skills/run.sh tests/trace/run.sh tests/ui-capture/run.sh tests/install-stacks.sh evals/run_hooks.sh
       - run: python3 -I adapters/generate.py --check
       - run: python3 -I .github/scripts/validate-adapters.py
       - run: bash tests/run.sh
@@ -34,6 +34,8 @@ jobs:
       - run: python3 -I scripts/factory-memory.py check
       - run: bash tests/insights/run.sh
       - run: bash tests/eval-compare/run.sh
+      - run: bash tests/trace/run.sh
+      - run: bash tests/ui-capture/run.sh
       - run: bash tests/skills/run.sh
       - run: python3 -I scripts/factory-skills.py lint
       - run: bash tests/audit/run.sh

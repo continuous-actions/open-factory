@@ -16,6 +16,9 @@
 | [Stack profiles](stacks.md) | Your project is Node, Python, Go or Java, or you want to know what `factory-check.sh` actually ran. [Writing a new profile](stack-profiles.md) |
 | [Parallel lanes](parallel-lanes.md) | You want several agents on separate files at once, in git worktrees, with the file-ownership rule machine-checked |
 | [Headless runner](factory-run.md) | You want a capped, auditable unattended run with Claude Code, Codex or Gemini CLI, with optional plan approval |
+| [Loop engineering](loop-engineering.md) | You want to see how Open Factory covers the four layers of a trustworthy agent loop (learn, guard, review, score) and what is still missing |
+| [Trace evals](trace-evals.md) | You want fast checks on what the agent did: tests run after the last edit, files read before edits, no secrets, no force push |
+| [UI review](ui-review.md) | You changed frontend code and want screenshots in a headless browser inspected by a reviewer |
 | [Gap analysis](competitive-gaps.md) | You want to know how the kit compares with hosted agent builders and what is still missing |
 | [Roadmap](roadmap.md) | You want to know where the kit is going, including non-code uses |
 | [Comparison](comparison.md) | You are choosing between Open Factory and other tools |

@@ -273,7 +273,7 @@ See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), 
 - [x] Stack-aware gate (Node, Python, Go, Java), parallel lanes in git worktrees, and a capped headless runner for Claude Code, Codex and Gemini CLI (see [gap analysis](docs/competitive-gaps.md); not yet run live)
 - [ ] Verify the other tools' hooks inside live sessions
 - [x] Choose and add a license
-- [ ] Beyond code repos: workspaces for knowledge bases, support, office tasks and customer portals (planned; see the [roadmap](docs/roadmap.md)). Started: `scripts/factory-docs.sh` checks a Markdown workspace and a guard blocks connector tools that send or delete
+- [ ] Beyond code repos: workspaces for knowledge bases, support, office tasks and customer portals (planned; see the [roadmap](docs/roadmap.md)). Started: `scripts/factory-docs.sh` checks a Markdown workspace and a Claude Code guard blocks connector tools whose names send, publish or delete
 
 See the [open issues](https://github.com/continuous-actions/open-factory/issues) for proposed features and known problems.
 

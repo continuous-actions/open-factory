@@ -12,6 +12,16 @@
         ]
       },
       {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/connector-guard.sh",
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
         "matcher": "*",
         "hooks": [
           {

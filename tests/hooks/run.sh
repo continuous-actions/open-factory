@@ -1109,8 +1109,30 @@ out=$(cd "$pgr" && bash "$PG" base no-such-rev 2>&1); rc=$?
 out=$(cd "$pgr" && bash "$PG" 2>&1); rc=$?
 [ "$rc" = 2 ] && ok "pr-guard-paths: missing args fail closed" || bad "pr-guard-paths args" "rc=$rc $out"
 
+# ---------------------------------------------------------------------- connector-guard
+CG="$H/connector-guard.sh"
+cgcase() { out=$(printf '{"tool_name":"%s"}' "$2" | env ${4:-} bash "$CG" 2>&1); rc=$?
+  [ "$rc" = "$3" ] && ok "connector-guard: $1" || bad "connector-guard: $1" "rc=$rc $out"; }
+cgcase "send blocked" mcp__Gmail__send_message 2
+cgcase "delete blocked" mcp__Notion__notion-delete-pages 2
+cgcase "create_draft allowed" mcp__Gmail__create_draft 0
+cgcase "search allowed" mcp__Gmail__search_threads 0
+cgcase "non-connector tool ignored" Bash 0
+cgcase "human override allows release" mcp__Gmail__send_message 0 OPEN_FACTORY_ALLOW_RELEASE=1
+
+# ---------------------------------------------------------------------- factory-docs.sh (Markdown workspaces)
+FD="$ROOT/scripts/factory-docs.sh"; dd=$(mktemp -d)
+printf '# Title\n\nSee [a](a.md#sub-heading) and [web](https://x.example).\n' > "$dd/index.md"
+printf '# A\n\n## Sub heading\n' > "$dd/a.md"
+out=$(bash "$FD" "$dd" 2>&1); rc=$?; [ "$rc" = 0 ] && ok "factory-docs: clean KB passes" || bad "factory-docs clean" "rc=$rc $out"
+printf 'Bad [x](gone.md) and [y](a.md#nope).\n\n```\n[z](ignored.md)\n```\n' >> "$dd/index.md"
+out=$(bash "$FD" "$dd" 2>&1); rc=$?
+{ [ "$rc" = 1 ] && grep -q 'gone.md' <<<"$out" && grep -q '#nope' <<<"$out" && ! grep -q ignored.md <<<"$out"; } && ok "factory-docs: broken link and anchor fail, code fence ignored" || bad "factory-docs broken" "rc=$rc $out"
+e=$(mktemp -d); bash "$FD" "$e" >/dev/null 2>&1; [ "$?" = 1 ] && ok "factory-docs: empty dir is NOT a pass" || bad "factory-docs empty" "expected rc 1"
+rm -rf "$dd" "$e"
+
 # ---------------------------------------------------------------------- hygiene
-for h in "$H"/*.sh "$W" "$FC" "$PG"; do
+for h in "$H"/*.sh "$W" "$FC" "$PG" "$FD"; do
   bash -n "$h" && ok "syntax $(basename "$h")" || bad "syntax $(basename "$h")" "bash -n failed"
   head -1 "$h" | grep -q '^#!/usr/bin/env bash' && ok "shebang $(basename "$h")" || bad "shebang $(basename "$h")" "expected #!/usr/bin/env bash"
   ! grep -q $'\r' "$h" && ok "LF endings $(basename "$h")" || bad "LF endings $(basename "$h")" "CRLF found (breaks bash on Windows checkouts)"

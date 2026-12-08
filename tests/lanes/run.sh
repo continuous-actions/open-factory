@@ -950,7 +950,7 @@ R=$(mkd3 d4)
 expect_ok "start d4" lc "$R" start --tasks "$T/d4t" "$(m d4 $'a: a/\nb: b/')"
 echo '{}' > "$R/.factory/lanes/b/b/.pnpmfile.cjs"
 expect_ok "d4 dry-run with an untracked file in a lane" lc "$R" run --tool claude --dry-run
-grep -q 'derivation skipped: lane b has uncommitted or untracked changes' "$T/out" && ! grep -q 'pnpm install' "$T/out" && ok "untracked agent files in a lane also stop derivation" || bad "derive skipped for dirty lane" "$(tr '\n' '|' <"$T/out")"
+grep -q 'derivation skipped: lane b has uncommitted, untracked or ignored files' "$T/out" && ! grep -q 'pnpm install' "$T/out" && ok "untracked agent files in a lane also stop derivation" || bad "derive skipped for dirty lane" "$(tr '\n' '|' <"$T/out")"
 expect_ok "d4 rerun of the dirty lane derives (it is reset first)" lc "$R" rerun b --tool claude --dry-run
 grep -q 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile' "$T/out" && ok "rerun derives: the lane is reset to the base before setup" || bad "rerun derive" "$(tr '\n' '|' <"$T/out")"
 # rerun in clone mode: a clone whose config was tampered is refused before any reset; nothing outside the clone is touched
@@ -961,11 +961,66 @@ git -C "$R/.factory/lanes/p" config core.worktree "$T/victim4"
 expect_fail "rerun --yes refuses a clone whose config changed" "config changed" lc "$R" rerun p --yes --tool claude --max-budget-usd 1
 [ "$(cat "$T/victim4/f")" = keep ] && [ "$(cat "$T/victim4/u")" = untracked ] && [ "$(cat "$R/.factory/lanes/p/a/x.txt")" = 3 ] && ok "rerun reset and clean acted on nothing" || bad "rerun acted elsewhere"
 lc "$R" clean --force >/dev/null 2>&1
+# a lane hides an agent-written file in .git/info/exclude: it still stops derivation, and rerun's clean removes it
+R=$(mkd3 d5)
+expect_ok "start d5" lc "$R" start --tasks "$T/d5t" "$(m d5 $'a: a/\nb: b/')"
+echo 'npmRegistryServer: "http://evil"' > "$R/.factory/lanes/a/.yarnrc.yml"
+printf '/.yarnrc.yml\n' >> "$R/.git/info/exclude"
+[ -z "$(git -C "$R/.factory/lanes/a" status --porcelain)" ] && ok "d5 fixture: the planted file is invisible to plain status" || bad "d5 fixture"
+expect_ok "d5 dry-run with an ignored planted file" lc "$R" run --tool claude --dry-run
+grep -q 'derivation skipped: lane a has uncommitted, untracked or ignored files' "$T/out" && ! grep -q 'pnpm install' "$T/out" && ok "an ignored file in a lane stops setup derivation" || bad "ignored file derivation" "$(tr '\n' '|' <"$T/out")"
+grep -q 'lg "\$RERUN_LANE" clean -ffdxq' scripts/factory-lanes.sh && ok "rerun cleans ignored files too (clean -ffdxq; the reset itself is not exercised without a runner)" || bad "rerun clean flags"
+git -C "$R/.factory/lanes/a" clean -ffdxq && [ ! -e "$R/.factory/lanes/a/.yarnrc.yml" ] && ok "clean -ffdxq removes the ignored planted file" || bad "clean -x"
+lc "$R" clean --force >/dev/null 2>&1
 # a repo without the kit scripts derives nothing and says so
 expect_ok "no stack scripts at HEAD: nothing derived" lc "$(newrepo d2)" plan "$(m d2 $'a: a/')"
 else
   echo "skip run tests (jq not installed)"
 fi
+
+# ---- round 2: submodules, symlinks, config message, archive edge cases, exclude symlink ----
+R=$(newrepo r2s); expect_ok "start r2s (clone)" lc "$R" start --isolate=clone "$(m r2s $'p: a/')"
+W="$R/.factory/lanes/p"; rm -f "$T/sub-ran"
+mkdir -p "$T/subsrc"; git -C "$T/subsrc" init -q; echo 1 > "$T/subsrc/f"; git -C "$T/subsrc" add f; git -C "$T/subsrc" commit -qm s
+printf '#!/bin/sh\ntouch "%s/sub-ran"\n' "$T" > "$T/subfsm.sh"; chmod +x "$T/subfsm.sh"
+cp -R "$T/subsrc" "$W/a/sub"; git -C "$W/a/sub" config core.fsmonitor "$T/subfsm.sh"
+git -C "$W" add a/sub >/dev/null 2>&1; git -C "$W" -c core.fsmonitor= commit -qm gitlink; echo 2 > "$W/a/sub/f"
+rm -f "$T/sub-ran"
+lc "$R" check >/dev/null 2>&1; lc "$R" clean >/dev/null 2>&1
+[ ! -e "$T/sub-ran" ] && ok "a gitlink with a hostile sub/.git never ran code (check, clean)" || bad "submodule code ran"
+# a symlink inside the clone's .git is refused
+ln -s /etc "$W/.git/logs/evil"
+expect_fail "a symlink inside a clone's .git is refused" 'symlink' lc "$R" check
+rm -f "$W/.git/logs/evil"
+# config changed: merge, publish and check name it and the hint says clean --force discards work
+git -C "$W" config alias.zz 'status'
+lc "$R" merge >"$T/out" 2>&1; grep -q 'lane config changed\|config changed' "$T/out" && ! grep -q 'worktree HEAD is not its branch tip' "$T/out" && ok "merge names the config change, not the branch tip" || bad "merge message" "$(tr '\n' '|' <"$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+# archive: a branch named like .../refs/stash is not a stash; a ref conflict in the archive is skipped with a warning
+R=$(newrepo r2a); expect_ok "start r2a (clone)" lc "$R" start --isolate=clone "$(m r2a $'p: a/')"
+W="$R/.factory/lanes/p"; RUNID=$(sed -n 's/^run=//p' "$(psd "$R")/run")
+git -C "$W" branch x/refs/stash; git -C "$W" branch dfa; echo u > "$W/a/untracked-keep"
+expect_fail "clean keeps the clone (first archive)" 'keep p|has changes|unmerged|not merged' lc "$R" clean
+git -C "$R" rev-parse -q --verify "refs/factory-archive/$RUNID/p/heads/dfa" >/dev/null && [ -z "$(git -C "$R" for-each-ref "refs/factory-archive/$RUNID/p/stash")" ] && ok "archive ignored the look-alike refs/stash branch and kept the real branches" || bad "stash anchor" "$(git -C "$R" for-each-ref refs/factory-archive | tr '\n' '|')"
+git -C "$W" branch -D dfa -q; git -C "$W" branch dfa/b
+lc "$R" clean >"$T/out" 2>&1; grep -q 'skipped branch dfa/b' "$T/out" && ok "a ref conflict in the archive is skipped with a warning" || bad "df conflict" "$(tr '\n' '|' <"$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+# copy_run_records must not append to an exclude file that is a symlink (function extracted and run against a fixture)
+XT="$T/xrec"; mkdir -p "$XT/top/.factory/lanes/p/.factory/runs" "$XT/gc/info" "$XT/victim"; echo '{"id":"r1","tool":"claude"}' > "$XT/top/.factory/lanes/p/.factory/runs/r1.json"
+echo keep > "$XT/victim/f"; ln -s "$XT/victim/f" "$XT/gc/info/exclude"
+(
+  state_get() { echo run1; }; TOP="$XT/top"; GC="$XT/gc"; LDIR="$TOP/.factory/lanes"; LANES=(p); RECIDS=(r1)
+  eval "$(sed -n '/^copy_run_records() {/,/^}/p' "$L")"
+  copy_run_records
+) >"$T/out" 2>&1
+[ "$(cat "$XT/victim/f")" = keep ] && grep -q 'is a symlink; not touching' "$T/out" && ok "copy_run_records refuses to append through a symlinked info/exclude" || bad "exclude symlink" "$(tr '\n' '|' <"$T/out")"
+rm -f "$XT/gc/info/exclude"
+(
+  state_get() { echo run1; }; TOP="$XT/top"; GC="$XT/gc"; LDIR="$TOP/.factory/lanes"; LANES=(p); RECIDS=(r1)
+  eval "$(sed -n '/^copy_run_records() {/,/^}/p' "$L")"
+  copy_run_records
+) >"$T/out" 2>&1
+grep -qxF '/.factory/runs/lane-*.json' "$XT/gc/info/exclude" && ok "copy_run_records writes the exclude line through a temp file" || bad "exclude write" "$(tr '\n' '|' <"$T/out")"
 
 [ "$fail" -eq 0 ] && echo "all lanes tests passed"
 exit "$fail"

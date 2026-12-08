@@ -328,6 +328,9 @@ lane_gitdir() {
     if [ -e "$gd/commondir" ] || [ -L "$gd/commondir" ] || [ -e "$gd/config.worktree" ] || [ -e "$gd/objects/info/alternates" ]; then
       echo "lane $lane: its .git has a commondir, config.worktree or alternates file; refusing to run git in it" >&2; return 1
     fi
+    if [ -n "$(find "$gd" -type l -print -quit 2>/dev/null)" ]; then
+      echo "lane $lane: its .git contains a symlink (a reflog or ref symlink could make git read or write elsewhere); refusing to run git in it. clean --force discards the lane" >&2; return 1
+    fi
     want=$(state_get "ccfg.$lane")
     [ -n "$want" ] || { echo "lane $lane: run state has no clone config fingerprint (started by an older factory-lanes.sh); clean --force and start again" >&2; return 1; }
     have=$(g hash-object --no-filters -- "$gd/config" 2>/dev/null)
@@ -349,9 +352,13 @@ lane_gitdir() {
 # lg LANE git-args...: git inside a lane with an explicit --git-dir and --work-tree (never the lane's own
 # discovery or core.worktree) and no user-level attributes file. Callers add --no-ext-diff --no-textconv to diffs.
 lg() {
-  local lane=$1 gd; shift
+  local lane=$1 gd sub extra=(); shift
   gd=$(lane_gitdir "$lane") || return 1
-  g -C "$LDIR/$lane" --git-dir="$gd" --work-tree="$LDIR/$lane" -c core.attributesFile=/dev/null "$@"
+  sub=${1-}; [ $# -eq 0 ] || shift
+  # status and diff never look inside a submodule (a lane can commit a gitlink plus sub/.git with a filter config, which would run code)
+  case $sub in status|diff) extra=(--ignore-submodules=all) ;; esac
+  g -C "$LDIR/$lane" --git-dir="$gd" --work-tree="$LDIR/$lane" -c core.attributesFile=/dev/null -c submodule.recurse=false -c protocol.file.allow=never \
+    ${sub:+"$sub"} ${extra[@]+"${extra[@]}"} "$@"
 }
 lane_record_git() { # lane: remember the clone's config hash or the worktree's git dir (private state), right after creation
   local wt="$LDIR/$1" gd
@@ -371,9 +378,17 @@ lane_archive() {
   local wt="$LDIR/$1" ar
   ar="refs/factory-archive/$(state_get run)/$1"
   [ -d "$wt/.git" ] && [ ! -L "$wt" ] && [ ! -L "$wt/.git" ] || { echo "lane $1: $wt is not a standalone clone; nothing was archived" >&2; return 1; }
-  g -c transfer.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head -- "$wt" "+refs/heads/*:$ar/heads/*" </dev/null >/dev/null 2>&1 \
-    || { echo "lane $1: cannot archive the branches of $wt" >&2; return 1; }
-  if g ls-remote -- "$wt" refs/stash </dev/null 2>/dev/null | grep -q .; then
+  if ! g -c transfer.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head -- "$wt" "+refs/heads/*:$ar/heads/*" </dev/null >/dev/null 2>&1; then
+    # a directory/file ref conflict (a packed ref a/b next to a branch a) fails the whole batch: archive branch by branch and skip what cannot be stored
+    local sha bn bad=0
+    while IFS=$'\t' read -r sha bn; do
+      case $bn in refs/heads/?*) ;; *) continue ;; esac
+      g -c transfer.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head -- "$wt" "+$bn:$ar/heads/${bn#refs/heads/}" </dev/null >/dev/null 2>&1 \
+        || { echo "WARN lane $1: skipped branch ${bn#refs/heads/} (ref conflict or fetch error); its commits are not archived" >&2; bad=1; }
+    done < <(g ls-remote --heads -- "$wt" </dev/null 2>/dev/null)
+    [ "$bad" -eq 1 ] || { echo "lane $1: cannot archive the branches of $wt" >&2; return 1; }
+  fi
+  if g ls-remote -- "$wt" refs/stash </dev/null 2>/dev/null | grep -q $'\trefs/stash$'; then
     g -c transfer.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head -- "$wt" "+refs/stash:$ar/stash" </dev/null >/dev/null 2>&1 \
       || { echo "lane $1: cannot archive the stash of $wt" >&2; return 1; }
   fi
@@ -408,6 +423,11 @@ lane_clean_or_say() { # lane: 0 when the lane has no changes; otherwise says why
   local st
   st=$(lg "$1" status --porcelain) || { echo "$LDIR/$1: cannot read its git status (see above); --force discards it" >&2; return 1; }
   [ -z "$st" ] || { echo "$LDIR/$1 has changes" >&2; return 1; }
+}
+lane_dirty_all() { # like lane_dirty, and ignored files count too (an agent can hide a file in .git/info/exclude)
+  local st
+  st=$(lg "$1" status --porcelain --ignored -uall) || die "cannot read status of lane $1 (see above)"
+  [ -n "$st" ]
 }
 lane_dirty() {
   local st
@@ -789,7 +809,7 @@ gate_checks() { # lane base sha -> GATE_CHECK pass|fail|skipped|missing|moved|no
   if [ "$NOCHECKS" -eq 1 ]; then GATE_CHECK=skipped; return 0; fi
   if [ ! -f "$GSNAP/scripts/factory-check.sh" ]; then GATE_CHECK=missing; return 1; fi
   GATE_LOG="$GLOGS/$lane.check.log"
-  if ! lane_at "$lane" "$sha"; then GATE_CHECK=moved; return 1; fi
+  if ! lane_at "$lane" "$sha"; then GATE_CHECK=moved; [ "$LANE_AT_CFG" -eq 0 ] || GATE_CHECK=cfg; return 1; fi
   mkdir -p "$PRIV/gate" || die "cannot create $PRIV/gate"
   gt="$PRIV/gate/$lane"
   if ! g worktree add -q --detach "$gt" "$sha" > "$GATE_LOG" 2>&1; then GATE_CHECK=notree; return 1; fi
@@ -818,12 +838,20 @@ gate_checks() { # lane base sha -> GATE_CHECK pass|fail|skipped|missing|moved|no
   GATEWT=""
   gate_verify_after "$GATE_WHAT"
   # the gate tree was the pinned sha; the lane must still be there for that result to be the lane's
-  lane_at "$lane" "$sha" || GATE_CHECK=moved
+  lane_at "$lane" "$sha" || { GATE_CHECK=moved; [ "$LANE_AT_CFG" -eq 0 ] || GATE_CHECK=cfg; }
   [ "$GATE_CHECK" = pass ]
 }
-lane_at() { # lane sha: the lane branch and its worktree HEAD are both exactly sha
+# cfg_hint LANE: what to do when a lane's git config changed (printed by merge, publish and check refusals)
+cfg_hint() {
+  local f="$GC/config"; iso_clone && f="$LDIR/$1/.git/config"
+  echo "lane config changed: its git config no longer matches the one recorded at start. Inspect it with: git diff --no-index -- /dev/null $f (look for filter, core.worktree, include, fsmonitor, alias); clean --force discards the lane's work"
+}
+LANE_AT_CFG=0
+lane_at() { # lane sha: the lane branch and its worktree HEAD are both exactly sha; LANE_AT_CFG=1 when it failed because the lane's git state is untrusted
   local t h
+  LANE_AT_CFG=0
   lane_sync "$1" || return 1
+  lane_gitdir "$1" >/dev/null 2>&1 || { LANE_AT_CFG=1; return 1; }
   t=$(g rev-parse --verify -q "refs/heads/factory/$(state_get run)/$1^{commit}") || return 1
   h=$(lg "$1" rev-parse --verify -q 'HEAD^{commit}') || return 1
   [ "$t" = "$2" ] && [ "$h" = "$2" ]
@@ -842,6 +870,7 @@ gate_check_desc() {
     pass) echo "pass (scripts/factory-check.sh --require-checks)" ;;
     fail) echo "FAILED (scripts/factory-check.sh --require-checks)" ;;
     moved) echo "NOT TRUSTED (the lane branch or worktree moved while it was gated)" ;;
+    cfg) echo "NOT TRUSTED (lane config changed while it was gated)" ;;
     notree) echo "NOT RUN (could not create the gate worktree; see the log)" ;;
     skipped) echo "SKIPPED (--no-checks)" ;;
     missing) echo "NOT RUN (scripts/factory-check.sh not committed at the main checkout's HEAD)" ;;
@@ -857,7 +886,10 @@ pin_and_tier() { # target-tip
   for i in "${!SEL[@]}"; do
     lane=${SEL[$i]}
     TIPS[$i]=$(g rev-parse --verify "refs/heads/factory/$(state_get run)/$lane^{commit}") || die "cannot read lane $lane's branch"
-    lane_at "$lane" "${TIPS[$i]}" || die "lane $lane's worktree HEAD is not its branch tip; commit in the lane, then retry"
+    if ! lane_at "$lane" "${TIPS[$i]}"; then
+      [ "$LANE_AT_CFG" -eq 0 ] || die "lane $lane: $(cfg_hint "$lane")"
+      die "lane $lane's worktree HEAD is not its branch tip; commit in the lane, then retry"
+    fi
     LBASES[$i]=$(lane_base "${TIPS[$i]}" "$1" 2>"$TMPF") || { why=$(cat "$TMPF"); die "refusing to gate lane $lane: $why"; }
   done
   # every tier before any lane's checks run, so no lane's tests can influence another lane's tier
@@ -952,6 +984,9 @@ cmd_merge() {
       notree)
         echo "refuse $lane: could not create a gate worktree for ${sha:0:12} (log: $GATE_LOG)"
         refused="$refused $lane"; continue ;;
+      cfg)
+        echo "refuse $lane: $(cfg_hint "$lane")"
+        refused="$refused $lane"; continue ;;
       moved)
         echo "refuse $lane: its branch or worktree moved away from ${sha:0:12} while it was gated; merge again to gate the new commits"
         refused="$refused $lane"; continue ;;
@@ -990,6 +1025,7 @@ cmd_merge() {
     lane=${ready[$i]}; sha=${readysha[$i]}; br="factory/$run/$lane"
     # the commit that was gated is the commit that is merged, and only while the branch still names it
     if ! lane_at "$lane" "$sha"; then
+      [ "$LANE_AT_CFG" -eq 0 ] || { echo "refuse $lane: $(cfg_hint "$lane")"; refused="$refused $lane"; continue; }
       echo "refuse $lane: branch $br moved after it was gated (gated ${sha:0:12}); merge again to gate the new commits"
       refused="$refused $lane"; continue
     fi
@@ -1158,10 +1194,14 @@ Review before merging. A T3 lane needs a human reviewer."
       else echo "  gh is not installed or not signed in: would push only"; fi
       continue
     fi
+    if [ "$GATE_CHECK" = cfg ]; then
+      echo "  not pushed: $(cfg_hint "$lane")"; failed=1; continue
+    fi
     if [ "$GATE_CHECK" = moved ]; then
       echo "  not pushed: $br moved while it was gated; publish again to gate the new commits"; failed=1; continue
     fi
     if ! lane_at "$lane" "$sha"; then
+      [ "$LANE_AT_CFG" -eq 0 ] || { echo "  not pushed: $(cfg_hint "$lane")"; failed=1; continue; }
       echo "  not pushed: $br moved after it was gated (gated ${sha:0:12}); publish again to gate the new commits"; failed=1; continue
     fi
     # push the gated commit itself, never whatever the branch names by then
@@ -1384,7 +1424,7 @@ lanes_at_base() { # gate|run LANE...
     [ "$l" != "${RERUN_LANE:-}" ] || continue
     lane_sync "$l" || { NOBASE_WHY="lane $l cannot be read"; return 1; }
     t=$(g rev-parse --verify -q "refs/heads/factory/$run/$l^{tree}") && [ "$t" = "$bt" ] || { NOBASE_WHY="lane $l differs from the base"; return 1; }
-    if [ "$mode" = run ] && lane_dirty "$l"; then NOBASE_WHY="lane $l has uncommitted or untracked changes"; return 1; fi
+    if [ "$mode" = run ] && lane_dirty_all "$l"; then NOBASE_WHY="lane $l has uncommitted, untracked or ignored files"; return 1; fi
   done
   return 0
 }
@@ -1707,7 +1747,7 @@ cmd_run() {
   take_run_lock
   if [ -n "$RERUN_LANE" ]; then
     lg "$RERUN_LANE" reset -q --hard "$rbase" || die "cannot reset lane $RERUN_LANE"
-    lg "$RERUN_LANE" clean -fdq || die "cannot clean lane $RERUN_LANE"
+    lg "$RERUN_LANE" clean -ffdxq || die "cannot clean lane $RERUN_LANE"
     lane_sync "$RERUN_LANE" || die "cannot read lane $RERUN_LANE after the reset"
     echo "rerun: reset lane $RERUN_LANE to $rbase"
   fi
@@ -1841,7 +1881,10 @@ copy_run_records() {
   [ "$n" -eq 0 ] && return 0
   # the copies are untracked files in the main checkout: keep them out of `git status` (check and merge need it clean)
   ex="$GC/info/exclude"; mkdir -p "$(dirname "$ex")"
-  grep -qxF '/.factory/runs/lane-*.json' "$ex" 2>/dev/null || echo '/.factory/runs/lane-*.json' >> "$ex"
+  if [ -L "$ex" ] || [ -L "$GC/info" ]; then echo "records: $ex is a symlink; not touching it (add /.factory/runs/lane-*.json to your excludes yourself)" >&2
+  elif ! grep -qxF '/.factory/runs/lane-*.json' "$ex" 2>/dev/null; then
+    t=$(mktemp "$GC/info/.exclude.XXXXXX") && { [ ! -f "$ex" ] || cat "$ex" > "$t"; echo '/.factory/runs/lane-*.json' >> "$t"; mv -f "$t" "$ex"; } || echo "records: could not update $ex" >&2
+  fi
   echo "records: copied $n lane run record(s) into $rd (counted by factory-run.sh --usage-total)"
 }
 

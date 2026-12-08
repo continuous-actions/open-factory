@@ -47,7 +47,7 @@ mkdir -m 700 "$od" 2>/dev/null || true
 if [ -d "$od" ] && [ ! -L "$od" ] && [ -O "$od" ]; then pk=$(printf '%s' "$proj" | cksum | cut -d' ' -f1); else od=""; pk=""; fi
 once() { # once <key>: true the first time for this project (and records it); true always when there is no state directory
   [ -n "$od" ] || return 0
-  local m="$od/once-$pk-$1"; [ -e "$m" ] && return 1; : > "$m" 2>/dev/null; return 0; }
+  local m="$od/once-$pk-$1"; [ -e "$m" ] && return 1; { : > "$m"; } 2>/dev/null; return 0; }
 command -v git >/dev/null || exit 0
 export GIT_NO_REPLACE_OBJECTS=1   # refs/replace cannot swap the reviewed blobs or the merge-base
 # Every git call runs from the repo top, so paths in and out of git are top-relative whatever the project dir is.
@@ -191,11 +191,11 @@ EOF
 if [ -n "$od" ]; then cnt="$od/stack-$pk"; else cnt=""; fi
 n=0; [ -n "$cnt" ] && [ -f "$cnt" ] && [ ! -L "$cnt" ] && n=$(cat "$cnt" 2>/dev/null)
 case "$n" in ''|*[!0-9]*) n=0;; esac
-[ "$active" = "true" ] || { n=0; [ -n "$cnt" ] && rm -f "$cnt"; }
+[ "$active" = "true" ] || { n=0; [ -n "$cnt" ] && rm -f "$cnt"; [ -n "$od" ] && rm -f "$od/pending-$pk"; }
 if [ "$active" = "true" ] && [ "$n" -ge 3 ]; then
   [ -n "$cnt" ] && rm -f "$cnt"
   # the output that kept blocking becomes the baseline, so a lasting change costs one turn, not every turn
-  [ -n "$od" ] && [ -f "$od/pending-$pk" ] && mv -f "$od/pending-$pk" "$od/seen-$pk-${base:0:12}" 2>/dev/null
+  [ -n "$od" ] && [ -f "$od/pending-$pk" ] && { cat "$od/seen-$pk" "$od/pending-$pk" 2>/dev/null | LC_ALL=C sort -u > "$od/seen-$pk.tmp$$" && mv -f "$od/seen-$pk.tmp$$" "$od/seen-$pk"; rm -f "$od/pending-$pk"; } 2>/dev/null
   report "stack checks still fail after 3 attempts; letting you stop. Report the failure to the user."
 fi
 [ -z "$cnt" ] && [ "$active" = "true" ] && report "no writable state directory, so the retry stop is not enforced."
@@ -221,8 +221,8 @@ if [ -e "$priv/timedout" ]; then wait "$wd" 2>/dev/null; else kill -TERM "$wd" 2
 if [ -e "$priv/timedout" ]; then
   report "${dnote}$(nn)stack checks (factory-stack.sh --run --quick) exceeded ${tmo}s and were stopped; not enforced. Run them yourself and report the result, or raise OPEN_FACTORY_STOP_TIMEOUT."
 fi
-if [ "$rc" = 0 ]; then [ -n "$cnt" ] && rm -f "$cnt"; [ -n "$od" ] && rm -f "$od/pending-$pk"; : > "$od/seen-$pk-${base:0:12}" 2>/dev/null; exit 0; fi
-fails=$(grep '^FAIL:' "$out" 2>/dev/null)
+if [ "$rc" = 0 ]; then [ -n "$cnt" ] && rm -f "$cnt"; [ -n "$od" ] && [ -n "$od" ] && { rm -f "$od/pending-$pk"; : > "$od/seen-$pk.tmp$$" && mv -f "$od/seen-$pk.tmp$$" "$od/seen-$pk"; } 2>/dev/null; exit 0; fi
+fails=$(LC_ALL=C grep -a '^FAIL:' "$out" 2>/dev/null)
 
 # Diff scope: block only when the output names a changed file, as a whole path (relative to the repo top, the
 # project dir or a sub-project dir): "src/new.ts" matches "./src/new.ts:3:1" and "/abs/src/new.ts" but not "xsrc/new.tsx".
@@ -230,7 +230,7 @@ fails=$(grep '^FAIL:' "$out" 2>/dev/null)
 # ($top/, $proj/ or $proj/<sub-project>/) or "./", so a changed root go.mod is not matched by "web/go.mod".
 names() { # names <path> <dir/>...: does the output mention <path>, bare, as ./<path> or as <dir/><path>?
   local c=$1; shift
-  grep -F -- "$c" "$out" 2>/dev/null | {
+  LC_ALL=C grep -a -F -- "$c" "$out" 2>/dev/null | {
     while IFS= read -r line; do
       rest=$line
       while :; do
@@ -265,19 +265,21 @@ done
 # of the last such run (kept per project): lines that were not there before (timings aside) are new failure output, so
 # that is treated as a failure of this change and blocks, showing only the new lines. The first sight of a failure is
 # reported and remembered; an identical repeat stays a non-blocking report.
-# Lines are normalised first, so counts, line numbers and timings that change from run to run are not "new": a diagnostic
-# (a line with a path or file:line) keeps its text minus line/column numbers; any other line (a summary such as
-# "Found 3 errors in 2 files") has its digits blanked; timings, headers and "not found" tool messages are dropped.
-norm() { LC_ALL=C sed -E '/[A-Za-z0-9_]\.[A-Za-z]+:|\//!s/[0-9]+/N/g; s/(\.[A-Za-z]+):[0-9]+(:[0-9]+)?/\1:/g; s/(error|problem|warning|file|issue)s([^[:alnum:]_]|$)/\1\2/g' "$1" 2>/dev/null |
-  LC_ALL=C grep -a -Ev '^[[:space:]]*$|^== |^FAIL:|not found|(^|[^[:alnum:]_])N(\.N)? ?(ms|s|sec|seconds?)([^[:alnum:]_]|$)|^([Dd]one in|[Tt]ime|[Dd]uration|[Ff]inished)' | LC_ALL=C sort -u; }
+# Only diagnostic-shaped lines are compared (a path followed by :line or (line, e.g. "src/a.ts:3:7 error ..."), plus FAIL lines other
+# than a missing tool), with line and column numbers removed. Summaries, counts, timings, pids, hashes and tool notices are never
+# compared, so text that changes from run to run cannot look like a new failure.
+norm() { LC_ALL=C grep -a -E '[A-Za-z0-9_]\.[A-Za-z0-9]+[:(][0-9]+|^FAIL: ' "$1" 2>/dev/null |
+  LC_ALL=C grep -a -v 'command or tool not found' | LC_ALL=C sed -E 's/(\.[A-Za-z0-9]+)[:(][0-9]+([:,][0-9]+)?\)?/\1:/g' | LC_ALL=C sort -u; }
 if [ -z "$hitf" ] && [ -n "$od" ]; then
-  seen="$od/seen-$pk-${base:0:12}"; newn="$priv/norm"; norm "$out" > "$newn"
+  seen="$od/seen-$pk"; newn="$priv/norm"; norm "$out" > "$newn"
   if [ -f "$seen" ] && [ ! -L "$seen" ]; then
     newl=$(LC_ALL=C grep -a -v -x -F -f "$seen" "$newn" 2>/dev/null | head -n 20)
     [ -n "$newl" ] && { hitf="new failure output (nothing in the changed files is named)"; cp "$newn" "$od/pending-$pk" 2>/dev/null; }
   fi
-  # remember this output as the old failure (through a temp file, so a planted fifo or symlink at $seen is replaced)
-  [ -n "$hitf" ] || { cp "$newn" "$seen.tmp$$" 2>/dev/null && mv -f "$seen.tmp$$" "$seen" 2>/dev/null; }
+  # remember it (merged with what was seen, through a temp file so a planted fifo or symlink is replaced); nothing normalised: keep the old record
+  if [ -z "$hitf" ] && [ -s "$newn" ]; then
+    { { [ -f "$seen" ] && [ ! -L "$seen" ] && cat "$seen"; cat "$newn"; } | LC_ALL=C sort -u > "$seen.tmp$$" && mv -f "$seen.tmp$$" "$seen"; } 2>/dev/null
+  fi
 fi
 if [ -z "$hitf" ]; then
   [ -n "$cnt" ] && rm -f "$cnt"

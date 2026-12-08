@@ -533,6 +533,15 @@ Found 2 errors in 1 file (checked 5 source files)"
   KEEP_STATE=1 sck "stack: changed counts and line numbers in an old failure do not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:7:3 error old
 Found 1 error in 1 file (checked 6 source files)"
   KEEP_STATE=1 sck "stack: a tool that was missing and is now installed blocks nothing it should not" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=sh: eslint: not found"
+  sck "stack: (setup) old failure recorded" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old"
+  # volatile text (pids, hashes, intermittent notices) never counts as new
+  KEEP_STATE=1 sck "stack: a changing pid line does not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+(node:222) Warning: x file:///p/a.js"
+  KEEP_STATE=1 sck "stack: an intermittent notice does not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+Starting a Gradle Daemon"
+  # after a pass, a diagnostic that says 'not found' is a real new failure
+  sck "stack: (setup) pass" 0 "" "$sp"
+  KEEP_STATE=1 sck "stack: a 'not found' diagnostic after a pass blocks" 2 "new since" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/other.ts:1:10: foo not found in './app'"
   # a block that is never fixed becomes the baseline when the retry bound lets the agent stop, so the next turn is not blocked again
   sck "stack: (setup) baseline" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old"
   KEEP_STATE=1 sck "stack: lasting new output blocks (1)" 2 "new since the last check" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
@@ -632,7 +641,8 @@ lib/x.ts:2:2 error lasting"
   # the note is shown once per project: a second block in the same state has none of it
   KEEP_STATE=1 sck "stack: no origin, on local main: the first block carries the note" 2 "committed at HEAD" "$sp" "" STUB_FAIL=1
   # a block goes to the agent and does not use up the once-only note: the user still gets it through a report
-  sck "stack: no origin, on local main: a user-facing report still carries the note once" 0 "committed at HEAD" "$sp" "" STUB_FAIL=1 STUB_OUT=sh:x:y
+  rm -f "$sxdg"/open-factory-*/seen-* "$sxdg"/open-factory-*/pending-*   # a block does not use up the note
+  KEEP_STATE=1 sck "stack: no origin, on local main: a user-facing report still carries the note once" 0 "committed at HEAD" "$sp" "" STUB_FAIL=1 STUB_OUT=sh:x:y
   KEEP_STATE=1 sck "stack: ... and not again" 0 "names none" "$sp" "" STUB_FAIL=1 STUB_OUT=sh:x:y
   ! printf '%s' "$err" | grep -q "committed at HEAD" && ok "stack: the weaker-protection note is not repeated in reports" || bad "stack: note repeated" "$err"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$sp/scripts/factory-stack.sh"

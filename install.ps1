@@ -639,6 +639,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
 if ($inGit) {
   $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-trace-eval.py', 'scripts/factory-ui-capture.mjs', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/audit-seal.sh', 'scripts/audit-export.sh', 'scripts/factory-scan.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-allowlist.sh', 'scripts/factory-docs.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/safe-merge.sh', '.factory/stack.conf', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
   Write-Host "Next: commit the kit on its own (cd $dst && git add $($kitPaths -join ' ') && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
+  Write-Host "Commit it to your default branch (and push): the headless runner, lanes and CI read scripts/factory-allowlist.sh from there, and with it missing agents can run no stack commands."
 } else {
   Write-Host "Next: start your tool in $dst and describe an outcome."
 }

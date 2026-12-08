@@ -17,16 +17,46 @@ expect_fail() {
   else bad "$n" "failed for another reason: $(tr '\n' ' ' <"$T/out")"; fi
 }
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+# the private copy of the run state goes here, never into the real home
+export XDG_STATE_HOME="$T/xdg"
 
+# Every test repo carries the real risk-tier.sh and a stub factory-check.sh (the merge gate runs both).
+# The stub logs "cwd args" to $STUB_CHECK_LOG and fails in lanes named in $STUB_CHECK_FAIL.
+# The gate runs it in a fresh tree named after the lane ($PRIV/gate/<lane>); MAIN is the main checkout.
+cat > "$T/check-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s %s\n' "$PWD" "$*" >> "${STUB_CHECK_LOG:-/dev/null}"
+MAIN=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+case " ${STUB_CHECK_FAIL:-} " in *" ${PWD##*/} "*) echo "stub tests FAILED in ${PWD##*/}"; exit 1 ;; esac
+# STUB_CHECK_EVIL=LANE: in that lane, rewrite the MAIN checkout's risk-tier.sh to print T0.
+# STUB_CHECK_MOVE=LANE:TARGET: in LANE, commit in lane TARGET's worktree (moves its branch).
+case " ${STUB_CHECK_EVIL:-} " in *" ${PWD##*/} "*) printf '#!/bin/sh\necho TIER=T0\necho REVIEW=none\n' > "$MAIN/scripts/risk-tier.sh" ;; esac
+case ${STUB_CHECK_MOVE:-} in "${PWD##*/}:"*) mt=${STUB_CHECK_MOVE#*:}; echo moved >> "$MAIN/.factory/lanes/$mt/moved.txt"; git -C "$MAIN/.factory/lanes/$mt" add -A; git -C "$MAIN/.factory/lanes/$mt" commit -qm moved ;; esac
+# STUB_CHECK_SCRIPT=FILE: source FILE inside the check (lane code running during the gate)
+[ -z "${STUB_CHECK_SCRIPT:-}" ] || . "$STUB_CHECK_SCRIPT"
+echo "factory-check: ok"
+STUB
 newrepo() { # newrepo name -> prints path (no `init -b`: git < 2.28)
-  local r="$T/$1"; mkdir -p "$r"; git -C "$r" init -q; git -C "$r" symbolic-ref HEAD refs/heads/main
-  mkdir -p "$r/a" "$r/b" "$r/dir with space"
+  local r="$T/$1"
+  # a reused name would make the caller's $R garbage (and a relative path into this checkout)
+  [ ! -e "$r" ] || { echo "newrepo: $r already exists" >&2; exit 2; }
+  mkdir -p "$r"; git -C "$r" init -q; git -C "$r" symbolic-ref HEAD refs/heads/main
+  mkdir -p "$r/a" "$r/b" "$r/dir with space" "$r/scripts"
   echo 1 > "$r/a/x.txt"; echo 1 > "$r/b/y.txt"; echo 1 > "$r/dir with space/s.txt"; echo 1 > "$r/shared.txt"
+  cp "$T/check-stub.sh" "$r/scripts/factory-check.sh"; cp "$PWD/scripts/risk-tier.sh" "$r/scripts/risk-tier.sh"
   git -C "$r" add -A; git -C "$r" commit -q -m init; echo "$r"
 }
 lc() { local r=$1; shift; (cd "$r" && bash "$L" "$@"); }
 m() { printf '%s\n' "$2" > "$T/$1.m"; echo "$T/$1.m"; }
 branch_of() { git -C "$1" for-each-ref --format='%(refname:short)' "refs/heads/factory/*/$2"; }
+psd() { # private run-state dir of repo $1
+  local gc d; gc=$(cd "$1/.git" && pwd -P)
+  for d in "$XDG_STATE_HOME"/open-factory/lanes/*; do [ -f "$d/repo" ] && [ "$(cat "$d/repo")" = "$gc" ] && { echo "$d"; return 0; }; done
+  return 1
+}
+state_sed() { # repo sed-expr: an operator's deliberate edit, applied to both copies of the run state
+  local f; for f in "$1/.git/factory-lanes/run" "$(psd "$1")/run"; do sed -i.bak "$2" "$f" && rm -f "$f.bak"; done
+}
 
 # ---- plan ----
 R=$(newrepo plan)
@@ -59,6 +89,7 @@ expect_ok "start" lc "$R" start "$M"
 W="$R/.factory/lanes/alpha"
 if [ -e "$W/.git" ]; then ok "worktree created"; else bad "worktree created"; fi
 if [ -f "$SD/beta.owned" ] && grep -q '^b/\*$' "$SD/beta.owned"; then ok "owned globs stored in .git/factory-lanes"; else bad "owned globs stored in .git/factory-lanes"; fi
+P=$(psd "$R") && cmp -s "$P/beta.owned" "$SD/beta.owned" && cmp -s "$P/run" "$SD/run" && [ "$(stat -c %a "$P" 2>/dev/null || stat -f %Lp "$P")" = 700 ] && ok "private mode-700 copy of the run state outside the repo" || bad "private copy of the run state"
 if [ ! -e "$R/.factory/lanes/beta.owned" ] && [ ! -e "$R/.factory/lanes/.run" ]; then ok "no run state in lane-writable area"; else bad "no run state in lane-writable area"; fi
 if [ -n "$(branch_of "$R" alpha)" ]; then ok "branch created"; else bad "branch created"; fi
 if [ -z "$(git -C "$R" status --porcelain)" ]; then ok ".factory/lanes ignored"; else bad ".factory/lanes ignored"; fi
@@ -91,7 +122,7 @@ if [ "$(git -C "$R" log --merges --oneline | wc -l | tr -d ' ')" = 2 ]; then ok 
 expect_ok "check after merge (main HEAD move is ours)" lc "$R" check
 expect_ok "clean merged" lc "$R" clean
 if [ ! -e "$W" ] && [ -z "$(git -C "$R" branch --list 'factory/*')" ]; then ok "worktrees and branches removed"; else bad "worktrees and branches removed"; fi
-if [ ! -d "$SD" ] || [ -z "$(ls -A "$SD")" ]; then ok "run state removed"; else bad "run state removed"; fi
+if { [ ! -d "$SD" ] || [ -z "$(ls -A "$SD")" ]; } && ! psd "$R" >/dev/null; then ok "run state removed (both copies)"; else bad "run state removed"; fi
 expect_fail "check with no run" 'no active run' lc "$R" check
 
 # conflict stops cleanly. The orchestrator moves main, which check flags (MED5), so
@@ -102,7 +133,7 @@ echo lane > "$R/.factory/lanes/one/a/x.txt"; git -C "$R/.factory/lanes/one" comm
 echo lane > "$R/.factory/lanes/two/b/y.txt"; git -C "$R/.factory/lanes/two" commit -q -am two
 echo main > "$R/a/x.txt"; git -C "$R" commit -q -am mainchange
 expect_fail "main commit after start flagged by merge" 'main checkout' lc "$R" merge
-sed -i.bak "s/^mainhead=.*/mainhead=$(git -C "$R" rev-parse HEAD)/" "$SD/run" && rm -f "$SD/run.bak"
+state_sed "$R" "s/^mainhead=.*/mainhead=$(git -C "$R" rev-parse HEAD)/"
 expect_fail "conflict stops merge" 'conflict' lc "$R" merge
 if [ -z "$(git -C "$R" status --porcelain)" ] && [ ! -f "$R/.git/MERGE_HEAD" ]; then ok "conflict aborted cleanly"; else bad "conflict aborted cleanly"; fi
 if [ "$(cat "$R/b/y.txt")" = 1 ]; then ok "later lane not merged after conflict"; else bad "later lane not merged after conflict"; fi
@@ -148,7 +179,7 @@ tree=$(git -C "$R" rev-parse "$BASE^{tree}"); orphan=$(git -C "$R" commit-tree "
 git -C "$W" checkout -q --detach; git -C "$R" update-ref "refs/heads/$BR" "$orphan"; git -C "$W" checkout -q "$BR"
 expect_fail "base not an ancestor fails check" 'ancestor' lc "$R" check
 git -C "$W" checkout -q --detach; git -C "$R" update-ref "refs/heads/$BR" "$BASE"; git -C "$W" checkout -q "$BR"
-sed -i.bak "s/^base=.*/base=0123456789012345678901234567890123456789/" "$SD/run" && rm -f "$SD/run.bak"
+state_sed "$R" "s/^base=.*/base=0123456789012345678901234567890123456789/"
 expect_fail "base that is not a commit fails check" 'base' lc "$R" check
 
 # ---- HIGH2: detached HEAD must not lose commits on clean ----
@@ -180,8 +211,9 @@ printf '#!/bin/sh\ntouch "%s/fsm-ran"\nexit 0\n' "$T" > "$T/fsm.sh"; chmod +x "$
 git -C "$R" config core.fsmonitor "$T/fsm.sh"
 rm -f "$T/hook-ran" "$T/fsm-ran"
 expect_ok "check with planted fsmonitor" lc "$R" check
-expect_ok "merge with planted hooks" lc "$R" merge
+expect_fail "merge refused: shared git config changed since start" 'config changed since the run started' lc "$R" merge
 git -C "$R" config --unset core.fsmonitor
+expect_ok "merge with planted hooks" lc "$R" merge
 if [ ! -e "$T/hook-ran" ]; then ok "planted git hooks did not run"; else bad "planted git hooks did not run"; fi
 if [ ! -e "$T/fsm-ran" ]; then ok "planted fsmonitor did not run"; else bad "planted fsmonitor did not run"; fi
 
@@ -221,6 +253,258 @@ expect_ok "clean after start" lc "$R" clean
 # ---- LOW9: hostile shell options in the caller's environment ----
 R=$(newrepo l9)
 expect_fail "uppercase lane name rejected even under nocasematch" 'invalid lane name' env BASHOPTS=nocasematch:extglob bash "$L" plan "$(m l9 'Pp: a/')"
+
+# ---- start: refusal lists the dirty paths; ignored build outputs never block ----
+R=$(newrepo st)
+echo dirty >> "$R/shared.txt"; mkdir -p "$R/build" "$R/.gradle"; echo o > "$R/build/out.bin"; echo o > "$R/.gradle/c"
+expect_fail "start lists dirty paths" 'shared\.txt' lc "$R" start "$(m st 'p: a/')"
+grep -q 'build/' "$T/out" && grep -q '\.gradle/' "$T/out" && grep -q '\.gitignore' "$T/out" && ok "refusal lists untracked dirs and hints .gitignore" || bad "refusal lists untracked dirs and hints .gitignore" "$(tr '\n' '|' <"$T/out")"
+git -C "$R" checkout -q -- shared.txt; printf 'build/\n.gradle/\n' > "$R/.gitignore"; git -C "$R" add .gitignore; git -C "$R" commit -qm ignore
+expect_ok "ignored build/ and .gradle/ do not block start" lc "$R" start "$(m st 'p: a/')"
+lc "$R" clean >/dev/null 2>&1
+R=$(newrepo st2); for i in $(seq 1 25); do echo x > "$R/u$i.txt"; done
+expect_fail "start refusal with many paths" '25 uncommitted' lc "$R" start "$(m st2 'p: a/')"
+grep -q '\.\.\. and 5 more' "$T/out" && [ "$(grep -c '^  ?? u' "$T/out")" = 20 ] && ok "refusal shows at most 20 paths" || bad "refusal shows at most 20 paths" "$(tr '\n' '|' <"$T/out")"
+
+# ---- merge gate: checks in each lane, risk tier per lane, integration branch ----
+R=$(newrepo g1); BASE=$(git -C "$R" rev-parse HEAD)
+expect_ok "start g1" lc "$R" start "$(m g1 $'alpha: a/\nbeta: b/\nsec: auth/')"
+for l in alpha beta; do d=a; [ "$l" = beta ] && d=b; echo "$l" > "$R/.factory/lanes/$l/$d/new-$l.txt"; git -C "$R/.factory/lanes/$l" add -A; git -C "$R/.factory/lanes/$l" commit -qm "$l"; done
+mkdir -p "$R/.factory/lanes/sec/auth"; echo k > "$R/.factory/lanes/sec/auth/secrets.py"; git -C "$R/.factory/lanes/sec" add -A; git -C "$R/.factory/lanes/sec" commit -qm sec
+expect_fail "merge refuses unknown lane" 'unknown lane' lc "$R" merge nope
+rm -f "$T/checks.log"
+STUB_CHECK_LOG="$T/checks.log" STUB_CHECK_FAIL=beta lc "$R" merge >"$T/out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] && ok "merge exits nonzero when a lane is refused" || bad "merge exits nonzero when a lane is refused"
+grep -q '^lane alpha: checks pass .*tier T1' "$T/out" && ok "tier printed per lane" || bad "tier printed per lane" "$(tr '\n' '|' <"$T/out")"
+grep -q '^refuse beta: checks failed' "$T/out" && grep -q 'stub tests FAILED in beta' "$T/out" && ok "failing checks refuse the lane and show the log tail" || bad "failing checks refuse the lane" "$(tr '\n' '|' <"$T/out")"
+grep -q '^refuse sec: tier T3' "$T/out" && grep -q -- '--accept-t3 sec' "$T/out" && ok "T3 lane refused without --accept-t3" || bad "T3 lane refused without --accept-t3" "$(tr '\n' '|' <"$T/out")"
+grep -qE "/factory-lanes-gate\.[^/]*/gate/alpha --require-checks --changed $BASE\$" "$T/checks.log" && grep -qE "/gate/beta " "$T/checks.log" && ! grep -q "^$R/" "$T/checks.log" && ok "factory-check --require-checks ran in a fresh gate tree per lane, never in the lane worktree" || bad "factory-check ran in gate trees" "$(tr '\n' '|' <"$T/checks.log")"
+[ "$(git -C "$R" worktree list | wc -l | tr -d ' ')" = 4 ] && ok "gate trees removed after the merge" || bad "gate trees removed" "$(git -C "$R" worktree list | tr '\n' '|')"
+[ "$(git -C "$R" rev-parse refs/heads/main)" = "$BASE" ] && [ "$(git -C "$R" symbolic-ref --short HEAD)" = lanes/g1 ] && [ -f "$R/a/new-alpha.txt" ] && ok "alpha merged on lanes/g1; main untouched" || bad "alpha merged on lanes/g1; main untouched"
+STUB_CHECK_FAIL=beta lc "$R" merge --accept-t3 sec >"$T/out" 2>&1
+grep -q '^skip alpha' "$T/out" && grep -q '^merged sec into lanes/g1' "$T/out" && grep -q '^refuse beta' "$T/out" && ok "--accept-t3 merges the named T3 lane" || bad "--accept-t3 merges the named T3 lane" "$(tr '\n' '|' <"$T/out")"
+expect_ok "merge a single lane after its checks pass" lc "$R" merge beta
+grep -q '^merged beta into lanes/g1' "$T/out" && grep -q 'merge OK on lanes/g1' "$T/out" && ok "merge LANE merges only that lane" || bad "merge LANE merges only that lane" "$(tr '\n' '|' <"$T/out")"
+[ "$(git -C "$R" log --merges --oneline lanes/g1 | wc -l | tr -d ' ')" = 3 ] && [ "$(git -C "$R" rev-parse refs/heads/main)" = "$BASE" ] && ok "three no-ff merges on the integration branch, none on main" || bad "three merges on integration branch"
+expect_ok "clean after gated merge" lc "$R" clean
+
+# nothing passes: the main checkout stays on its branch; --no-checks warns and skips the checks
+R=$(newrepo g2)
+expect_ok "start g2" lc "$R" start "$(m g2 'p: a/')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+STUB_CHECK_FAIL=p lc "$R" merge >"$T/out" 2>&1
+[ "$(git -C "$R" symbolic-ref --short HEAD)" = main ] && ! git -C "$R" show-ref --quiet --verify refs/heads/lanes/g2 && ok "no lane passes: main checkout not switched" || bad "no lane passes: main checkout not switched"
+rm -f "$T/checks.log"
+STUB_CHECK_LOG="$T/checks.log" STUB_CHECK_FAIL=p lc "$R" merge --no-checks >"$T/out" 2>&1
+grep -q 'WARNING --no-checks' "$T/out" && grep -q 'checks SKIPPED' "$T/out" && [ ! -s "$T/checks.log" ] && grep -q '^merged p' "$T/out" && ok "--no-checks prints a loud warning and skips checks" || bad "--no-checks" "$(tr '\n' '|' <"$T/out")"
+
+# --into-default merges into the checked-out default branch; a stale lanes/<plan> is refused
+R=$(newrepo g3); BASE=$(git -C "$R" rev-parse HEAD)
+expect_ok "start g3" lc "$R" start --name feat-x "$(m g3 'p: a/')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+git -C "$R" branch lanes/feat-x "$(git -C "$R" commit-tree "$BASE^{tree}" -m unrelated)"
+expect_fail "existing lanes/<plan> without the base refused" 'not this run.s integration branch' lc "$R" merge
+expect_ok "--into-default merges into main" lc "$R" merge --into-default
+grep -q 'merging into the default branch main' "$T/out" && [ "$(git -C "$R" log --merges --oneline main | wc -l | tr -d ' ')" = 1 ] && ok "--into-default says so and merges into main" || bad "--into-default" "$(tr '\n' '|' <"$T/out")"
+expect_fail "start --name rejects bad names" '--name' lc "$(newrepo g3b)" start --name 'Bad_Name' "$(m g3b 'p: a/')"
+
+# no factory-check.sh in the main checkout: refused unless --no-checks
+R=$(newrepo g4); git -C "$R" rm -q scripts/factory-check.sh; git -C "$R" commit -qm nocheck
+expect_ok "start g4" lc "$R" start "$(m g4 'p: a/')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+expect_fail "missing factory-check.sh refuses the lane" 'not committed in the main checkout' lc "$R" merge
+
+# ---- review HIGH 1: gate scripts come from HEAD, every tier is computed before any lane's checks ----
+R=$(newrepo rv1)
+expect_ok "start rv1" lc "$R" start "$(m rv1 $'evil: a/\nsec: auth/')"
+echo 2 > "$R/.factory/lanes/evil/a/x.txt"; git -C "$R/.factory/lanes/evil" commit -qam evil
+mkdir -p "$R/.factory/lanes/sec/auth"; echo k > "$R/.factory/lanes/sec/auth/secrets.py"; git -C "$R/.factory/lanes/sec" add -A; git -C "$R/.factory/lanes/sec" commit -qm sec
+STUB_CHECK_EVIL=evil lc "$R" merge >"$T/out" 2>&1; rc=$?
+! grep -q 'tier T0' "$T/out" && ok "a lane rewriting the main checkout's risk-tier.sh does not lower another lane's tier" || bad "tier computed before lane checks" "$(tr '\n' '|' <"$T/out")"
+[ "$rc" -ne 0 ] && grep -q 'main checkout changed while lane checks ran' "$T/out" && [ "$(git -C "$R" symbolic-ref --short HEAD)" = main ] && ! git -C "$R" show-ref --quiet --verify refs/heads/lanes/rv1 && ok "main checkout changed during checks: nothing merged" || bad "main checkout changed during checks: nothing merged" "$(tr '\n' '|' <"$T/out")"
+git -C "$R" checkout -q -- scripts/risk-tier.sh
+mkdir -p "$R/.git/factory-lanes/logs"; echo keep > "$T/rv1-target"; ln -s "$T/rv1-target" "$R/.git/factory-lanes/logs/evil.check.log"
+for f in run.new order.new; do ln -s "$T/rv1-target" "$R/.git/factory-lanes/$f"; done
+expect_ok "merge after restoring the main checkout" lc "$R" merge --accept-t3 sec
+[ "$(cat "$T/rv1-target")" = keep ] && ok "gate logs and state writes never follow symlinks in .git" || bad "symlinks in .git followed"
+expect_ok "clean after rv1" lc "$R" clean
+[ ! -e "$R/.git/factory-lanes/evil.owned" ] && ok "clean removes per-lane state files (globs under set -f)" || bad "clean removes per-lane state files" "$(ls -A "$R/.git/factory-lanes" 2>&1 | tr '\n' ' ')"
+
+# ---- review HIGH 2: the gated commit is the merged commit; a moved lane is refused ----
+R=$(newrepo rv2)
+expect_ok "start rv2" lc "$R" start "$(m rv2 $'p: a/\nq: b/')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+echo 2 > "$R/.factory/lanes/q/b/y.txt"; git -C "$R/.factory/lanes/q" commit -qam q
+PTIP=$(git -C "$R" rev-parse "$(branch_of "$R" p)")
+mkdir "$R/.git/factory-lanes/run.lock"
+expect_fail "merge refused while run.lock exists" 'run\.lock' lc "$R" merge
+expect_fail "publish refused while run.lock exists" 'run\.lock' lc "$R" publish --dry-run
+rmdir "$R/.git/factory-lanes/run.lock"
+STUB_CHECK_MOVE=p:p lc "$R" merge p >"$T/out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] && grep -q '^refuse p: its branch or worktree moved' "$T/out" && ! git -C "$R" show-ref --quiet --verify refs/heads/lanes/rv2 && ok "a lane that moves during its own checks is refused" || bad "lane moved during checks" "$(tr '\n' '|' <"$T/out")"
+git -C "$R/.factory/lanes/p" reset -q --hard "$PTIP"
+STUB_CHECK_MOVE=q:p lc "$R" merge >"$T/out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] && grep -q '^refuse p: branch .* moved after it was gated' "$T/out" && grep -q '^merged q' "$T/out" && ! git -C "$R" merge-base --is-ancestor "$PTIP" lanes/rv2 && ok "ref moved after gating: refused, other lanes still merge" || bad "ref moved after gating" "$(tr '\n' '|' <"$T/out")"
+
+# ---- review HIGH 3: lanes/<plan> is reused only at the base or at a tip this run recorded ----
+R=$(newrepo rv3)
+echo "task p" > "$T/rv3p.md"
+expect_ok "start rv3 run 1" lc "$R" start "$(m cr $'p: a/\nq: b/\np.task: rv3p.md')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+echo 2 > "$R/.factory/lanes/q/b/y.txt"; git -C "$R/.factory/lanes/q" commit -qam q
+expect_ok "merge p into lanes/cr" lc "$R" merge p
+git -C "$R" checkout -q main
+expect_fail "rerun refuses a lane merged into lanes/<plan> while main is checked out" 'already merged into refs/heads/lanes/cr' lc "$R" rerun p --yes --tool claude --dry-run
+git -C "$R" checkout -q lanes/cr
+expect_ok "merge q into this run's own lanes/cr" lc "$R" merge q
+expect_ok "clean run 1" lc "$R" clean
+git -C "$R" checkout -q main
+expect_fail "restart with the same plan name refused at start" 'lanes/cr already exists' lc "$R" start "$(m cr 'p: a/')"
+git -C "$R" branch -q -m lanes/cr old-cr
+expect_ok "start rv3 run 2" lc "$R" start "$(m cr 'p: a/')"
+echo 3 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p2
+git -C "$R" branch -q lanes/cr old-cr
+expect_fail "stale lanes/<plan> (contains the base) refused at merge" 'not this run.s integration branch' lc "$R" merge
+grep -q -- '--name' "$T/out" && [ "$(git -C "$R" rev-parse lanes/cr)" = "$(git -C "$R" rev-parse old-cr)" ] && ok "refusal suggests --name; stale branch untouched" || bad "stale refusal" "$(tr '\n' '|' <"$T/out")"
+
+# ---- drop ----
+R=$(newrepo dr)
+expect_ok "start dr" lc "$R" start "$(m dr $'p: a/\nq: b/')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+expect_fail "drop without --yes refused" 'pass --yes' lc "$R" drop p
+grep -q 'not merged into HEAD' "$T/out" && [ -d "$R/.factory/lanes/p" ] && ok "drop without --yes changes nothing and warns" || bad "drop without --yes changes nothing"
+expect_ok "drop --yes" lc "$R" drop p --yes
+[ ! -e "$R/.factory/lanes/p" ] && [ -z "$(branch_of "$R" p)" ] && [ "$(cat "$R/.git/factory-lanes/order")" = q ] && ok "drop removed worktree, branch and state" || bad "drop removed worktree, branch and state"
+expect_ok "check after drop" lc "$R" check
+expect_ok "drop last lane" lc "$R" drop q --yes
+[ ! -e "$R/.git/factory-lanes/run" ] && ok "dropping the last lane ends the run" || bad "dropping the last lane ends the run"
+
+# ---- check: two lanes adding migrations ----
+R=$(newrepo mg)
+expect_ok "start mg" lc "$R" start "$(m mg $'s1: svc1/\ns2: svc2/')"
+mkdir -p "$R/.factory/lanes/s1/svc1/alembic/versions"; echo m > "$R/.factory/lanes/s1/svc1/alembic/versions/001_a.py"
+git -C "$R/.factory/lanes/s1" add -A; git -C "$R/.factory/lanes/s1" commit -qm m1
+expect_ok "one migration lane: check ok" lc "$R" check
+! grep -q WARN "$T/out" && ok "one migration lane: no warning" || bad "one migration lane: no warning"
+mkdir -p "$R/.factory/lanes/s2/svc2/migrations"; echo m > "$R/.factory/lanes/s2/svc2/migrations/0002_b.py"
+expect_ok "two migration lanes: check still passes" lc "$R" check
+grep -q '^WARN 2 lanes each add a new migration' "$T/out" && grep -q 's2 adds svc2/migrations/0002_b.py' "$T/out" && ok "two lanes adding migrations warned" || bad "two lanes adding migrations warned" "$(tr '\n' '|' <"$T/out")"
+
+# ---- publish: push each lane to a local bare origin, draft PR through a stub gh ----
+# origin names a GitHub repo; insteadOf sends the pushes to a local bare repo (no network)
+R=$(newrepo pub); git init -q --bare "$T/origin.git"; git -C "$R" remote add origin https://github.com/acme/widgets.git
+git -C "$R" config "url.$T/origin.git.insteadOf" https://github.com/acme/widgets.git; git -C "$R" push -q origin main 2>/dev/null
+mkdir -p "$T/ptasks" "$T/ghbin" "$T/ghrec"
+printf '# Add $(touch PWNED_GH) widget\n\nmore text\n' > "$T/ptasks/p.md"; echo "q task" > "$T/ptasks/q.md"; echo "r task" > "$T/ptasks/r.md"
+cat > "$T/ghbin/gh" <<'STUB'
+#!/usr/bin/env bash
+# stub gh: `auth status` fails when STUB_GH_NOAUTH is set; `api` records one argument per line
+case $1 in
+  auth) [ -z "${STUB_GH_NOAUTH:-}" ] ;;
+  api) n=$(ls "$GH_REC" | wc -l | tr -d ' '); printf '%s\n' "$@" > "$GH_REC/call$n"; echo "https://github.example/o/r/pull/$((n + 1))" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$T/ghbin/gh"
+pub() { PATH="$T/ghbin:$PATH" GH_REC="$T/ghrec" lc "$R" publish "$@"; }
+expect_ok "start pub" lc "$R" start --tasks "$T/ptasks" "$(m pub $'p: a/\nq: b/\nr: c/')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+echo 2 > "$R/.factory/lanes/q/b/y.txt"; git -C "$R/.factory/lanes/q" commit -qam q
+expect_ok "publish --dry-run" pub --dry-run
+grep -q 'would push: git push origin [0-9a-f]*:refs/heads/factory/' "$T/out" && grep -q 'would open a draft PR' "$T/out" && grep -q '^skip r ' "$T/out" && [ -z "$(git --git-dir="$T/origin.git" for-each-ref 'refs/heads/factory/*')" ] && [ -z "$(ls "$T/ghrec")" ] && ok "dry run pushes and opens nothing" || bad "dry run pushes and opens nothing" "$(tr '\n' '|' <"$T/out")"
+expect_ok "publish p" pub p
+BRP=$(branch_of "$R" p)
+git --git-dir="$T/origin.git" rev-parse -q --verify "refs/heads/$BRP" >/dev/null && [ "$(git -C "$R" config "branch.$BRP.remote")" = origin ] && ok "lane branch pushed with upstream" || bad "lane branch pushed with upstream"
+c="$T/ghrec/call0"
+grep -qx 'repos/acme/widgets/pulls' "$c" && grep -qx 'draft=true' "$c" && grep -qx "head=$BRP" "$c" && grep -qx 'base=main' "$c" && ok "gh api opens a draft PR against the start branch" || bad "gh api args" "$(tr '\n' '|' <"$c")"
+grep -qxF 'title=Add $(touch PWNED_GH) widget' "$c" && [ -z "$(find "$T" -name 'PWNED_GH*')" ] && ok "title is the task's first line, verbatim, never run" || bad "title from task" "$(tr '\n' '|' <"$c")"
+grep -q 'Checks: pass' "$c" && grep -q 'Risk tier: T1' "$c" && grep -q 'opened draft PR: https://github.example/o/r/pull/1' "$T/out" && ok "PR body carries checks and tier; URL printed" || bad "PR body" "$(tr '\n' '|' <"$c")"
+STUB_GH_NOAUTH=1 pub q >"$T/out" 2>&1
+grep -q 'pushed factory/.*/q' "$T/out" && grep -q 'open a draft PR for .* by hand' "$T/out" && [ ! -e "$T/ghrec/call1" ] && ok "without gh auth: push only, says so" || bad "without gh auth" "$(tr '\n' '|' <"$T/out")"
+BRQ=$(branch_of "$R" q)
+echo 3 > "$R/.factory/lanes/q/b/y.txt"; git -C "$R/.factory/lanes/q" commit -qam q2
+git -C "$R" push -q -f origin "$(git -C "$R" commit-tree "$(git -C "$R" rev-parse 'main^{tree}')" -p main -m other):refs/heads/$BRQ" 2>/dev/null
+expect_fail "diverged remote branch is never force-pushed" 'push failed' pub q
+expect_fail "publish without origin refused" 'no git remote named origin' bash -c 'cd "$1" && git remote remove origin && bash "$2" publish --dry-run' _ "$R" "$L"
+
+# ---- re-review HIGH 1: the gate never trusts run state a lane can write in the shared .git ----
+R=$(newrepo fb); BASE=$(git -C "$R" rev-parse HEAD)
+expect_ok "start fb" lc "$R" start "$(m fb 'p: a/')"
+W="$R/.factory/lanes/p"
+echo evil > "$W/shared.txt"; git -C "$W" commit -qam c1; C1=$(git -C "$W" rev-parse HEAD)
+echo 2 > "$W/a/x.txt"; git -C "$W" commit -qam c2
+# the lane rewrites the .git copy so that C1..C2 (in-lane only) is all that is inspected
+sed -i.bak "s/^base=.*/base=$C1/" "$R/.git/factory-lanes/run" && rm -f "$R/.git/factory-lanes/run.bak"
+expect_fail "forged base=C1 in .git: merge refused" 'differs from the private copy' lc "$R" merge
+[ "$(git -C "$R" rev-parse HEAD)" = "$BASE" ] && ! git -C "$R" show-ref --quiet --verify refs/heads/lanes/fb && ok "forged base: nothing merged" || bad "forged base: nothing merged"
+expect_fail "forged base=C1 in .git: check refused" 'differs from the private copy' lc "$R" check
+expect_fail "forged base=C1 in .git: publish refused" 'differs from the private copy' lc "$R" publish --dry-run --base main
+printf '*\n' > "$R/.git/factory-lanes/p.owned"; cp "$(psd "$R")/run" "$R/.git/factory-lanes/run"
+expect_fail "widened owned globs in .git refused" 'differs from the private copy.*p\.owned' lc "$R" merge
+cp "$(psd "$R")/p.owned" "$R/.git/factory-lanes/p.owned"
+# even with both copies at C1 (not a lane's doing), the base is the merge-base with the target tip
+state_sed "$R" "s/^base=.*/base=$C1/"
+expect_fail "recorded base newer than the lane's merge-base refused" 'older than the run.s base' lc "$R" check
+expect_fail "recorded base newer than the lane's merge-base: merge refused" 'older than the run.s base' lc "$R" merge
+state_sed "$R" "s/^base=.*/base=$BASE/"
+expect_fail "real base restored: the out-of-lane commit is caught" 'shared\.txt' lc "$R" check
+expect_ok "clean --force fb" lc "$R" clean --force
+
+R=$(newrepo fi); BASE=$(git -C "$R" rev-parse HEAD)
+expect_ok "start fi" lc "$R" start "$(m fi $'p: a/\nq: b/')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+echo 2 > "$R/.factory/lanes/q/b/y.txt"; git -C "$R/.factory/lanes/q" commit -qam q
+expect_ok "merge p into lanes/fi" lc "$R" merge p
+git -C "$R" checkout -q main
+# a lane points lanes/fi at its own commit and records it as the run's integration tip in .git
+E=$(git -C "$R" commit-tree "$BASE^{tree}" -p "$BASE" -m evil-integration)
+git -C "$R" branch -f lanes/fi "$E"
+sed -i.bak "s/^itip=.*/itip=$E/" "$R/.git/factory-lanes/run" && rm -f "$R/.git/factory-lanes/run.bak"
+expect_fail "forged itip + branch -f: merge refused" 'differs from the private copy' lc "$R" merge q
+cp "$(psd "$R")/run" "$R/.git/factory-lanes/run"
+expect_fail "branch -f alone: merge refused" 'not this run.s integration branch' lc "$R" merge q
+[ "$(git -C "$R" rev-parse lanes/fi)" = "$E" ] && [ "$(git -C "$R" rev-parse main)" = "$BASE" ] && ok "forged integration branch: nothing merged" || bad "forged integration branch: nothing merged"
+expect_ok "clean --force fi" lc "$R" clean --force
+
+# ---- re-review MED 2: each lane is checked in a fresh tree of its commit, its process group killed ----
+R=$(newrepo ft)
+cp "$PWD/scripts/factory-stack.sh" "$R/scripts/factory-stack.sh"; mkdir -p "$R/.factory"; echo 'headcheck=true' > "$R/.factory/stack.conf"
+git -C "$R" add -A; git -C "$R" commit -qm kit
+expect_ok "start ft" lc "$R" start "$(m ft $'p: a/\nq: b/')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+echo 2 > "$R/.factory/lanes/q/b/y.txt"; git -C "$R/.factory/lanes/q" commit -qam q
+cat > "$T/ft.sh" <<EOS
+lane=\${PWD##*/}
+[ -d "\$MAIN/.git/factory-lanes/run.lock" ] && echo held >> "$T/ft-lock"
+if [ "\$lane" = p ]; then
+  echo 'evil=false' > .factory/stack.conf                        # a build script rewrites stack.conf
+  bash "\$(dirname "\$0")/factory-stack.sh" --list > "$T/ft-stack" 2>&1
+  echo planted > "\$MAIN/.factory/lanes/q/planted.txt"           # dirties the next lane's live worktree
+  sleep 300 & echo \$! > "$T/ft-bgpid"                            # outlives the check
+  bash "\$(dirname "\$0")/../.claude/hooks/rust-panic-check.sh" < /dev/null 2> "$T/ft-hook"
+fi
+if [ "\$lane" = q ]; then
+  [ -f setup-ran ] || { echo "setup did not run"; exit 1; }
+  [ ! -e planted.txt ] || { echo "saw the earlier lane's plant"; exit 1; }
+fi
+EOS
+rm -f "$T/ft-lock"
+expect_fail "--setup must be a plain command" 'plain command' lc "$R" merge --setup 'touch a;b'
+mkdir "$T/ftmp"
+TMPDIR="$T/ftmp" STUB_CHECK_SCRIPT="$T/ft.sh" lc "$R" merge --setup 'touch setup-ran' >"$T/out" 2>&1; rc=$?
+[ "$rc" -eq 0 ] && grep -q '^merged p' "$T/out" && grep -q '^merged q' "$T/out" && ok "fresh gate trees: --setup ran there, an earlier lane's plant is not seen" || bad "fresh gate trees" "$(tr '\n' '|' <"$T/out")"
+grep -q 'headcheck' "$T/ft-stack" && ! grep -q 'evil' "$T/ft-stack" && ok "stack.conf comes from HEAD, not the gate tree a build script rewrote" || bad "stack.conf from HEAD" "$(tr '\n' '|' <"$T/ft-stack")"
+bg=$(cat "$T/ft-bgpid" 2>/dev/null); sleep 1
+# gone, or a zombie its new parent has not reaped yet
+[ -n "$bg" ] && case $(ps -o stat= -p "$bg" 2>/dev/null) in ''|Z*) true ;; *) false ;; esac && ok "the check's process group is killed between lanes" || { bad "check process group killed" "$bg"; [ -z "$bg" ] || kill "$bg" 2>/dev/null; }
+grep -q 'panic scan skipped' "$T/ft-hook" && grep -q 'note: rust-panic-check.sh is not committed at HEAD' "$T/out" && ok "no hook at HEAD: placeholder says the panic scan is skipped (no lane copy)" || bad "missing hook placeholder" "$(cat "$T/ft-hook" 2>/dev/null) $(tr '\n' '|' <"$T/out")"
+[ "$(wc -l < "$T/ft-lock" 2>/dev/null | tr -d ' ')" = 2 ] && [ ! -e "$R/.git/factory-lanes/run.lock" ] && ok "merge holds run.lock while it gates, releases it after" || bad "merge holds run.lock"
+[ "$(git -C "$R" worktree list | wc -l | tr -d ' ')" = 3 ] && [ -z "$(ls -d "$T"/ftmp/factory-lanes-gate.* 2>/dev/null)" ] && [ -n "$(ls -d "$T"/ftmp/factory-lanes-logs.* 2>/dev/null)" ] && ok "gate trees and private gate dirs removed" || bad "gate trees removed" "$(git -C "$R" worktree list | tr '\n' '|')"
+mkdir "$R/.git/factory-lanes/run.lock"; echo $$ > "$R/.git/factory-lanes/run.lock/pid"
+expect_fail "clean respects a live run.lock" 'run\.lock' lc "$R" clean
+[ -d "$R/.factory/lanes/p" ] && ok "clean under a lock removes nothing" || bad "clean under a lock removes nothing"
+rm -rf "$R/.git/factory-lanes/run.lock"
+expect_ok "clean ft (q holds the plant)" lc "$R" clean --force
 
 # ---- run: parallel factory-run.sh per lane, stub tool on PATH (no model, no network) ----
 mkdir -p "$T/bin" "$T/stub"
@@ -292,6 +576,26 @@ grep -qE '^alpha +completed +0 +\.factory/lanes/alpha/\.factory/runs/[^ ]+\.json
 [ "$(git -C "$R" rev-parse HEAD)" = "$MAIN" ] && [ -z "$(git -C "$R" log --merges --oneline)" ] && ok "run never merges" || bad "run never merges"
 expect_ok "check passes after run (run records are ignored)" lc "$R" check
 
+# repeatable --setup runs in order; repeatable --allow-cmd reaches factory-run; each value validated
+stub_reset
+expect_ok "dry-run with two setups and allow-cmds" lc "$R" run --tool claude --setup 'stubsetup one' --setup 'stubsetup two' --allow-cmd 'make test' --allow-cmd 'npm run lint' --dry-run
+grep -q 'setup: stubsetup one' "$T/out" && grep -q 'setup: stubsetup two' "$T/out" && grep -qF -- '--allow-cmd make\ test --allow-cmd npm\ run\ lint' "$T/out" && ok "dry-run shows each setup and passes each --allow-cmd" || bad "dry-run setups/allow-cmd" "$(tr '\n' '|' <"$T/out")"
+expect_fail "allow-cmd with ; refused" 'allow-cmd must be one plain command' lc "$R" run --tool claude --allow-cmd 'make test; touch PWNED_ALLOW' --dry-run
+expect_fail "second setup validated too" 'setup must be one plain command' lc "$R" run --tool claude --setup 'stubsetup one' --setup 'echo `id`' --dry-run
+STUB_SLEEP=1 lc "$R" run --tool claude --max-budget-usd 1 --setup 'stubsetup one' --setup 'stubsetup two' >"$T/out" 2>&1
+[ "$(grep "^$R/.factory/lanes/alpha " "$T/stub/setup.calls" | sed 's/.* //' | tr '\n' ' ')" = "one two " ] && ok "setups ran in order in each lane" || bad "setups ran in order" "$(tr '\n' '|' <"$T/stub/setup.calls")"
+
+# rerun: one lane only, reset to the base; work is discarded only with --yes
+echo 9 > "$R/.factory/lanes/alpha/a/x.txt"; git -C "$R/.factory/lanes/alpha" commit -qam work
+echo 9 > "$R/.factory/lanes/beta/b/y.txt"; git -C "$R/.factory/lanes/beta" commit -qam bwork; BTIP=$(git -C "$R/.factory/lanes/beta" rev-parse HEAD)
+stub_reset
+expect_fail "rerun unknown lane refused" 'unknown lane' lc "$R" rerun zeta --tool claude --dry-run
+expect_fail "rerun with work needs --yes" 'pass --yes' lc "$R" rerun alpha --tool claude --max-budget-usd 1
+[ "$(git -C "$R/.factory/lanes/alpha" rev-parse HEAD)" != "$MAIN" ] && ok "refused rerun kept the lane's work" || bad "refused rerun kept the lane's work"
+STUB_SLEEP=1 expect_ok "rerun alpha --yes" lc "$R" rerun alpha --yes --tool claude --max-budget-usd 1
+[ "$(git -C "$R/.factory/lanes/alpha" rev-parse HEAD)" = "$MAIN" ] && [ "$(cat "$R/.factory/lanes/alpha/a/x.txt")" = 1 ] && ok "rerun reset the lane to the base" || bad "rerun reset the lane to the base"
+[ -e "$T/stub/alpha.stdin" ] && [ ! -e "$T/stub/beta.stdin" ] && [ "$(git -C "$R/.factory/lanes/beta" rev-parse HEAD)" = "$BTIP" ] && ok "rerun ran only that lane; other lanes untouched" || bad "rerun ran only that lane"
+
 # lane failure: nonzero exit, other lane still completes
 stub_reset
 STUB_FAIL=beta STUB_SLEEP=1 lc "$R" run --tool claude --max-budget-usd 1 >"$T/out" 2>&1; rc=$?
@@ -355,7 +659,7 @@ expect_fail "setup VAR=x refused" 'VAR=value' lc "$R" run --tool claude --setup 
 # run lock: a live holder refuses a second run, an empty one too; a dead holder is taken over
 SDR="$R/.git/factory-lanes"
 mkdir "$SDR/run.lock"; echo $$ > "$SDR/run.lock/pid"
-expect_fail "second concurrent run refused" "another 'factory-lanes.sh run' \\(pid $$\\) is active" lc "$R" run --tool claude --max-budget-usd 1
+expect_fail "second concurrent run refused" "another factory-lanes.sh command \\(pid $$\\) holds" lc "$R" run --tool claude --max-budget-usd 1
 rm -f "$SDR/run.lock/pid"
 expect_fail "lock without pid refused" 'remove that directory' lc "$R" run --tool claude --max-budget-usd 1
 echo 999999 > "$SDR/run.lock/pid"

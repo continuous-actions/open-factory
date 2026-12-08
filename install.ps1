@@ -141,7 +141,7 @@ function Test-ValidRel([string]$p) {
   foreach ($seg in $p.Split('/')) {   # also Windows spellings of .git (trailing dot or space, 8.3 short name)
     if ($seg -ieq '.git' -or $seg.StartsWith('.git.', [StringComparison]::OrdinalIgnoreCase) -or $seg.StartsWith('.git ', [StringComparison]::OrdinalIgnoreCase) -or $seg -imatch '^git~[0-9]') { return $false }
   }
-  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-trace-eval.py', 'scripts/factory-ui-capture.mjs', 'scripts/factory-publish.sh', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/audit-seal.sh', 'scripts/audit-export.sh', 'scripts/factory-scan.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-allowlist.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/safe-merge.sh') -ccontains $p) { return $true }
+  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-trace-eval.py', 'scripts/factory-ui-capture.mjs', 'scripts/factory-publish.sh', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/audit-seal.sh', 'scripts/audit-export.sh', 'scripts/factory-scan.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-allowlist.sh', 'scripts/factory-docs.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/safe-merge.sh') -ccontains $p) { return $true }
   foreach ($pre in '.agents/', '.claude/', '.codex/', '.cursor/', '.gemini/', 'rules-src/', '.github/instructions/', '.github/agents/', '.github/hooks/') { if ($p.StartsWith($pre, [StringComparison]::Ordinal)) { return $true } }
   return $false
 }
@@ -285,7 +285,7 @@ if (-not $WithRust -and -not (Test-AnyCargo $dst) -and (Test-Path -LiteralPath $
   try {
     Set-Location -LiteralPath $dst
     $rows = @(& bash ($stackScript -replace '\\', '/') --list --no-rust 2>$null)
-    $names = @($rows | ForEach-Object { ($_ -split "`t")[0] } | Where-Object { $_ -and $_ -cne 'custom' -and $_ -cne 'rust' } | Sort-Object -Unique -CaseSensitive)
+    $names = @($rows | ForEach-Object { ($_ -split "`t")[0] } | Where-Object { $_ -and $_ -cne 'custom' -and $_ -cne 'rust' -and $_ -cne 'docs' } | Sort-Object -Unique -CaseSensitive)
     if ($names.Count -gt 0) { $skipRust = $true; $otherStacks = $names -join ' ' }
   } catch { } finally { Set-Location -LiteralPath $prevLoc }
 }
@@ -521,7 +521,7 @@ Copy-Kit 'scripts\pr-guard-paths.sh' 'scripts\pr-guard-paths.sh'
 Copy-Kit 'scripts\factory-memory.py' 'scripts\factory-memory.py'
 foreach ($s in 'factory-insights', 'factory-skills', 'factory-trace-eval') { Copy-Kit "scripts\$s.py" "scripts\$s.py" }
 Copy-Kit 'scripts\factory-ui-capture.mjs' 'scripts\factory-ui-capture.mjs'
-foreach ($s in 'risk-tier', 'audit-report', 'audit-seal', 'audit-export', 'factory-scan', 'reviewer-trust', 'factory-stack', 'factory-allowlist', 'factory-lanes', 'factory-run', 'safe-merge') { Copy-Kit "scripts\$s.sh" "scripts\$s.sh" }
+foreach ($s in 'risk-tier', 'audit-report', 'audit-seal', 'audit-export', 'factory-scan', 'reviewer-trust', 'factory-stack', 'factory-allowlist', 'factory-docs', 'factory-lanes', 'factory-run', 'safe-merge') { Copy-Kit "scripts\$s.sh" "scripts\$s.sh" }
 if ($skipRust) {
   Write-Host "detected non-Rust stack ($otherStacks) and no Cargo.toml: skipping the Rust-only agents (rust-specialist, wasm-specialist) and rules (rust, wasm-core); pass --with-rust to install them"
   # scaffold .factory/stack.conf once, only if the stack script offers --init and you have none
@@ -637,7 +637,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
   $ErrorActionPreference = $prevEap
 }
 if ($inGit) {
-  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-trace-eval.py', 'scripts/factory-ui-capture.mjs', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/audit-seal.sh', 'scripts/audit-export.sh', 'scripts/factory-scan.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-allowlist.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/safe-merge.sh', '.factory/stack.conf', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
+  $kitPaths = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.agents', '.claude', '.codex', '.cursor', '.gemini', '.github/instructions', '.github/agents', '.github/hooks', 'rules-src', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-trace-eval.py', 'scripts/factory-ui-capture.mjs', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/audit-seal.sh', 'scripts/audit-export.sh', 'scripts/factory-scan.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-allowlist.sh', 'scripts/factory-docs.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/safe-merge.sh', '.factory/stack.conf', '.open-factory', '.gitignore', '.github/workflows/factory.yml', 'scripts/factory-publish.sh') | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) }
   Write-Host "Next: commit the kit on its own (cd $dst && git add $($kitPaths -join ' ') && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 } else {
   Write-Host "Next: start your tool in $dst and describe an outcome."

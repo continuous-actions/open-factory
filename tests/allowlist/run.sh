@@ -19,6 +19,8 @@ out=$( { row node-lint 'pnpm run lint'; row node-format-check 'npm run format:ch
 eq root "$out" "$(printf '%s\n' 'pnpm run lint' 'npm run format:check' 'ruff check .' 'mypy .' 'pytest' 'gofmt -l .' 'go vet ./...' 'go test ./...' 'mvn -q verify' 'mvn -q compile' './gradlew check' './gradlew -q compileJava')"
 eq uv-root "$( { row python-ruff 'uv run --frozen ruff check . --extend-exclude a'; row python-mypy 'uv run --frozen mypy .'; row python-pytest 'uv run --frozen pytest'; } | al)" \
   "$(printf '%s\n' 'uv run --frozen ruff check .' 'uv run --frozen mypy .' 'uv run --frozen pytest')"
+eq docs-root "$(row docs-links 'bash scripts/factory-docs.sh' | al)" "bash scripts/factory-docs.sh"
+eq docs-other "$(row docs-links 'bash other.sh' | al 2>/dev/null)" ""
 # uv without --frozen (could resolve and rewrite uv.lock) has no exact form
 eq uv-unfrozen "$( { row python-pytest 'uv run pytest'; row python-ruff:svc 'cd svc && uv run ruff check .'; } | al 2>/dev/null)" ""
 eq gradle-root "$( { row java-gradle 'gradle check'; row java-gradle-compile 'gradle -q compileJava'; row java-maven-compile 'mvn -q compile'; } | al)" \

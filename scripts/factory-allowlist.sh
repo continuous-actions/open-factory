@@ -89,6 +89,7 @@ map() {
         "pytest"|"pytest "*) if [ -z "$d" ]; then emit "pytest"; else emit "pytest $d"; fi; return 0;;
         "uv run --frozen pytest"|"uv run --frozen pytest "*) if [ -z "$d" ]; then emit "uv run --frozen pytest"; else emit "uv run --frozen --directory $d pytest"; fi; return 0;;
       esac;;
+    docs-links) if [ "$c" = "bash scripts/factory-docs.sh" ] && [ -z "$d" ]; then emit "bash scripts/factory-docs.sh"; return 0; fi;;
     go-fmt) if [ "$c" = "$GOFMT" ]; then if [ -z "$d" ]; then emit "gofmt -l ."; else emit "gofmt -l $d"; fi; return 0; fi;;
     go-vet) if [ "$c" = "go vet ./..." ]; then if [ -z "$d" ]; then emit "go vet ./..."; else emit "go -C $d vet ./..."; fi; return 0; fi;;
     go-test) if [ "$c" = "go test ./..." ]; then if [ -z "$d" ]; then emit "go test ./..."; else emit "go -C $d test ./..."; fi; return 0; fi;;

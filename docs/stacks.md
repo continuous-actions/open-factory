@@ -100,3 +100,5 @@ Tested only with stub tools (`tests/stacks/run.sh`): real npm, pnpm, yarn, bun, 
 - `pytest` exiting 5 (no tests collected) prints a NOTE and passes, so a fresh project is not red. Other pytest failures still fail.
 - A failing `node-*` check prints a hint to run your package manager's install first; a missing Python tool hints at `uv sync` or `pip install`; a failing ruff check hints at `ruff check --fix .`.
 - The installer ships `scripts/factory-allowlist.sh` and ignores `.gradle/`. Unattended runs read both scripts from the default branch, so commit the kit there first.
+
+A Markdown-only repo (no other stack detected, `scripts/factory-docs.sh` installed) gets one check, `docs-links: bash scripts/factory-docs.sh`: broken relative links and anchors, plus markdownlint when installed. It does not count as a stack for the Rust-agents decision at install time.

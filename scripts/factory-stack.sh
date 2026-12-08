@@ -207,6 +207,11 @@ if [ "$capped" -gt 0 ]; then
   echo "factory-stack: WARNING more than 12 projects found; $capped not checked (add them to .factory/stack.conf)" >&2; incomplete=1
 fi
 
+# Markdown-only repo (a knowledge base or docs): no other stack detected, but the kit's docs checker is installed and .md files exist
+if [ "${#nm[@]}" -eq 0 ] && mfok scripts/factory-docs.sh && [ -n "$(find . -maxdepth 4 \( -name .git -o -name node_modules -o -name vendor \) -prune -o -type f -name '*.md' -print 2>/dev/null | head -n 1)" ]; then
+  cur=.; add docs docs-links 'bash scripts/factory-docs.sh' 1
+fi
+
 # Owner overrides: .factory/stack.conf (or --config PATH), `name=command`, `#` comments. A known name replaces that check; a new name adds one.
 if [ -f "$conf" ]; then
   ln=0

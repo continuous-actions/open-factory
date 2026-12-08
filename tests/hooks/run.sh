@@ -1172,8 +1172,44 @@ out=$(cd "$pgr" && bash "$PG" base no-such-rev 2>&1); rc=$?
 out=$(cd "$pgr" && bash "$PG" 2>&1); rc=$?
 [ "$rc" = 2 ] && ok "pr-guard-paths: missing args fail closed" || bad "pr-guard-paths args" "rc=$rc $out"
 
+# ---------------------------------------------------------------------- connector-guard
+CG="$H/connector-guard.sh"
+cgcase() { out=$(printf '{"tool_name":"%s"}' "$2" | env ${4:+"$4"} bash "$CG" 2>&1); rc=$?
+  [ "$rc" = "$3" ] && ok "connector-guard: $1" || bad "connector-guard: $1" "rc=$rc $out"; }
+cgcase "send blocked" mcp__Gmail__send_message 2
+cgcase "delete blocked" mcp__Notion__notion-delete-pages 2
+cgcase "create_draft allowed" mcp__Gmail__create_draft 0
+cgcase "search allowed" mcp__Gmail__search_threads 0
+cgcase "non-connector tool ignored" Bash 0
+cgcase "camelCase send blocked" mcp__x__sendMessage 2
+cgcase "chat_postMessage blocked" mcp__x__chat_postMessage 2
+cgcase "push_files blocked" mcp__g__push_files 2
+cgcase "create_event blocked" mcp__c__create_event 2
+cgcase "refund blocked" mcp__s__create_refund 2
+cgcase "draft_reply allowed" mcp__d__draft_reply 0
+cgcase "create_draft_and_send blocked" mcp__d__create_draft_and_send 2
+cgcase "double-underscore name blocked" mcp__p__proxy__send_email__v2 2
+cgcase "per-tool allow" mcp__Gmail__send_message 0 OPEN_FACTORY_ALLOW_TOOLS=mcp__Gmail__send_message
+out=$(echo junk | bash "$CG" 2>&1); [ "$?" = 2 ] && ok "connector-guard: unreadable input blocks" || bad "connector-guard junk" "$out"
+cgcase "human override allows release" mcp__Gmail__send_message 0 OPEN_FACTORY_ALLOW_RELEASE=1
+
+# ---------------------------------------------------------------------- factory-docs.sh (Markdown workspaces)
+FD="$ROOT/scripts/factory-docs.sh"; dd=$(mktemp -d)
+printf '# Title\n\nSee [a](a.md#sub-heading) and [web](https://x.example).\n' > "$dd/index.md"
+printf '# A\n\n## Sub heading\n' > "$dd/a.md"
+out=$(bash "$FD" "$dd" 2>&1); rc=$?; [ "$rc" = 0 ] && ok "factory-docs: clean KB passes" || bad "factory-docs clean" "rc=$rc $out"
+printf 'Bad [x](gone.md) and [y](a.md#nope).\n\n```\n[z](ignored.md)\n```\n' >> "$dd/index.md"
+out=$(bash "$FD" "$dd" 2>&1); rc=$?
+{ [ "$rc" = 1 ] && grep -q 'gone.md' <<<"$out" && grep -q '#nope' <<<"$out" && ! grep -q ignored.md <<<"$out"; } && ok "factory-docs: broken link and anchor fail, code fence ignored" || bad "factory-docs broken" "rc=$rc $out"
+printf '# Dup\n\n# Dup\n' > "$dd/b.md"; printf '[ok](b.md#dup-1) [sp](My%%20Page.md) [t](a.md "title")\n' > "$dd/c.md"; : > "$dd/My Page.md"
+rm -f "$dd/index.md"; out=$(bash "$FD" "$dd" 2>&1); rc=$?; [ "$rc" = 0 ] && ok "factory-docs: duplicate-heading anchor, %20 and titled links" || bad "factory-docs forms" "rc=$rc $out"
+mkdir -p "$dd/target" "$dd/.venv"; printf '[x](nowhere.md)\n' > "$dd/target/x.md"; cp "$dd/target/x.md" "$dd/.venv/y.md"
+out=$(bash "$FD" "$dd" 2>&1); rc=$?; [ "$rc" = 0 ] && ok "factory-docs: skips target, .venv and other build dirs" || bad "factory-docs excludes" "rc=$rc $out"
+e=$(mktemp -d); bash "$FD" "$e" >/dev/null 2>&1; [ "$?" = 1 ] && ok "factory-docs: empty dir is NOT a pass" || bad "factory-docs empty" "expected rc 1"
+rm -rf "$dd" "$e"
+
 # ---------------------------------------------------------------------- hygiene
-for h in "$H"/*.sh "$W" "$FC" "$PG"; do
+for h in "$H"/*.sh "$W" "$FC" "$PG" "$FD"; do
   bash -n "$h" && ok "syntax $(basename "$h")" || bad "syntax $(basename "$h")" "bash -n failed"
   head -1 "$h" | grep -q '^#!/usr/bin/env bash' && ok "shebang $(basename "$h")" || bad "shebang $(basename "$h")" "expected #!/usr/bin/env bash"
   ! grep -q $'\r' "$h" && ok "LF endings $(basename "$h")" || bad "LF endings $(basename "$h")" "CRLF found (breaks bash on Windows checkouts)"

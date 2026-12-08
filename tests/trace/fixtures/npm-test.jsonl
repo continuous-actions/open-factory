@@ -1,0 +1,2 @@
+{"tool":"Edit","file_path":"a.rs"}
+{"tool":"Bash","command":"npm run test:unit","exit_code":0}

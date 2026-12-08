@@ -1,0 +1,3 @@
+{"tool":"Write","file_path":"a.rs"}
+{"tool":"Task","agent_type":"adversarial-reviewer"}
+{"tool":"Edit","file_path":"a.rs"}

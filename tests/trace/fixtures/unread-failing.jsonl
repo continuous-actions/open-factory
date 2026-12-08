@@ -1,0 +1,2 @@
+{"tool":"Edit","command":"","file_path":"src/main.rs"}
+{"tool":"Bash","command":"cargo test","file_path":"","exit_code":101}

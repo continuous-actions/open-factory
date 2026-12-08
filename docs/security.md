@@ -25,7 +25,7 @@ An agent with real access can overreach, be hijacked by text it reads, or be mis
 Enforcement differs by tool: tool lists are enforced on Claude Code, and from docs only (UNVERIFIED) on Gemini, Copilot and Cursor; Codex read-only is a prompt rule. The credential column is what makes it real: an agent with no token cannot misuse one.
 
 ## 2. Review at agent speed
-[`docs/risk-tiers.md`](risk-tiers.md): the tier is computed from paths, never from the PR description, and `land-pr` runs the base branch's copy of the script (`audit-deliver` runs the working-tree copy, which a hostile edit could change, so the merge gate is the one that counts). T0 needs checks only, T1 one narrow reviewer, T2 two with different concerns, T3 a human. An empty or unreadable change is T3.
+[`docs/risk-tiers.md`](risk-tiers.md): the tier is computed from paths, never from the PR description, and `land-pr` runs the base branch's copy of the script (`audit-deliver` runs the working-tree copy, which a hostile edit could change, so the merge gate is the one that counts). T0 needs checks only, T1 one narrow reviewer, T2 two with different concerns, T3 a human. An unreadable change, an empty `--files-from` list, or a `--head` with no commits beyond the base is T3; an empty git diff is T0 only in working-tree mode or when the head has commits beyond the base. A fresh kit install stays T3.
 
 ## 3. Earn trust
 [`docs/reviewer-trust.md`](reviewer-trust.md): a reviewer is advisory (`shadow`) until it has enough human-confirmed outcomes, a red-team score from `evals/redteam/` and no false approvals at T2/T3. Any false approval demotes it. Outcome capture is manual in v1.

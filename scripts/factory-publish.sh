@@ -33,6 +33,11 @@ git -c core.quotepath=off diff --no-renames --name-only -z "$BASE_SHA" factory-r
 if grep -ziqE '^(\.github/|\.claude/|\.agents/|\.codex/|\.cursor/|\.gemini/|\.mcp\.json|agents\.md|claude\.md|gemini\.md|rules-src/|scripts/factory-)' "$list"; then
   fail_comment "The factory run touched protected paths (.github, agent config, skills, hooks, AGENTS.md, factory scripts), so it was not published."
 fi
+# A gitlink (mode 160000) is a nested repository or submodule: whoever checks it out recursively runs its config.
+raw=$(mktemp); git diff --no-renames --raw -z "$BASE_SHA" factory-result > "$raw"
+if grep -zqE '^:[0-7]{6} 160000 ' "$raw"; then
+  fail_comment "The factory run added a submodule or nested repository (gitlink, mode 160000), so it was not published."
+fi
 diff_file=$(mktemp); git diff -a --no-textconv "$BASE_SHA" factory-result > "$diff_file"
 added=$(mktemp); grep -a '^+' "$diff_file" > "$added" || true
 if grep -aqE "$SECRET" "$added"; then fail_comment "The factory run's diff looks like it contains a secret, so it was not published."; fi

@@ -74,6 +74,13 @@ mutant "bundle after a failed sweep" "0,/if: always\(\) \&\& steps.reap.outcome 
 mutant "upload after a failed collect" "0,/if: always\(\) \&\& steps.collect.outcome == 'success'/s//if: always()/"
 mutant "trusted dir in RUNNER_TEMP"  's#^          T=/var/lib/open-factory$#          T=${RUNNER_TEMP}/trusted#'
 mutant "trusted dir not root-owned"  '0,/sudo install -d -o root -g root -m 755/s//install -d -m 755/'
+mutant "sandbox step removed"        's/name: Prepare the command sandbox/name: Something else/'
+mutant "sandbox may be bypassed"     's/allowUnsandboxedCommands: false/allowUnsandboxedCommands: true/'
+mutant "sandbox may fail open"       's/failIfUnavailable: true/failIfUnavailable: false/'
+mutant "sandbox not opt-out"         's/MODE: \$\{\{ vars.OPEN_FACTORY_SANDBOX \}\}/MODE: on/'
+mutant "egress entry unchecked"      's/\*\[!A-Za-z0-9\.\*-\]\*\|-\*/NOPE/'
+mutant "settings not passed"         's/^          settings: .*steps.sbx.outputs.settings.*$//'
+mutant "api key visible to commands" 's/\{name: "ANTHROPIC_API_KEY", mode: "deny"\}, //'
 mutant "sudo kept for claude"        '/if sudo -n true 2> \/dev\/null; then echo "::error::sudo still works/d'
 mutant "no sudo deny rule"           's/!ALL/ALL/'
 mutant "codex git on RUNNER_TEMP"    's/cp -R -- "\$T\/gitdir" "\$g\/git"/cp -R -- "${RUNNER_TEMP}\/gitdir" "$g\/git"/'

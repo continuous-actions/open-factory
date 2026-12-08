@@ -104,6 +104,18 @@ if dr:
     rd = str(ast[dr[0]].get("run", ""))
     for frag in ("!ALL", "/etc/sudoers.d/zz-open-factory-nosudo", "visudo -cqf", 'if sudo -n true 2> /dev/null; then echo "::error::sudo still works', "chmod 600 /var/run/docker.sock"):
         need(frag in rd, f"claude: the drop-sudo step lacks {frag!r}")
+sb = [i for i, st in enumerate(ast) if str(st.get("name", "")) == "Prepare the command sandbox"]
+need(bool(sb) and bool(dr) and sb[0] < dr[0], "claude: the command sandbox must be prepared before sudo is dropped")
+if sb:
+    rs = str(ast[sb[0]].get("run", ""))
+    for frag in ("bubblewrap socat", "bwrap --ro-bind / /", "failIfUnavailable: true", "allowUnsandboxedCommands: false", "enabled: true",
+                 "allowedDomains: $doms", '*[!A-Za-z0-9.*-]*', 'name: "ANTHROPIC_API_KEY", mode: "deny"', ".git/config", ".git/hooks", ".github", "OPEN_FACTORY_EGRESS"):
+        need(frag in rs or frag in str(ast[sb[0]].get("env", "")), f"claude: the sandbox step lacks {frag!r}")
+    need("OPEN_FACTORY_SANDBOX" in str(ast[sb[0]].get("env", "")), "claude: the sandbox must be opt-out through OPEN_FACTORY_SANDBOX")
+if ca:
+    cw2 = ast[ca[0]]
+    need("steps.sbx.outputs.settings" in str(cw2.get("with", {}).get("settings", "")), "claude: the action must get the sandbox settings inline (no editable settings file)")
+    need("SUBPROCESS_ENV_SCRUB" in str(cw2.get("env", {})), "claude: subprocess credentials must be scrubbed")
 need(p.get("needs") == ["allowlist", "agent", "codex"], "publish must need allowlist, agent and codex")
 for name, j in jobs.items():
     if name != "publish":

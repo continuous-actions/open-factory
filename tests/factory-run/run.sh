@@ -471,6 +471,13 @@ $mk
 echo '{"result":"ok","usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0.1,"num_turns":1}'
 STUB2
   run "x" --tool claude >/dev/null 2>&1; rc=$?
+  if [ "$mode" = remotes ]; then
+    # refs/remotes is not fingerprinted: a push (or a parallel lane's push in the shared common dir) is not tampering
+    [ $rc = 0 ] && jq -e '.outcome=="completed" and .main_check.git_state_changed==false' "$(onlyrec)" >/dev/null; check $? "run that updates refs/remotes is not flagged"
+    rm -rf "$T/repo/.factory/runs"/[0-9]*
+    run "y" --tool claude >"$T/o" 2>&1; check $? "next run allowed after a refs/remotes update"
+    continue
+  fi
   [ $rc = 3 ] && jq -e '.outcome=="git_state_modified"' "$(onlyrec)" >/dev/null; check $? "run that changes .git $mode is flagged"
   run "y" --tool claude >"$T/o" 2>&1; rc=$?
   [ $rc = 2 ] && grep -q 'previous run changed' "$T/o"; check $? "next run refused after .git $mode change"

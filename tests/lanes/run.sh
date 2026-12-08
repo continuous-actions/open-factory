@@ -542,6 +542,42 @@ STUB
 chmod +x "$T/bin/claude" "$T/bin/stubsetup"
 export PATH="$T/bin:$PATH" STUB_DIR="$T/stub"
 stub_reset() { rm -f "$T"/stub/*; }
+
+# init: a starter manifest from the repo layout; refuses to overwrite; always parses and plans
+R=$(newrepo i1); mkdir -p "$R/crates/api" "$R/crates/web" "$R/crates/odd dir" "$R/.github" "$R/doc"
+echo 1 > "$R/crates/api/lib.rs"; echo 1 > "$R/crates/web/lib.rs"; echo 1 > "$R/crates/odd dir/x"; echo 1 > "$R/.github/w.yml"
+echo 1 > "$R/AGENTS.md"; echo 1 > "$R/README.md"; mkdir -p "$R/docs"; echo 1 > "$R/docs/d.md"; echo 1 > "$R/doc.txt"
+git -C "$R" add -A; git -C "$R" commit -qm layout
+I1="$T/i1out.lanes"
+expect_ok "init writes a manifest" lc "$R" init "$I1"
+expect_ok "init output plans cleanly" lc "$R" plan "$I1"
+grep -qE '^crates-api: crates/api/$' "$I1" && grep -qE '^crates-web: crates/web/$' "$I1" && grep -qE '^a: a/$' "$I1" && ok "init derives lanes from the layout (workspace members, top dirs)" || bad "init lanes" "$(cat "$I1")"
+! grep -qE '^[a-z0-9-]+: .*(\.github|AGENTS|odd)' "$I1" && ok "init never lists protected or unsafe paths" || bad "init protected" "$(cat "$I1")"
+grep -qE '^# [a-z0-9-]+\.task: tasks/' "$I1" && ok "init documents task lines as comments" || bad "init task comments"
+expect_fail "init refuses to overwrite" 'already exists' lc "$R" init "$I1"
+ln -sf "$T/i1-target-never" "$T/i1link.lanes"
+expect_fail "init refuses a dangling symlink" 'already exists' lc "$R" init "$T/i1link.lanes"
+[ ! -e "$T/i1-target-never" ] && ok "init did not write through the symlink" || bad "init wrote through a symlink"
+expect_ok "init default path is outside the repo" lc "$R" init
+[ -f "$T/i1.lanes" ] && ok "init default <repo-parent>/<repo>.lanes" || bad "init default path" "$(cat "$T/out")"
+expect_ok "init - prints to stdout" lc "$R" init -
+grep -q '^crates-api:' "$T/out" && ok "init - output is the manifest" || bad "init - output"
+# many top-level dirs: capped at MAXLANES, still valid, no overlap
+R=$(newrepo i2); for k in 1 2 3 4 5 6 7 8 9 10 11 12; do mkdir -p "$R/d$k"; echo 1 > "$R/d$k/f"; done
+mkdir -p "$R/Foo_Bar" "$R/foo-bar"; echo 1 > "$R/Foo_Bar/f"; echo 1 > "$R/foo-bar/f"
+git -C "$R" add -A; git -C "$R" commit -qm many
+expect_ok "init with many dirs" lc "$R" init "$T/i2.lanes"
+expect_ok "init output with many dirs plans" lc "$R" plan "$T/i2.lanes"
+[ "$(grep -cE '^[a-z0-9-]+: ' "$T/i2.lanes")" -le 8 ] && grep -q '^misc: ' "$T/i2.lanes" && ok "init caps at MAXLANES with a misc lane" || bad "init cap" "$(cat "$T/i2.lanes")"
+# colliding lane names ("Foo_Bar" and "foo-bar") and a root file that prefixes a dir name
+R=$(newrepo i3); mkdir -p "$R/Foo_Bar" "$R/foo-bar" "$R/docs"; echo 1 > "$R/Foo_Bar/f"; echo 1 > "$R/foo-bar/f"; echo 1 > "$R/docs/f"; echo 1 > "$R/doc"
+git -C "$R" add -A; git -C "$R" commit -qm odd
+expect_ok "init with colliding names" lc "$R" init "$T/i3.lanes"
+expect_ok "init output with colliding names plans" lc "$R" plan "$T/i3.lanes"
+R=$(newrepo i4); git -C "$R" rm -rq a b "dir with space" shared.txt scripts; git -C "$R" commit -qm empty
+expect_fail "init with nothing to own is refused" 'no lane-able' lc "$R" init "$T/i4.lanes"
+[ ! -e "$T/i4.lanes" ] && ok "failed init writes nothing" || bad "failed init wrote a file"
+
 if command -v jq >/dev/null 2>&1; then
 
 # manifest task lines (relative to the manifest's directory), with hostile text that must stay data
@@ -714,6 +750,42 @@ for sg in TERM INT HUP; do
   n=0; for f in "$R"/.factory/lanes/q*/.factory/runs/[0-9]*.json; do [ "$(jq -r .outcome "$f")" = interrupted ] && n=$((n + 1)); done
   [ "$n" = 2 ] && ok "$sg runner records say interrupted" || bad "$sg runner records say interrupted" "$n"
 done
+
+# derived setup / allow-cmds from the stack at HEAD; explicit flags win; cursor accepted
+R=$(newrepo d1); mkdir -p "$R/web" "$T/d1t"
+cp "$PWD/scripts/factory-stack.sh" "$PWD/scripts/factory-allowlist.sh" "$R/scripts/"
+printf '{"scripts":{"test":"x","lint":"y"}}\n' > "$R/package.json"; echo '{}' > "$R/package-lock.json"
+printf 'module x\n' > "$R/go.mod"
+git -C "$R" add -A; git -C "$R" commit -qm stack
+echo task > "$T/d1t/a.md"; echo task > "$T/d1t/b.md"
+git init -q --bare "$T/d1origin.git"; git -C "$R" remote add origin "$T/d1origin.git"
+expect_ok "start for derive" lc "$R" start --tasks "$T/d1t" "$(m d1 $'a: a/\nb: b/')"
+expect_ok "run --dry-run derives setup and allow-cmds" lc "$R" run --tool claude --dry-run
+if grep -q 'derived from the stack at HEAD' "$T/out" && grep -qF '  npm ci --ignore-scripts' "$T/out" && grep -qF '  go mod download' "$T/out" \
+   && grep -qF '  npm run lint' "$T/out" && grep -qF '  npm run test' "$T/out" && grep -qF 'setup: npm ci --ignore-scripts' "$T/out" \
+   && grep -qF -- '--allow-cmd npm\ run\ lint' "$T/out"; then ok "derived commands shown and used"; else bad "derived commands" "$(tr '\n' '|' <"$T/out")"; fi
+expect_ok "explicit --setup wins over derivation" lc "$R" run --tool claude --setup 'stubsetup x' --dry-run
+if grep -qE '^setup: explicit' "$T/out" && ! grep -q 'npm ci' "$T/out" && grep -q 'derived from the stack' "$T/out"; then ok "explicit setup replaces derived setup; allow-cmds still derived"; else bad "explicit setup wins" "$(tr '\n' '|' <"$T/out")"; fi
+expect_ok "explicit --allow-cmd wins over derivation" lc "$R" run --tool claude --allow-cmd 'make test' --dry-run
+if grep -qE '^allow-cmd: explicit' "$T/out" && ! grep -q 'npm run lint' "$T/out" && grep -qF '  npm ci' "$T/out"; then ok "explicit allow-cmd replaces derived allow-cmds"; else bad "explicit allow-cmd wins" "$(tr '\n' '|' <"$T/out")"; fi
+expect_ok "--no-derive derives nothing" lc "$R" run --tool claude --no-derive --dry-run
+grep -qE '^setup: none' "$T/out" && ! grep -q 'npm ci' "$T/out" && ok "--no-derive" || bad "--no-derive" "$(tr '\n' '|' <"$T/out")"
+expect_ok "--tool cursor accepted (dry run)" lc "$R" run --tool cursor --dry-run
+grep -qF -- '--tool cursor' "$T/out" && ok "cursor passed through to the runner command" || bad "cursor passthrough" "$(tr '\n' '|' <"$T/out")"
+expect_ok "rerun accepts --tool cursor" lc "$R" rerun a --tool cursor --dry-run
+expect_fail "unknown tool still refused" "unknown tool" lc "$R" run --tool grok --dry-run
+# the derivation reads HEAD's blobs: an uncommitted edit of the working-tree script is never run
+echo 'touch "$PWD/PWNED_DERIVE_SCRIPT"' >> "$R/scripts/factory-stack.sh"
+lc "$R" run --tool claude --dry-run >"$T/out" 2>&1
+[ ! -e "$R/PWNED_DERIVE_SCRIPT" ] && ok "derivation runs HEAD's script, not the working copy" || bad "derivation ran the working copy"
+git -C "$R" checkout -q scripts/factory-stack.sh
+# publish --dry-run (the gate) derives setup too; --no-derive turns it off
+expect_ok "publish --dry-run derives the gate setup" lc "$R" publish --dry-run
+grep -q 'gate setup: derived from the stack at HEAD' "$T/out" && grep -qF '  npm ci --ignore-scripts' "$T/out" && ok "publish shows derived gate setup" || bad "publish derived gate setup" "$(tr '\n' '|' <"$T/out")"
+expect_ok "publish --dry-run --no-derive" lc "$R" publish --dry-run --no-derive
+! grep -q 'gate setup' "$T/out" && ok "publish --no-derive derives nothing" || bad "publish --no-derive"
+# a repo without the kit scripts derives nothing and says so
+expect_ok "no stack scripts at HEAD: nothing derived" lc "$(newrepo d2)" plan "$(m d2 $'a: a/')"
 else
   echo "skip run tests (jq not installed)"
 fi

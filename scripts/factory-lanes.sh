@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # factory-lanes.sh: parallel lanes via git worktrees, tool-neutral.
-#   plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] FILE | run --tool T [caps] [--dry-run]
+#   init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] FILE | run --tool T [caps] [--dry-run]
 #   | rerun LANE [--yes] [run options] | check [LANE...] | merge [gate options] [LANE...]
 #   | publish [--dry-run] [--no-checks] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes | clean [--force]
 # merge gates every lane at a pinned sha: scripts/factory-check.sh --require-checks in a fresh detached
@@ -8,6 +8,8 @@
 # checkout's HEAD, against the lane's merge-base with the tip it lands on. A lane that fails checks is refused;
 # a T3 lane is refused unless --accept-t3 LANE. Lanes merge into the integration branch lanes/<plan>,
 # never into the checked-out branch unless --into-default.
+# `init [FILE]` writes a starter manifest derived from the repo layout (never overwrites; default <repo-parent>/<repo>.lanes).
+# run/rerun/merge/publish derive --setup and --allow-cmd defaults from the stack at HEAD (see derive_stack) unless given or --no-derive.
 # Manifest line: `lane-name: glob glob ...` (# comments and blank lines ok).
 # Optional task line: `lane-name.task: path/to/task.md` (relative to the manifest's directory),
 # or `--tasks DIR` holding <lane>.md. Task text is data: it is copied, never run or interpolated.
@@ -38,7 +40,7 @@ PRIV=""; RUNLOCK=""; GATEWT=""; GATEPG=""
 on_exit() {
   [ -z "$GATEPG" ] || kill -s KILL -- "-$GATEPG" 2>/dev/null
   if [ -n "$GATEWT" ]; then g worktree remove --force "$GATEWT" >/dev/null 2>&1; g worktree prune >/dev/null 2>&1; fi
-  rm -f "$TMPF"; [ -z "$PRIV" ] || rm -rf "${PRIV:?}"
+  rm -f "$TMPF" "$TMPF.top" "$TMPF.sub" "$TMPF.root" "$TMPF.subcnt" "$TMPF.units" "$TMPF.sorted"; [ -z "$PRIV" ] || rm -rf "${PRIV:?}"
   [ -z "$RUNLOCK" ] || { rm -f "$RUNLOCK/pid"; rmdir "$RUNLOCK" 2>/dev/null; }
 }
 trap on_exit EXIT
@@ -625,6 +627,15 @@ gate_prepare() { # [nologs]: private dirs, snapshot of the gate scripts from HEA
   fi
   GSNAPSUM=$(snap_sum)
   [ -z "$GATE_NOTE" ] || echo "note: $GATE_NOTE"
+  # no --setup given: the gate tree's installs come from the stack at HEAD (explicit flags always win)
+  if [ "$NOCHECKS" -eq 0 ] && [ "$NODERIVE" -eq 0 ] && [ "${#GATE_SETUPS[@]}" -eq 0 ]; then
+    derive_stack setup
+    if [ "${#DERIVED_SETUP[@]}" -gt 0 ]; then
+      GATE_SETUPS=("${DERIVED_SETUP[@]}")
+      show_derived "gate setup" "derived from the stack at HEAD (--no-derive or --setup overrides)" "${GATE_SETUPS[@]}"
+    fi
+    [ -z "$DERIVE_NOTE" ] || echo "note: $DERIVE_NOTE"
+  fi
   [ "${1-}" != nologs ] || return 0
   # logs live outside the repo and outside the shared .git, in a fresh mode-700 dir that is kept
   GLOGS=$(mktemp -d "${TMPDIR:-/tmp}/factory-lanes-logs.XXXXXX") || die "mktemp failed"
@@ -754,7 +765,8 @@ cmd_merge() {
       --into-default) into=1; shift ;;
       --accept-t3) [ $# -ge 2 ] || die "--accept-t3 needs a lane name"; accept+=("$2"); shift 2 ;;
       --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
-      -*) die "usage: merge [--no-checks] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...]" ;;
+      --no-derive) NODERIVE=1; shift ;;
+      -*) die "usage: merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -939,7 +951,8 @@ cmd_publish() {
       --no-checks) NOCHECKS=1; shift ;;
       --base) [ $# -ge 2 ] || die "--base needs a branch"; basebr=$2; shift 2 ;;
       --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
-      -*) die "usage: publish [--dry-run] [--no-checks] [--setup 'CMD']... [--base BRANCH] [LANE...]" ;;
+      --no-derive) NODERIVE=1; shift ;;
+      -*) die "usage: publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -1183,6 +1196,211 @@ plain_cmd() { # option value
   case $1 in *=*) die "a $o command cannot start with VAR=value (environment assignments are not supported)" ;; esac
 }
 
+plain_ok() { # same character rule as plain_cmd, without dying: 0 when v is one plain command
+  case $1 in *[!A-Za-z0-9_./:=@%+\ -]*|''|-*|*=*) return 1 ;; esac
+  case $1 in *[![:space:]]*) ;; *) return 1 ;; esac
+  case $1 in *=*) return 1 ;; esac
+  return 0
+}
+
+# ---- derived defaults: setup and allowed commands from the stack at HEAD ------------------------
+# Reuses what factory-run.sh and .github/workflows/factory.yml do: `factory-stack.sh --list --no-rust` and
+# `factory-allowlist.sh` map checks to exact allowed commands; lockfiles at HEAD map to the workflow's
+# frozen installs. The scripts and .factory/stack.conf come from HEAD's blobs (never the working tree),
+# run with a minimal environment. Output is data: each line must pass plain_ok, then plain_cmd.
+DERIVED_SETUP=(); DERIVED_ALLOW=(); DERIVE_NOTE=""; NODERIVE=0
+derive_blob() { # path-at-HEAD mode: 100644/100755 only (no symlink, no submodule)
+  local m
+  m=$(g ls-tree HEAD -- "$1" 2>/dev/null | cut -d' ' -f1)
+  case $m in 100644|100755) return 0 ;; esac
+  return 1
+}
+derive_stack() { # [setup|allow|both]: fills DERIVED_SETUP / DERIVED_ALLOW (cwd must be the main checkout)
+  local want=${1:-both} d f list nm dd dirs=. p cmd inst line n=0 skipped=0 tmo=""
+  DERIVED_SETUP=(); DERIVED_ALLOW=(); DERIVE_NOTE=""
+  d=$(mktemp -d "${TMPDIR:-/tmp}/factory-lanes-derive.XXXXXX") || die "mktemp failed"
+  chmod 700 "$d" || die "cannot chmod $d"
+  for f in scripts/factory-stack.sh scripts/factory-allowlist.sh .factory/stack.conf; do
+    if derive_blob "$f"; then g show "HEAD:$f" > "$d/$(basename "$f")" || { rm -rf "${d:?}"; die "cannot read $f from HEAD"; }; fi
+  done
+  [ -f "$d/stack.conf" ] || : > "$d/stack.conf"
+  if [ ! -f "$d/factory-stack.sh" ]; then
+    DERIVE_NOTE="scripts/factory-stack.sh is not committed at HEAD: nothing derived"; rm -rf "${d:?}"; return 0
+  fi
+  command -v timeout >/dev/null 2>&1 && tmo="timeout 60"
+  # shellcheck disable=SC2086
+  if ! ( cd "$TOP" && $tmo env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C bash "$d/factory-stack.sh" --list --no-rust --config "$d/stack.conf" < /dev/null > "$d/list" 2>/dev/null ); then
+    DERIVE_NOTE="factory-stack.sh --list failed: nothing derived"; rm -rf "${d:?}"; return 0
+  fi
+  list="$d/list"
+  if [ "$want" != setup ] && [ -f "$d/factory-allowlist.sh" ]; then
+    # shellcheck disable=SC2086
+    if ( cd "$TOP" && $tmo env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C bash "$d/factory-allowlist.sh" < "$list" > "$d/allow" 2>/dev/null ); then
+      while IFS= read -r line || [ -n "$line" ]; do
+        [ -n "$line" ] || continue
+        if plain_ok "$line"; then plain_cmd --allow-cmd "$line"; DERIVED_ALLOW+=("$line"); else skipped=$((skipped + 1)); fi
+      done < "$d/allow"
+    else
+      DERIVE_NOTE="factory-allowlist.sh failed: no allow-cmds derived"
+    fi
+  elif [ "$want" != setup ]; then
+    DERIVE_NOTE="scripts/factory-allowlist.sh is not committed at HEAD: no allow-cmds derived"
+  fi
+  if [ "$want" != allow ]; then
+    # lockfile installs for the root and the sub-project dirs the stack list names (as the workflow's setup plan)
+    while IFS="$(printf '\t')" read -r _st nm _c || [ -n "${nm:-}" ]; do
+      case $nm in *:*) dd=${nm#*:} ;; *) continue ;; esac
+      case $dd in ''|-*|/*|*..*|*[!A-Za-z0-9._/-]*) continue ;; esac
+      case " $dirs " in *" $dd "*) ;; *) dirs="$dirs $dd" ;; esac
+    done < "$list"
+    for dd in $dirs; do
+      p="$dd/"; [ "$dd" != . ] || p=""
+      # inst PREFIX-WORDS... : root form from "$1 ...", sub-project form inserts the directory flag
+      if derive_blob "${p}pnpm-lock.yaml"; then
+        if [ "$dd" = . ]; then cmd="pnpm install --frozen-lockfile --ignore-scripts"; else cmd="pnpm --dir $dd install --frozen-lockfile --ignore-scripts"; fi
+        DERIVED_SETUP+=("$cmd")
+      elif derive_blob "${p}yarn.lock"; then
+        if derive_blob "${p}.yarnrc.yml"; then
+          if [ "$dd" = . ]; then DERIVED_SETUP+=("env YARN_ENABLE_SCRIPTS=false yarn install --immutable"); else n=$((n + 1)); fi
+        elif [ "$dd" = . ]; then DERIVED_SETUP+=("yarn install --frozen-lockfile --ignore-scripts")
+        else DERIVED_SETUP+=("yarn --cwd $dd install --frozen-lockfile --ignore-scripts"); fi
+      elif derive_blob "${p}package-lock.json" || derive_blob "${p}npm-shrinkwrap.json"; then
+        if [ "$dd" = . ]; then cmd="npm ci --ignore-scripts"; else cmd="npm --prefix $dd ci --ignore-scripts"; fi
+        DERIVED_SETUP+=("$cmd")
+      fi
+      if derive_blob "${p}uv.lock"; then
+        if [ "$dd" = . ]; then cmd="uv sync --frozen"; else cmd="uv sync --frozen --directory $dd"; fi
+        DERIVED_SETUP+=("$cmd")
+      fi
+      if derive_blob "${p}go.mod"; then
+        if [ "$dd" = . ]; then cmd="go mod download"; else cmd="go -C $dd mod download"; fi
+        DERIVED_SETUP+=("$cmd")
+      fi
+    done
+    for inst in ${DERIVED_SETUP[@]+"${!DERIVED_SETUP[@]}"}; do plain_cmd --setup "${DERIVED_SETUP[$inst]}"; done
+    [ "$n" -eq 0 ] || DERIVE_NOTE="${DERIVE_NOTE:+$DERIVE_NOTE; }$n yarn berry sub-project install(s) skipped (no --cwd); pass --setup"
+  fi
+  [ "$skipped" -eq 0 ] || DERIVE_NOTE="${DERIVE_NOTE:+$DERIVE_NOTE; }$skipped allow-list line(s) dropped (unexpected character)"
+  rm -rf "${d:?}"
+}
+show_derived() { # LABEL SOURCE ITEMS...
+  local label=$1 src=$2 i; shift 2
+  if [ $# -eq 0 ]; then echo "$label: none ($src)"; return 0; fi
+  echo "$label: $src"
+  for i in "$@"; do echo "  $i"; done
+}
+
+# ---- init: a starter manifest derived from the repo layout -------------------------------------------
+init_tmp_rm() { local x; for x in top sub root subcnt units sorted; do rm -f "$TMPF.$x"; done; }
+cmd_init() {
+  local cwd0 out="" top n i f u c nm base lane sub rest ctr fl root_ok units="" cnt unit nl=0 txt tmp rootf=""
+  [ $# -le 1 ] || die "usage: init [FILE]   (FILE '-' prints to stdout)"
+  case ${1-} in -?*) die "usage: init [FILE]" ;; esac
+  out=${1-}
+  g rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository"
+  TOP=$(g rev-parse --show-toplevel) || die "cannot find repo root"
+  cwd0=$PWD; cd "$TOP" || die "cannot enter $TOP"
+  if [ -z "$out" ]; then out="$(dirname "$TOP")/$(basename "$TOP").lanes"; fi
+  case $out in /*|-) ;; *) out="$cwd0/$out" ;; esac
+  if [ "$out" != - ] && { [ -e "$out" ] || [ -L "$out" ]; }; then die "$out already exists; init never overwrites (pass another FILE)"; fi
+  # unit keys: top-level dirs, and members one level down (top/sub) for every dir that has 2+ of them
+  g ls-files -z > "$TMPF" || die "git ls-files failed"
+  : > "$TMPF.top"; : > "$TMPF.sub"; : > "$TMPF.root"
+  while IFS= read -r -d '' f; do
+    case $f in *[!A-Za-z0-9._/+@=-]*|-*) continue ;; esac
+    if protected_path "$f"; then continue; fi
+    case $f in
+      */*) top=${f%%/*}; case $top in .*) continue ;; esac
+           printf '%s\n' "$top" >> "$TMPF.top"
+           rest=${f#*/}
+           case $rest in */*) printf '%s/%s\n' "$top" "${rest%%/*}" >> "$TMPF.sub" ;; esac ;;
+      *) case $f in .*) continue ;; esac; printf '%s\n' "$f" >> "$TMPF.root" ;;
+    esac
+  done < "$TMPF"
+  sort "$TMPF.sub" | uniq -c | sed 's/^ *//' > "$TMPF.subcnt"
+  : > "$TMPF.units"
+  while read -r cnt top; do
+    [ -n "$top" ] || continue
+    n=0; while read -r c sub; do case $sub in "$top"/*) n=$((n + 1)) ;; esac; done < "$TMPF.subcnt"
+    case $top in crates|packages|apps|services|libs|modules|plugins|projects|components|cmd|internal) ctr=1 ;; *) ctr=0 ;; esac
+    if [ "$ctr" -eq 1 ] && [ "$n" -ge 2 ]; then
+      while read -r c sub; do case $sub in "$top"/*) printf '%s %s/\n' "$c" "$sub" >> "$TMPF.units" ;; esac; done < "$TMPF.subcnt"
+    else
+      printf '%s %s/\n' "$cnt" "$top" >> "$TMPF.units"
+    fi
+  done < <(sort "$TMPF.top" | uniq -c | sed 's/^ *//')
+  sort -k1,1nr -k2,2 "$TMPF.units" > "$TMPF.sorted"
+  nl=$(wc -l < "$TMPF.sorted" | tr -d ' ')
+  [ "$nl" -gt 0 ] || { init_tmp_rm; die "no lane-able directories found (tracked, not protected, safe names)"; }
+  # at most MAXLANES lanes: the biggest units, the rest together in "misc" (listed literally, no overlap)
+  LN=(); LG=(); lane=""
+  mklane() { # unit -> unique lane name in $lane
+    local nm cand k=1
+    nm=${1%/}
+    nm=$(printf '%s' "$nm" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | tr -s '-' | cut -c1-30)
+    while :; do case $nm in -*) nm=${nm#-} ;; *-) nm=${nm%-} ;; *) break ;; esac; done
+    [ -n "$nm" ] || nm=lane
+    cand=$nm
+    while :; do
+      hit=0; for u in ${LN[@]+"${LN[@]}"}; do [ "$u" = "$cand" ] && hit=1; done
+      [ "$hit" -eq 0 ] && break
+      k=$((k + 1)); cand="$nm-$k"
+    done
+    lane=$cand
+  }
+  local limit=$MAXLANES misc="" hit
+  [ "$nl" -le "$MAXLANES" ] || limit=$((MAXLANES - 1))
+  i=0
+  while read -r cnt unit; do
+    i=$((i + 1))
+    if [ "$i" -le "$limit" ]; then mklane "$unit"; LN+=("$lane"); LG+=("$unit")
+    else misc="$misc $unit"; fi
+  done < "$TMPF.sorted"
+  if [ -n "$misc" ]; then LN+=("misc"); LG+=("${misc# }"); fi
+  # loose root files only when none of them is a literal prefix of (or prefixed by) a lane glob
+  root_ok=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    hit=0
+    for u in "${LG[@]}"; do for c in $u; do
+      case $c in "$f"*) hit=1 ;; esac; case $f in "$c"*) hit=1 ;; esac
+    done; done
+    [ "$hit" -eq 1 ] || root_ok="$root_ok $f"
+  done < <(sort "$TMPF.root")
+  root_ok=${root_ok# }
+  if [ -n "$root_ok" ] && [ "$(printf '%s\n' $root_ok | wc -l | tr -d ' ')" -le 20 ] && [ "${#LN[@]}" -lt "$MAXLANES" ]; then
+    mklane root; LN+=("$lane"); LG+=("$root_ok")
+  fi
+  txt="# Lane manifest for $(basename "$TOP"), written by factory-lanes.sh init. Edit it, then: factory-lanes.sh plan FILE
+# Format: one 'lane-name: glob glob ...' per line. Names are [a-z0-9-]+. A glob is a repo-relative bash pattern
+# ('*' also crosses '/'; a trailing '/' means everything below). Globs cannot contain spaces. Lanes must not overlap
+# (two globs overlap when one's literal prefix starts the other). At most $MAXLANES lanes. .git, .factory, .claude,
+# .agents, .github, AGENTS.md, CLAUDE.md and the pr-guard/risk-tier scripts can never be owned by a lane.
+# A lane's task (needed for 'run') is 'lane-name.task: path/to/task.md', relative to this file, or a file
+# <lane>.md in a directory given with --tasks DIR. Uncomment and write the task files; init does not invent them.
+# Files directly under a grouping directory (crates/, packages/, ...) and dot-directories belong to no lane.
+# Keep this file outside the repo: 'start' needs a clean main checkout."$'\n'
+  for i in "${!LN[@]}"; do txt="$txt${LN[$i]}: ${LG[$i]}"$'\n'; done
+  txt="$txt"$'\n'
+  for i in "${!LN[@]}"; do txt="$txt# ${LN[$i]}.task: tasks/${LN[$i]}.md"$'\n'; done
+  tmp=$(mktemp "${TMPDIR:-/tmp}/factory-lanes-init.XXXXXX") || die "mktemp failed"
+  printf '%s' "$txt" > "$tmp" || { rm -f "$tmp"; die "cannot write $tmp"; }
+  init_tmp_rm
+  # the result must pass plan's own parser, or init has a bug
+  if ! ( parse_manifest "$tmp" ) >/dev/null 2>"$TMPF"; then
+    echo "factory-lanes: init produced an invalid manifest (bug): $(cat "$TMPF")" >&2; rm -f "$tmp"; exit 1
+  fi
+  if [ "$out" = - ]; then cat "$tmp"; rm -f "$tmp"; return 0; fi
+  # fails if $out appeared meanwhile (hard link never replaces; noclobber covers filesystems without links)
+  if ! ln "$tmp" "$out" 2>/dev/null; then
+    ( set -C; cat "$tmp" > "$out" ) 2>/dev/null || { rm -f "$tmp"; die "cannot create $out (exists, or its directory is not writable); pass another FILE"; }
+  fi
+  rm -f "$tmp"
+  echo "wrote $out: ${#LN[@]} lane(s): ${LN[*]}"
+  case $out in "$TOP"/*) echo "note: $out is inside the repo; start needs a clean main checkout, so move or ignore it" ;; esac
+  echo "next: edit it, add lane.task lines, then factory-lanes.sh plan $out"
+}
+
 PIDS=(); STATE=(); TASKSHA=(); INTR=0; SIG=""; RERUN_LANE=""; RERUN_YES=0
 cmd_run() {
   local tool="" par=4 turns="" usd="" min="" high=0 dry=0 grace=${OPEN_FACTORY_LANES_GRACE:-75} allow=() c
@@ -1197,17 +1415,30 @@ cmd_run() {
       --max-budget-usd) [ $# -ge 2 ] || die "--max-budget-usd needs a value"; usd=$2; shift 2 ;;
       --timeout-min) [ $# -ge 2 ] || die "--timeout-min needs a value"; min=$2; shift 2 ;;
       --allow-high) high=1; shift ;;
+      --no-derive) NODERIVE=1; shift ;;
       --dry-run) dry=1; shift ;;
       *) die "run: unknown argument '$1'" ;;
     esac
   done
-  case $tool in claude|codex|gemini) ;; '') die "run: --tool claude|codex|gemini is required" ;; *) die "run: unknown tool '$tool'" ;; esac
+  case $tool in claude|codex|gemini|cursor) ;; '') die "run: --tool claude|codex|gemini|cursor is required" ;; *) die "run: unknown tool '$tool'" ;; esac
   isint "$par" && [ "$par" -le "$MAXLANES" ] || die "--max-parallel must be 1 to $MAXLANES"
   case $grace in ''|*[!0-9]*) die "OPEN_FACTORY_LANES_GRACE must be a whole number of seconds" ;; esac
   for c in ${SETUPS[@]+"${SETUPS[@]}"}; do plain_cmd --setup "$c"; done
   for c in ${allow[@]+"${allow[@]}"}; do plain_cmd --allow-cmd "$c"; done
 
   need_main_worktree; load_order
+  # explicit --setup / --allow-cmd always win; otherwise derive from the stack at HEAD (shown below)
+  local ssrc=explicit asrc=explicit dnote=""
+  if [ "$NODERIVE" -eq 1 ]; then
+    [ "${#SETUPS[@]}" -gt 0 ] || ssrc="none (--no-derive)"; [ "${#allow[@]}" -gt 0 ] || asrc="none (--no-derive)"
+  elif [ "${#SETUPS[@]}" -eq 0 ] || [ "${#allow[@]}" -eq 0 ]; then
+    local dw=both
+    [ "${#SETUPS[@]}" -eq 0 ] || dw=allow; [ "${#allow[@]}" -eq 0 ] || dw=setup
+    [ "${#SETUPS[@]}" -eq 0 ] && [ "${#allow[@]}" -eq 0 ] && dw=both
+    derive_stack "$dw"; dnote=$DERIVE_NOTE
+    if [ "${#SETUPS[@]}" -eq 0 ]; then ssrc="derived from the stack at HEAD"; SETUPS=(${DERIVED_SETUP[@]+"${DERIVED_SETUP[@]}"}); fi
+    if [ "${#allow[@]}" -eq 0 ]; then asrc="derived from the stack at HEAD"; allow=(${DERIVED_ALLOW[@]+"${DERIVED_ALLOW[@]}"}); fi
+  fi
   if [ -n "$RERUN_LANE" ]; then select_lanes "$RERUN_LANE"; LANES=("${SEL[@]}"); fi
   # private dir outside the repo: runner snapshot, per-lane task copies (tasks/), lane results (res/)
   PRIV=$(mktemp -d "${TMPDIR:-/tmp}/factory-lanes-run.XXXXXX") || die "mktemp failed"
@@ -1259,6 +1490,9 @@ cmd_run() {
   echo "lanes run: $n lane(s), tool $tool, at most $par at once"
   echo "runner:    snapshot of $RUNNER_DESC"
   echo "per lane:  max_turns=$turns max_budget_usd=$usd timeout_min=$min"
+  show_derived "setup" "$ssrc" ${SETUPS[@]+"${SETUPS[@]}"}
+  show_derived "allow-cmd" "$asrc" ${allow[@]+"${allow[@]}"}
+  [ -z "$dnote" ] || echo "note: $dnote"
   if [ "$tool" = claude ]; then
     echo "total budget: $total USD ($usd per lane x $n lanes)"
   else
@@ -1414,6 +1648,7 @@ cmd_rerun() {
 
 cmd=${1-}; [ $# -gt 0 ] && shift
 case $cmd in
+  init) cmd_init "$@" ;;
   plan) cmd_plan "$@" ;;
   start) cmd_start "$@" ;;
   run) cmd_run "$@" ;;
@@ -1423,5 +1658,5 @@ case $cmd in
   check) cmd_check "$@" ;;
   merge) cmd_merge "$@" ;;
   clean) cmd_clean "$@" ;;
-  *) echo "usage: factory-lanes.sh plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] FILE | run --tool claude|codex|gemini [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...] | publish [--dry-run] [--no-checks] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes | clean [--force]" >&2; exit 2 ;;
+  *) echo "usage: factory-lanes.sh init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] FILE | run --tool claude|codex|gemini|cursor [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--no-derive] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...] | publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes | clean [--force]" >&2; exit 2 ;;
 esac

@@ -110,7 +110,7 @@ guard_get() { # jq filter over the runner's guard record; empty when absent, a s
   jq -r "$1" "$GUARD" 2>/dev/null || true
 }
 if [ "$(guard_get '.git_state.changed // false')" = true ]; then
-  die "the previous run changed .git/config, .git/hooks, .git/info or refs/remotes (recorded in $GUARD); inspect them (git config --list --show-origin; ls .git/hooks .git/info; git for-each-ref refs/remotes), repair, then delete $GUARD and run again"
+  die "the previous run changed .git/config, .git/hooks or .git/info (recorded in $GUARD); inspect them (git config --list --show-origin; ls .git/hooks .git/info), repair, then delete $GUARD and run again"
 fi
 # safe_write DEST: stdin -> temp file made inside the real dir -> rename. Refuses symlinks and directories.
 safe_write() {
@@ -444,20 +444,21 @@ check_dirs
 { printf '%s\n' "$$" > "$LOCKD/pid"; date +%s > "$LOCKD/start"; printf '%s\n' "$HOSTN" > "$LOCKD/host"; printf '%s\n' "$(proc_start "$$")" > "$LOCKD/proc_start"; } || die "cannot write the lock record"
 if [ -L "$RUNS/.gitignore" ] || [ ! -e "$RUNS/.gitignore" ]; then printf '*\n' | safe_write "$RUNS/.gitignore" || die "cannot write $RUNS/.gitignore"; fi
 
-# ---- guard record: what the tool must not be able to change. A hash of .git/config, the .git/hooks and .git/info listings (with
-# file hashes) and refs/remotes, before and after the run; a change refuses the next run. Plus the default-branch SHA at launch.
+# ---- guard record: what the tool must not be able to change. A hash of .git/config and the .git/hooks and .git/info listings
+# (with file hashes), before and after the run; a change refuses the next run. Plus the default-branch SHA at launch.
+# refs/remotes is NOT hashed: pushing the run's branch updates it, and parallel lanes share one git common dir, so another
+# lane's push would read as tampering. The stack lists never read the default branch from refs/remotes.
 GCD=$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || GCD=""
 gitstate() {
   [ -n "$GCD" ] || { echo none; return 0; }
   {
     echo config; cat "$GCD/config" 2>/dev/null
-    for d in hooks info refs/remotes; do
+    for d in hooks info; do
       echo "dir $d"
       ( cd "$GCD" 2>/dev/null && find "$d" -mindepth 1 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
           if [ -L "$f" ]; then printf 'L %s\n' "$f"; elif [ -f "$f" ]; then printf 'F %s %s\n' "$f" "$(sha < "$f")"; else printf 'D %s\n' "$f"; fi
         done )
     done
-    echo packed; git --git-dir="$GCD" for-each-ref refs/remotes 2>/dev/null
   } | sha
 }
 STATE_BEFORE=$(gitstate)
@@ -604,7 +605,7 @@ if [ "$MAIN_UNCH" = false ]; then
   [ "$RC" != 0 ] || RC=3
 fi
 if [ "$GIT_CHANGED" = true ] && [ "$OUTCOME" != main_modified ]; then
-  OUTCOME=git_state_modified; STATUS=blocked; BLOCKED="the run changed .git/config, .git/hooks, .git/info or refs/remotes: inspect them and delete .factory/runs/.guard.json before the next run"
+  OUTCOME=git_state_modified; STATUS=blocked; BLOCKED="the run changed .git/config, .git/hooks or .git/info: inspect them and delete .factory/runs/.guard.json before the next run"
   [ "$RC" != 0 ] || RC=3
 fi
 if [ "$PHASE" = plan ] && [ "$RC" = 0 ] && [ "$OUTCOME" = completed ]; then

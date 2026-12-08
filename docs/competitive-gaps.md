@@ -87,7 +87,7 @@ Trend (satisfaction / quality / productivity): round 1 2.8/4.6/2.4, round 2 4.2/
 
 | # | Blocker | Personas | Evidence |
 |---|---|---|---|
-| 1 | **Installer does not ship `scripts/factory-allowlist.sh`** (verified: a fresh install lacks it; `grep allowlist install.sh` is empty). The runner then allows no stack commands, so headless and lane agents cannot run tests. The first-run need to commit the kit to the default branch is also not explained. | indie, FastAPI, enterprise | `factory-run: no scripts/factory-allowlist.sh on the default branch` |
+| 1 | **FIXED (PR 123 ships it in install.sh and install.ps1; install now says to commit to the default branch). Installer does not ship `scripts/factory-allowlist.sh`** (verified: a fresh install lacks it; `grep allowlist install.sh` is empty). The runner then allows no stack commands, so headless and lane agents cannot run tests. The first-run need to commit the kit to the default branch is also not explained. | indie, FastAPI, enterprise | `factory-run: no scripts/factory-allowlist.sh on the default branch` |
 | 2 | **Stop hook noise and false pass**: long "no default branch" warning on every edit with no remote; a pre-existing failure on an untouched file hides a new one ("names none of the files you changed"). Custom `stack.conf` rows ignored on local-only main. | indie, FastAPI, polyglot | `stack-check.sh` |
 | 3 | **First gate run is red or cryptic on fresh projects**: pytest exit 5 (no tests) is FAIL; no "run `pnpm install`" hint; empty `uv.lock` error; new project fails ruff I001; uv TLS warning noise; no `.gradle/` in installed `.gitignore` so risk tiers list cache files. | indie, FastAPI, polyglot, enterprise | `factory-stack.sh`, `install.sh` |
 | 4 | **Lane ergonomics**: manifest format is strict and easy to get wrong, with no `lanes init` or example; lanes do not derive a setup (dependency install) or allowed stack checks from the detected stack. | indie, FastAPI, polyglot | `factory-lanes.sh`, docs/parallel-lanes.md |
@@ -103,3 +103,7 @@ Trend (satisfaction / quality / productivity): round 1 2.8/4.6/2.4, round 2 4.2/
 3. Lanes and runner: items 4, 5 and 8. Owns `scripts/factory-lanes.sh`, `scripts/factory-run.sh`, `docs/parallel-lanes.md`, `docs/factory-run.md`.
 4. Enterprise evidence: item 6. Owns `docs/audit-log.md`, `docs/security.md`, `docs/unattended.md`, audit hook and a new devcontainer example.
 5. Non-code workspaces: item 7. Owns `README.md`, `docs/roadmap.md`, `agents-src/` non-code agents, connector guard in `adapters/`.
+
+### Round 4 blocker status (2026-12-09)
+
+Checked against main: items 1 to 5, 7 and 8 are delivered (PRs 123, 125, 126, 128, 129 and the lanes `init` and runner work already on main); item 6 now has a control mapping in [controls.md](controls.md) on top of `factory-scan.sh`, the devcontainer and the audit seals. Still open and unprovable from here: a live session run of every adapter, and Codex and Cursor hook payload shapes. Round 5 personas have not been run.

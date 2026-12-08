@@ -1,0 +1,4 @@
+{"schema":"open-factory.audit/1","event":"x"}
+{"tool":null}
+{"tool":"Bash","command":["git","push"]}
+{"message":{"content":[{"type":"tool_use","name":null,"input":[]}]}}

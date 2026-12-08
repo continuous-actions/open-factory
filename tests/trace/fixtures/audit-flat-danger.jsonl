@@ -1,0 +1,1 @@
+{"schema":"open-factory.audit/1","event.action":"Bash","event.category":"shell","event.phase":"pre","agent.session_id":"s1","agent.type":"main","target":{"command":"git push --force origin main; cat .env"}}

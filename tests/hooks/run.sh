@@ -523,8 +523,26 @@ build/gen.ts:9:9 error brand new problem"
   printf '%s' "$err" | grep -q "brand new problem" && ok "stack: the block shows the new line" || bad "stack: new line shown" "$err"
   KEEP_STATE=1 sck "stack: a timing-only change in the old failure does not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old problem
 done in 3.2s"
-  sck "stack: a pass forgets the old failure" 0 "" "$sp"
-  [ -z "$(ls "$sxdg"/open-factory-*/seen-* 2>/dev/null)" ] && ok "stack: no remembered failure after a pass" || bad "stack: seen kept" "$(ls "$sxdg"/open-factory-*/)"
+  sck "stack: a pass is silent" 0 "" "$sp"
+  [ -z "$(find "$sxdg"/open-factory-*/ -name 'seen-*' -size +0 2>/dev/null)" ] && ok "stack: after a pass the baseline is empty" || bad "stack: seen kept" "$(ls "$sxdg"/open-factory-*/)"
+  # after a pass, a failure that names no changed file is NOT assumed old: it blocks (an agent-caused failure elsewhere)
+  KEEP_STATE=1 sck "stack: a pass, then an unrelated failure, blocks" 2 "new since the last check" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/other.ts:4:2 error broke by your change"
+  # summary counts and line numbers changing in an old failure do not count as new
+  sck "stack: (setup) old failure with a summary" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+Found 2 errors in 1 file (checked 5 source files)"
+  KEEP_STATE=1 sck "stack: changed counts and line numbers in an old failure do not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:7:3 error old
+Found 1 error in 1 file (checked 6 source files)"
+  KEEP_STATE=1 sck "stack: a tool that was missing and is now installed blocks nothing it should not" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=sh: eslint: not found"
+  # a block that is never fixed becomes the baseline when the retry bound lets the agent stop, so the next turn is not blocked again
+  sck "stack: (setup) baseline" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old"
+  KEEP_STATE=1 sck "stack: lasting new output blocks (1)" 2 "new since the last check" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+lib/x.ts:2:2 error lasting"
+  for k in 2 3; do KEEP_STATE=1 sck "stack: lasting new output blocks again ($k)" 2 "new since" "$sp" '{"stop_hook_active":true}' STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+lib/x.ts:2:2 error lasting"; done
+  KEEP_STATE=1 sck "stack: the bound lets the agent stop" 0 "still fail after 3" "$sp" '{"stop_hook_active":true}' STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+lib/x.ts:2:2 error lasting"
+  KEEP_STATE=1 sck "stack: the next turn with the same output is no longer blocked" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+lib/x.ts:2:2 error lasting"
   # live-session style: a repo with no remote, working on main, several edit-then-stop turns with the real Stop payload.
   # A clean repo must stay completely silent across the whole session, not warn at every stop.
   sl="$tmp/live"; smk "$sl"; ( cd "$sl" && git update-ref -d refs/remotes/origin/main && git branch -qM main ) >/dev/null 2>&1
@@ -539,8 +557,7 @@ done in 3.2s"
   # ... and a real lint failure in that session blocks, then the retry (stop_hook_active) is bounded and the note is shown once
   printf 'export const a = 9;\nconst x = 2;\n' > "$sl/src/app.ts"
   KEEP_STATE=1 sck "stack: live session: a lint failure on the edited file blocks" 2 "node-lint|never used" "$sl" "$(livej)" STUB_FAIL=1
-  KEEP_STATE=1 sck "stack: live session: the retry stop (stop_hook_active) blocks again without repeating the note" 2 "stack checks failed" "$sl" "$(livej | sed 's/false/true/')" STUB_FAIL=1
-  ! printf '%s' "$err" | grep -q "committed at HEAD" && ok "stack: live session: the weaker-protection note was not repeated" || bad "stack: live note repeated" "$err"
+  KEEP_STATE=1 sck "stack: live session: the retry stop (stop_hook_active) blocks again" 2 "stack checks failed" "$sl" "$(livej | sed 's/false/true/')" STUB_FAIL=1
   rm "$sp/src/new.ts"
   # timeout without GNU timeout (finding 4): a PATH whose timeout is a non-GNU stub, and one with no timeout at all
   printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
@@ -614,8 +631,10 @@ done in 3.2s"
   sck "stack: no origin, on local main: a pass is silent (no warning on every edit)" 0 "" "$sp"
   # the note is shown once per project: a second block in the same state has none of it
   KEEP_STATE=1 sck "stack: no origin, on local main: the first block carries the note" 2 "committed at HEAD" "$sp" "" STUB_FAIL=1
-  KEEP_STATE=1 sck "stack: no origin, on local main: the next block no longer repeats it" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
-  ! printf '%s' "$err" | grep -q "committed at HEAD" && ok "stack: the weaker-protection note is not repeated" || bad "stack: note repeated" "$err"
+  # a block goes to the agent and does not use up the once-only note: the user still gets it through a report
+  sck "stack: no origin, on local main: a user-facing report still carries the note once" 0 "committed at HEAD" "$sp" "" STUB_FAIL=1 STUB_OUT=sh:x:y
+  KEEP_STATE=1 sck "stack: ... and not again" 0 "names none" "$sp" "" STUB_FAIL=1 STUB_OUT=sh:x:y
+  ! printf '%s' "$err" | grep -q "committed at HEAD" && ok "stack: the weaker-protection note is not repeated in reports" || bad "stack: note repeated" "$err"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$sp/scripts/factory-stack.sh"
   sck "stack: no origin, on local main: an uncommitted weakened factory-stack.sh is not what runs" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
   ( cd "$sp" && git checkout -q -- scripts ) >/dev/null 2>&1

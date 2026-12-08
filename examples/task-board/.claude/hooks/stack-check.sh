@@ -6,7 +6,10 @@
 #   (lint, typecheck, format; never tests, installs or network)
 # Diff-scoped: it blocks (exit 2, FAIL lines plus the last 40 lines on stderr) only when the failure output names a file
 # you changed (its path relative to the repo root, the project dir or a sub-project dir). A failure that names none of
-# your files (an old lint error elsewhere, a missing tool) is reported to the user and never blocks.
+# your files (an old lint error elsewhere, a missing tool) is reported to the user and does not block, with one exception:
+# output lines that were not in the last such failure (counts, line numbers and timings aside; kept per project and base) or
+# any such failure right after a clean pass are new output, and block, so an old failure cannot hide a new one. If the agent
+# is let go after 3 blocks, that output becomes the baseline.
 # Rust is left to fmt-check.sh. Nothing happens when only Rust (or nothing) changed or factory-stack.sh is not installed.
 # OPEN_FACTORY_STOP_CHECKS (space separated, shared with fmt-check.sh): unset means "test stack" (this check on);
 #   a list without "stack", "" or "none" turns it off.
@@ -19,8 +22,7 @@
 # either is never what runs. No commit at all: it refuses.
 # Without an origin the base is weaker, because an agent can move a local branch (git branch -f main HEAD) or commit on it:
 # with a local main/master base, and when working directly on a local-only main/master (the HEAD commit's copy runs,
-# against uncommitted changes only), a systemMessage says the protection is weaker, and an EMPTY --config is passed, so
-# custom stack.conf rows are ignored and only factory-stack.sh's built-in detection runs. For strong protection, have an
+# against uncommitted changes only), a systemMessage (once per project) says the protection is weaker; with a local main/master base on another branch an EMPTY --config is passed (custom rows ignored); in HEAD-copy mode the HEAD commit's stack.conf is used. For strong protection, have an
 # origin, or deny writes to .git/refs and .factory in the sandbox (denyWrite). In the HEAD-copy mode a stop with nothing
 # uncommitted but stack files in the last commit reports that those committed changes were not checked.
 # Non-blocking reports go to stderr and, for Claude Code, as {"systemMessage": ...} on stdout.
@@ -151,7 +153,7 @@ case "$smode" in
       report "stack check not run: scripts/factory-stack.sh is not on the default branch ($deflabel, merge-base ${base:0:12}) yet; the hook only runs a reviewed copy. Have a human review and merge it.";;
   *) report "stack check not run: scripts/factory-stack.sh on the default branch is not a regular file (mode $smode).";;
 esac
-[ -f scripts/factory-stack.sh ] && [ ! -L scripts/factory-stack.sh ] || note="${note}scripts/factory-stack.sh is missing (deleted?) from the working tree; the copy from the default branch was run. "
+dnote=""; [ -f scripts/factory-stack.sh ] && [ ! -L scripts/factory-stack.sh ] || dnote="scripts/factory-stack.sh is missing (deleted?) from the working tree; the copy from the default branch was run. "   # always shown
 priv=$(mktemp -d "${TMPDIR:-/tmp}/open-factory-stack.XXXXXX" 2>/dev/null) || report "mktemp failed, so the Stop-time stack check did not run"
 trap 'rm -rf "$priv"' EXIT
 T show "$base:$S" > "$priv/factory-stack.sh" 2>/dev/null || report "stack check not run: could not extract scripts/factory-stack.sh from ${base:0:12}."
@@ -166,7 +168,10 @@ case "$cmode" in
   100644|100755) T show "$base:$C" > "$priv/stack.conf" 2>/dev/null || report "stack check not run: could not extract .factory/stack.conf from ${base:0:12}.";;
   *) report "stack check not run: .factory/stack.conf on the default branch is not a regular file (mode $cmode).";;
 esac
-nn() { once weak-base && printf '%s' "$note"; }   # the weaker-protection note: shown once per project, and never on a quiet pass
+# nn: the weaker-protection note for a user-facing report: shown once per project and per kind of note (never on a quiet pass).
+# nb: the same for a block (stderr to the agent): shown, but it does not use up the once-only note, so the user still gets it via a report.
+nn() { [ -n "$note" ] || return 0; once "weak-$(printf '%s' "$note" | cksum | cut -d' ' -f1)" && printf '%s' "$note"; }
+nb() { printf '%s' "$note"; }
 FS=(bash "$priv/factory-stack.sh" --quick --no-rust --config "$priv/stack.conf")
 
 # Only run when factory-stack.sh detects one of those stacks (or the owner added custom checks in stack.conf).
@@ -189,6 +194,8 @@ case "$n" in ''|*[!0-9]*) n=0;; esac
 [ "$active" = "true" ] || { n=0; [ -n "$cnt" ] && rm -f "$cnt"; }
 if [ "$active" = "true" ] && [ "$n" -ge 3 ]; then
   [ -n "$cnt" ] && rm -f "$cnt"
+  # the output that kept blocking becomes the baseline, so a lasting change costs one turn, not every turn
+  [ -n "$od" ] && [ -f "$od/pending-$pk" ] && mv -f "$od/pending-$pk" "$od/seen-$pk-${base:0:12}" 2>/dev/null
   report "stack checks still fail after 3 attempts; letting you stop. Report the failure to the user."
 fi
 [ -z "$cnt" ] && [ "$active" = "true" ] && report "no writable state directory, so the retry stop is not enforced."
@@ -212,9 +219,9 @@ wait "$pid"; rc=$?
 # Timed out: the group leader died of TERM, but a child that ignores TERM may live on, so let the watchdog send KILL.
 if [ -e "$priv/timedout" ]; then wait "$wd" 2>/dev/null; else kill -TERM "$wd" 2>/dev/null; wait "$wd" 2>/dev/null; fi
 if [ -e "$priv/timedout" ]; then
-  report "$(nn)stack checks (factory-stack.sh --run --quick) exceeded ${tmo}s and were stopped; not enforced. Run them yourself and report the result, or raise OPEN_FACTORY_STOP_TIMEOUT."
+  report "${dnote}$(nn)stack checks (factory-stack.sh --run --quick) exceeded ${tmo}s and were stopped; not enforced. Run them yourself and report the result, or raise OPEN_FACTORY_STOP_TIMEOUT."
 fi
-if [ "$rc" = 0 ]; then [ -n "$cnt" ] && rm -f "$cnt"; [ -n "$od" ] && rm -f "$od/seen-$pk"; exit 0; fi
+if [ "$rc" = 0 ]; then [ -n "$cnt" ] && rm -f "$cnt"; [ -n "$od" ] && rm -f "$od/pending-$pk"; : > "$od/seen-$pk-${base:0:12}" 2>/dev/null; exit 0; fi
 fails=$(grep '^FAIL:' "$out" 2>/dev/null)
 
 # Diff scope: block only when the output names a changed file, as a whole path (relative to the repo top, the
@@ -258,24 +265,30 @@ done
 # of the last such run (kept per project): lines that were not there before (timings aside) are new failure output, so
 # that is treated as a failure of this change and blocks, showing only the new lines. The first sight of a failure is
 # reported and remembered; an identical repeat stays a non-blocking report.
+# Lines are normalised first, so counts, line numbers and timings that change from run to run are not "new": a diagnostic
+# (a line with a path or file:line) keeps its text minus line/column numbers; any other line (a summary such as
+# "Found 3 errors in 2 files") has its digits blanked; timings, headers and "not found" tool messages are dropped.
+norm() { LC_ALL=C sed -E '/[A-Za-z0-9_]\.[A-Za-z]+:|\//!s/[0-9]+/N/g; s/(\.[A-Za-z]+):[0-9]+(:[0-9]+)?/\1:/g; s/(error|problem|warning|file|issue)s([^[:alnum:]_]|$)/\1\2/g' "$1" 2>/dev/null |
+  LC_ALL=C grep -a -Ev '^[[:space:]]*$|^== |^FAIL:|not found|(^|[^[:alnum:]_])N(\.N)? ?(ms|s|sec|seconds?)([^[:alnum:]_]|$)|^([Dd]one in|[Tt]ime|[Dd]uration|[Ff]inished)' | LC_ALL=C sort -u; }
 if [ -z "$hitf" ] && [ -n "$od" ]; then
-  seen="$od/seen-$pk"
+  seen="$od/seen-$pk-${base:0:12}"; newn="$priv/norm"; norm "$out" > "$newn"
   if [ -f "$seen" ] && [ ! -L "$seen" ]; then
-    newl=$(grep -v -x -F -f "$seen" "$out" 2>/dev/null | grep -Ev '^[[:space:]]*$|^== |[0-9.]+ ?(ms|s|sec|seconds?)\b|^(Time|Duration|Done in)' | head -n 20)
-    [ -n "$newl" ] && hitf="new failure output (nothing in the changed files is named)"
+    newl=$(LC_ALL=C grep -a -v -x -F -f "$seen" "$newn" 2>/dev/null | head -n 20)
+    [ -n "$newl" ] && { hitf="new failure output (nothing in the changed files is named)"; cp "$newn" "$od/pending-$pk" 2>/dev/null; }
   fi
-  [ -n "$hitf" ] || { [ -L "$seen" ] && rm -f "$seen"; sort -u "$out" > "$seen" 2>/dev/null; }
+  # remember this output as the old failure (through a temp file, so a planted fifo or symlink at $seen is replaced)
+  [ -n "$hitf" ] || { cp "$newn" "$seen.tmp$$" 2>/dev/null && mv -f "$seen.tmp$$" "$seen" 2>/dev/null; }
 fi
 if [ -z "$hitf" ]; then
   [ -n "$cnt" ] && rm -f "$cnt"
-  report "$(nn)stack checks fail, but the output names none of the files you changed, so the stop is not blocked (an older problem or a missing tool). ${fails:+$(printf '%s\n' "$fails" | head -n 10 | tr '\n' ' ')}Run bash scripts/factory-stack.sh --run --quick --no-rust to see it."
+  report "${dnote}$(nn)stack checks fail, but the output names none of the files you changed, so the stop is not blocked (an older problem or a missing tool). ${fails:+$(printf '%s\n' "$fails" | head -n 10 | tr '\n' ' ')}Run bash scripts/factory-stack.sh --run --quick --no-rust to see it."
 fi
 # Count this block. On a retry, a count that cannot be written could block forever, so let the agent stop instead.
 if ! { [ -n "$cnt" ] && [ ! -L "$cnt" ] && { echo $((n + 1)) > "$cnt"; } 2>/dev/null; }; then
   [ "$active" = "true" ] && report "stack checks failed on files you changed (first: $hitf), but the retry counter could not be written, so the stop is not blocked. Report the failure to the user."
 fi
 {
-  echo "stack checks failed on files you changed (first: $hitf), from bash scripts/factory-stack.sh --run --quick --no-rust. $(nn)Fix these, then stop again:"
+  echo "stack checks failed on files you changed (first: $hitf), from bash scripts/factory-stack.sh --run --quick --no-rust. ${dnote}$(nb)Fix these, then stop again:"
   [ -n "$fails" ] && printf '%s\n' "$fails"
   [ -n "${newl:-}" ] && printf -- '--- new since the last check (an earlier failure elsewhere does not excuse these) ---\n%s\n' "$newl"
   printf -- '--- last 40 lines ---\n'

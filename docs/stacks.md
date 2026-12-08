@@ -54,6 +54,9 @@ A stack with no checks to run (for example a Python repo with no configured tool
 
 Rust-only repos behave as before, with two differences: a root `package.json` in a Rust repo now adds npm checks (previously ignored), and a bare `tests/` directory is not treated as a pytest signal when `Cargo.toml` exists. `factory-check.sh` also no longer prints `ok` when no check actually ran (see below).
 
+## Markdown workspaces (knowledge bases)
+A repo with only `.md` files has no manifest, so detection finds nothing. Until detection is built in, add the check by hand in `.factory/stack.conf`: `docs=bash scripts/factory-docs.sh`. Install it with the kit's other scripts by copying it from the kit repo (the installer does not ship it yet). It runs `markdownlint` or `markdownlint-cli2` when installed, and always checks inline relative links and `#anchors` outside code fences; reference-style and HTML links are counted and reported as not checked. It exits 1 when there are no Markdown files, so an empty workspace is never reported as passing. It does not judge staleness, duplicates or tone; those are reviewer opinion.
+
 ## When nothing is checked
 
 `factory-check.sh` prints `ok` only if at least one check actually ran (the panic scan over at least one Rust file, cargo fmt or clippy, or a stack check). A `Cargo.toml` alone does not count: with `--changed`/`--staged` and no `.rs` files in scope, fmt and clippy are skipped and the result is `factory-check: NOTHING CHECKED (...)`, exit 0. Pass `--require-checks` (recommended in CI) to exit 1 instead. The memory check does not count as a check.

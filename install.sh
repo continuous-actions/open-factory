@@ -63,7 +63,7 @@ valid_rel() {
   case "$1" in
     AGENTS.md|CLAUDE.md|GEMINI.md|.agents/*|.claude/*|.codex/*|.cursor/*|.gemini/*|rules-src/*) ;;
     .github/instructions/*|.github/agents/*|.github/hooks/*|.github/workflows/factory.yml) ;;
-    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/factory-scan.sh|scripts/reviewer-trust.sh|scripts/factory-stack.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/safe-merge.sh) ;;
+    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/factory-scan.sh|scripts/reviewer-trust.sh|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/safe-merge.sh) ;;
     *) return 1;;
   esac
   return 0
@@ -121,7 +121,7 @@ if [ "$uninstall" = 1 ]; then
   if [ -f "$dst/.gitignore" ] && [ ! -L "$dst/.gitignore" ] && [ -n "$(manifest_ignored)" ] && safe_write .gitignore; then
     gi_drop="$(mktemp)"; manifest_ignored | LC_ALL=C sort -u > "$gi_drop"
     # local data written by the audit log and the runner stays ignored while it is on disk
-    for pair in ".open-factory/audit/:.open-factory/audit" ".factory/runs/:.factory/runs"; do
+    for pair in ".open-factory/audit/:.open-factory/audit" ".factory/runs/:.factory/runs" ".gradle/:.gradle"; do
       if [ -d "$dst/${pair#*:}" ] && grep -qxF "${pair%%:*}" "$gi_drop"; then
         grep -vxF "${pair%%:*}" "$gi_drop" > "$gi_drop.n" || true; mv "$gi_drop.n" "$gi_drop"
         echo "kept ${pair%%:*} in .gitignore: ${pair#*:} still holds local data"
@@ -340,7 +340,7 @@ safe_exec scripts/pr-guard-paths.sh
 copy scripts/factory-memory.py scripts/factory-memory.py   # lessons store CLI (the learn skill and understand-plan call it)
 for s in factory-insights factory-skills factory-trace-eval; do copy "scripts/$s.py" "scripts/$s.py"; done   # optional maintenance tools: mine run records, lint skills, behavioral trace checks
 copy scripts/factory-ui-capture.mjs scripts/factory-ui-capture.mjs   # headless-browser screenshots for the ui-review skill
-for s in risk-tier audit-report audit-seal audit-export factory-scan reviewer-trust factory-stack factory-lanes factory-run safe-merge; do   # risk tiers (land-pr, audit-deliver); opt-in audit report and reviewer trust ledger
+for s in risk-tier audit-report audit-seal audit-export factory-scan reviewer-trust factory-stack factory-allowlist factory-lanes factory-run safe-merge; do   # risk tiers (land-pr, audit-deliver); opt-in audit report and reviewer trust ledger
   copy "scripts/$s.sh" "scripts/$s.sh"; safe_exec "scripts/$s.sh"
 done
 
@@ -362,7 +362,7 @@ if has claude; then
   else
     gi_existed=0; [ -e "$dst/.gitignore" ] && gi_existed=1
     touch "$dst/.gitignore"
-    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc'; do   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
+    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/; do   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
       if ! has_line "$dst/.gitignore" "$g"; then
         append_line "$dst/.gitignore" "$g"; echo "$g" >> "$gi_added"   # only lines the installer itself adds are recorded, and removed on uninstall
         if [ "$g" = .claude/settings.local.json ]; then if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi; fi
@@ -397,7 +397,7 @@ if [ "$workflow" = 1 ]; then
   copy .github/workflows/factory.yml .github/workflows/factory.yml
   copy scripts/factory-publish.sh scripts/factory-publish.sh
   safe_exec scripts/factory-publish.sh
-  warn "issue-to-PR workflow installed but NOT active until you: add the ANTHROPIC_API_KEY secret, create a 'factory' label, enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', and commit scripts/factory-stack.sh (and .factory/stack.conf if you use one) to the default branch: the agent's allowed verification commands are generated from that copy's detected stack, so you do not edit --allowedTools. See docs/issue-to-pr.md in the kit."
+  warn "issue-to-PR workflow installed but NOT active until you: add the ANTHROPIC_API_KEY secret, create a 'factory' label, enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', and commit scripts/factory-stack.sh and scripts/factory-allowlist.sh (and .factory/stack.conf if you use one) to the default branch: the agent's allowed verification commands are generated from that copy's detected stack, so you do not edit --allowedTools. See docs/issue-to-pr.md in the kit."
 fi
 
 # Manifest: what this installer wrote (kit version, tools, content hashes), merged with what earlier runs recorded.
@@ -441,7 +441,7 @@ fi
 echo "Also installed scripts/safe-merge.sh: a guarded PR merge (head contains base, CI green on that exact head, merge pinned to the SHA)."
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
 if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
-  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh scripts/pr-guard-paths.sh scripts/factory-memory.py scripts/factory-insights.py scripts/factory-skills.py scripts/factory-trace-eval.py scripts/factory-ui-capture.mjs scripts/risk-tier.sh scripts/audit-report.sh scripts/audit-seal.sh scripts/audit-export.sh scripts/factory-scan.sh scripts/reviewer-trust.sh scripts/factory-stack.sh scripts/factory-lanes.sh scripts/factory-run.sh scripts/safe-merge.sh .factory/stack.conf .open-factory .gitignore .github/workflows/factory.yml scripts/factory-publish.sh; do [ -e "$dst/$p" ] && kit+=("$p"); done
+  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh scripts/pr-guard-paths.sh scripts/factory-memory.py scripts/factory-insights.py scripts/factory-skills.py scripts/factory-trace-eval.py scripts/factory-ui-capture.mjs scripts/risk-tier.sh scripts/audit-report.sh scripts/audit-seal.sh scripts/audit-export.sh scripts/factory-scan.sh scripts/reviewer-trust.sh scripts/factory-stack.sh scripts/factory-allowlist.sh scripts/factory-lanes.sh scripts/factory-run.sh scripts/safe-merge.sh .factory/stack.conf .open-factory .gitignore .github/workflows/factory.yml scripts/factory-publish.sh; do [ -e "$dst/$p" ] && kit+=("$p"); done
   echo "Next: commit the kit on its own (cd $dst && git add ${kit[*]} && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
 else
   echo "Next: start your tool in $dst and describe an outcome."

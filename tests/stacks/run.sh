@@ -348,5 +348,20 @@ if [ "$(id -u)" != 0 ]; then
   eq unread-rc $rc 3; has unread-warn "$out" "could not read"
 else ok; ok; fi
 
+# first-run friendliness: pytest exit 5 (no tests collected) is a note; node failures hint at install
+cat > "$stubs/pytest5" <<'STUB'
+#!/bin/bash
+exit 5
+STUB
+p=$(newproj pyfresh); echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"
+mkdir -p "$tmp/s5"; cp "$stubs/pytest5" "$tmp/s5/pytest"; chmod +x "$tmp/s5/pytest"
+out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-rc $? 0; has pytest5-note "$out" "collected no tests"
+p=$(newproj nodefail); echo '{"scripts":{"lint":"x"}}' > "$p/package.json"
+out=$(cd "$p" && FAIL_TOOL=npm stack --run 2>&1); eq nodefail-rc $? 1; has nodefail-hint "$out" "install"
+p=newproj pyexit5neg; echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; echo 'def test_a(): pass' > "$p/test_a.py"
+out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-with-tests-rc $? 1
+p=newproj pyexit5ovr; echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; mkdir "$p/.factory"; echo 'python-pytest=pytest -q' > "$p/.factory/stack.conf"
+out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-override-rc $? 1
+
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

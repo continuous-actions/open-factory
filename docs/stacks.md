@@ -97,3 +97,9 @@ Tested only with stub tools (`tests/stacks/run.sh`): real npm, pnpm, yarn, bun, 
 
 - An override of a sub-project check (`node-test:web=cmd`) keeps running in that project directory (`web`); `--list` shows it as `cd web && cmd`. Overrides of root checks run at the root.
 - If `find` cannot read part of the tree (an unreadable directory), the script prints a warning and treats detection as incomplete, so `--require-complete` exits 3. Errors are no longer discarded.
+
+## First-run behavior
+
+- `pytest` exiting 5 (no tests collected) prints a NOTE and passes, so a fresh project is not red. Other pytest failures still fail.
+- A failing `node-*` check prints a hint to run your package manager's install first; a missing Python tool hints at `uv sync` or `pip install`; a failing ruff check hints at `ruff check --fix .`.
+- The installer ships `scripts/factory-allowlist.sh` and ignores `.gradle/`. Unattended runs read both scripts from the default branch, so commit the kit there first.

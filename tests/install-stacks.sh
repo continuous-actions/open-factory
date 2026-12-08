@@ -35,6 +35,8 @@ grep -q 'rust-specialist\|rust.md\|wasm' "$T/node/.open-factory/manifest.json" &
 for g in .factory/lanes/ .factory/runs/ .open-factory/audit/; do grep -qxF "$g" "$T/node/.gitignore" && ok "node: gitignore $g" || bad "node: gitignore $g"; done
 grep -qxF '.open-factory/audit.enabled' "$T/node/.gitignore" && bad "audit.enabled must not be ignored" || ok "audit.enabled not ignored"
 [ -x "$T/node/scripts/safe-merge.sh" ] && grep -q '"scripts/safe-merge.sh"' "$T/node/.open-factory/manifest.json" && ok "safe-merge installed, executable, in manifest" || bad "safe-merge installed, executable, in manifest"
+grep -qxF '.gradle/' "$T/node/.gitignore" && ok "node: gitignore .gradle/" || bad "node: gitignore .gradle/"
+[ -x "$T/node/scripts/factory-allowlist.sh" ] && grep -q '"scripts/factory-allowlist.sh"' "$T/node/.open-factory/manifest.json" && ok "allowlist installed, executable, in manifest" || bad "allowlist installed, executable, in manifest"
 grep -q 'safe-merge' "$T/out" && ok "closing note mentions safe-merge" || bad "closing note mentions safe-merge"
 [ -f "$T/node/.factory/stack.conf" ] && ok "node: stack.conf scaffolded" || bad "node: stack.conf scaffolded"
 # hooks and settings never point at a skipped file
@@ -118,6 +120,7 @@ mk gi3; inst --tool claude "$T/gi3"
 mkdir -p "$T/gi3/.open-factory/audit" "$T/gi3/.factory/runs"; echo x > "$T/gi3/.open-factory/audit/log"; echo x > "$T/gi3/.factory/runs/r"
 bash "$k/install.sh" --uninstall "$T/gi3" >"$T/out" 2>&1
 { grep -qxF '.open-factory/audit/' "$T/gi3/.gitignore" && grep -qxF '.factory/runs/' "$T/gi3/.gitignore"; } && ok "gi: data on disk keeps its ignore lines" || bad "gi: data on disk keeps its ignore lines"
+grep -qxF '.gradle/' "$T/gi3/.gitignore" && bad "gi: .gradle line should go" || ok "gi: .gradle line removed"
 grep -qxF '.factory/lanes/' "$T/gi3/.gitignore" && bad "gi: lanes line should go" || ok "gi: other lines removed"
 grep -q 'kept .factory/runs/' "$T/out" && ok "gi: says why it kept them" || bad "gi: says why it kept them"
 exit $fail

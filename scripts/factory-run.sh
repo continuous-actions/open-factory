@@ -1,24 +1,27 @@
 #!/usr/bin/env bash
 # Tool-neutral headless runner: caps, plan approval, wall-clock timeout and a run record.
-# Usage: scripts/factory-run.sh (TASK_TEXT | - | --task-file FILE) --tool claude|codex|gemini [--max-turns N] [--max-budget-usd N]
+# Usage: scripts/factory-run.sh (TASK_TEXT | - | --task-file FILE) --tool claude|codex|gemini|cursor [--max-turns N] [--max-budget-usd N]
 #          [--timeout-min N] [--plan-first] [--approve ID [--plan-sha SHA]] [--dry-run] [--allow-high] [--allow-cmd 'EXACT COMMAND']...
+#        scripts/factory-run.sh --usage-total [--since YYYY-MM-DD]   (read-only totals over .factory/runs/*.json)
 # See docs/factory-run.md. Task text is data: it goes to the tool on stdin from a file, never into a command line,
 # a shell string or an eval. Needs bash, git and jq (Bash 3.2 compatible). Never merges, never pushes to main.
 set -u
 umask 077
+# A headless agent must not inherit the release-guard override: only a human sets it, in their own shell.
+unset OPEN_FACTORY_ALLOW_RELEASE
 
 DEF_TURNS=40; DEF_USD=10; DEF_MIN=60          # defaults when a cap is not given
 MAX_TURNS=200; MAX_USD=50; MAX_MIN=480        # hard maxima, refused unless --allow-high
 
 die() { echo "factory-run: $*" >&2; exit 2; }
 have() { command -v "$1" >/dev/null 2>&1; }
-usage() { sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; }
 sha() { if have sha256sum; then sha256sum | cut -d' ' -f1; elif have shasum; then shasum -a 256 | cut -d' ' -f1; else echo unavailable; fi; }
 isint() { case "$1" in ''|*[!0-9]*) return 1;; *) [ "$1" -gt 0 ] 2>/dev/null;; esac; }
 isnum() { case "$1" in ''|.|*[!0-9.]*|*.*.*) return 1;; esac; awk -v n="$1" 'BEGIN{exit !(n+0>0)}'; }
 num_gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>b+0)}'; }
 
-TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""; ALLOW_CMDS=()
+TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""; ALLOW_CMDS=(); USAGE_TOTAL=0; SINCE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0;;
@@ -32,6 +35,8 @@ while [ $# -gt 0 ]; do
     --allow-cmd) [ $# -ge 2 ] || die "--allow-cmd needs a value"
       case "$2" in ''|*[!A-Za-z0-9_./:=@%+\ -]*) die "--allow-cmd value must be one plain command: letters, digits and _ . / : = @ % + - and spaces only (a comma would split the allow list) (no * ; & | \$ \` < > ( ) quotes or newlines)";; esac
       ALLOW_CMDS[${#ALLOW_CMDS[@]}]=$2; shift 2;;
+    --usage-total) USAGE_TOTAL=1; shift;;
+    --since) [ $# -ge 2 ] || die "--since needs a date YYYY-MM-DD"; SINCE=$2; shift 2;;
     --plan-first) PLAN_FIRST=1; shift;;
     --dry-run) DRY=1; shift;;
     --allow-high) HIGH=1; shift;;
@@ -61,6 +66,31 @@ with_timeout() { # SECS CMD...: coreutils timeout, else a background kill timer 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 RUNS="$ROOT/.factory/runs"
 GUARD="$RUNS/.guard.json"   # written by this runner only: default-branch SHA at launch, .git state flag
+
+# ---- --usage-total: read-only report over the run records. Needs no task, never runs a tool, treats record content as data (jq only).
+if [ "$USAGE_TOTAL" = 1 ]; then
+  [ "$HAVE_TASK" = 0 ] && [ -z "$APPROVE" ] && [ -z "$TOOL" ] || die "--usage-total takes no task, --tool or --approve"
+  case "$SINCE" in '') ;; [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) die "--since must be YYYY-MM-DD";; esac
+  [ -d "$RUNS" ] && [ ! -L "$RUNS" ] && [ ! -L "$ROOT/.factory" ] || { echo "factory-run: no run records (.factory/runs not found)"; exit 0; }
+  for f in "$RUNS"/*.json; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    jq -c --arg since "$SINCE" 'select(type=="object" and has("id"))
+      | select($since=="" or ((.started // "")|tostring) >= $since)
+      | {tool: ((.tool // "unknown")|tostring), passes: [(.usage_passes // (if .usage then [.usage] else [] end))[]? | objects]}' "$f" 2>/dev/null
+  done | jq -rs --arg since "$SINCE" '
+    def n: if type=="number" then . else null end;
+    def fld($k): [.[] | .[$k] | n];
+    def agg($k): fld($k) as $v | {sum: ([$v[] | select(. != null)] | add // 0), unreported: ([$v[] | select(. == null)] | length)};
+    def show($a; $r): if ($a.unreported > 0 and $a.sum == 0) then "none reported" else $r end;
+    def line($name; $recs):
+      ([$recs[].passes[]]) as $p | ($p | agg("tokens")) as $t | ($p | agg("cost_usd")) as $c | ($p | agg("turns")) as $u
+      | "\($name)\truns=\($recs|length)\tpasses=\($p|length)\ttokens=\(show($t; $t.sum)) (unreported \($t.unreported))\tcost_usd=\(show($c; ($c.sum*10000|round)/10000)) (unreported \($c.unreported))\tturns=\(show($u; $u.sum)) (unreported \($u.unreported))";
+    . as $all
+    | "usage totals" + (if $since=="" then "" else " since \($since)" end) + " (unreported = passes where the tool gave no number; they are not counted as 0)",
+      ($all | group_by(.tool)[] | line(.[0].tool; .)),
+      line("ALL"; $all)'
+  exit 0
+fi
 
 if [ -n "$APPROVE" ]; then
   case "$APPROVE" in *[!A-Za-z0-9._-]*|''|.*) die "invalid run id: $APPROVE";; esac
@@ -176,7 +206,7 @@ if [ -n "$APPROVE" ]; then
   PLAN_OLD=$(jq -c '.plan' "$TMP/rec.json")
 fi
 
-case "$TOOL" in claude|codex|gemini) ;; '') die "--tool claude|codex|gemini is required";; *) die "unknown tool: $TOOL (claude, codex or gemini)";; esac
+case "$TOOL" in claude|codex|gemini|cursor) ;; '') die "--tool claude|codex|gemini|cursor is required";; *) die "unknown tool: $TOOL (claude, codex, gemini or cursor)";; esac
 
 # ---- caps: defaults, validation, hard maxima
 [ -n "$TURNS" ] || TURNS=$DEF_TURNS; [ -n "$USD" ] || USD=$DEF_USD; [ -n "$MIN" ] || MIN=$DEF_MIN
@@ -304,7 +334,7 @@ for _e in ${STACK_ALLOW[@]+"${STACK_ALLOW[@]}"}; do
 done
 CLAUDE_TOOLS="$CLAUDE_TOOLS,$CLAUDE_GIT"
 CLAUDE_RO='Read,Glob,Grep'
-CMD=()
+CMD=(); CURSOR_PH='<prompt file contents>'
 case "$TOOL" in
   claude)
     if [ "$PHASE" = plan ]; then tools=$CLAUDE_RO; else tools=$CLAUDE_TOOLS; fi
@@ -316,6 +346,11 @@ case "$TOOL" in
   gemini)
     if [ "$PHASE" = plan ]; then am=plan; else am=auto_edit; fi
     CMD=(gemini --approval-mode "$am" -p "Follow the instructions on stdin.");;
+  cursor)
+    # cursor-agent has no documented stdin prompt: the prompt file is the last argv element (argv only, no shell, no eval).
+    # Plan pass: --mode plan (read-only). Run pass: --force (apply changes and run commands without asking).
+    if [ "$PHASE" = plan ]; then CMD=(cursor-agent -p --output-format json --mode plan "$CURSOR_PH")
+    else CMD=(cursor-agent -p --output-format json --force "$CURSOR_PH"); fi;;
 esac
 ENFORCED=false; [ "$TOOL" = claude ] && ENFORCED=true
 
@@ -347,7 +382,8 @@ if [ "$DRY" = 1 ]; then
   echo "tool:     $TOOL ($PHASE pass)"
   echo "branch:   $BRANCH$([ "$CREATE" = 1 ] && echo " (would be created from $CUR)")"
   echo "caps:     max_turns=$TURNS max_budget_usd=$USD timeout_min=$MIN$([ "$TOOL" != claude ] && echo "  (turn and spend caps are not enforced by $TOOL; only the timeout is)")"
-  echo "stdin:    prompt file with the task as data (not shown, never in the command)"
+  if [ "$TOOL" = cursor ]; then echo "prompt:   the prompt file (task as data, not shown) is the last argument of the command, because cursor-agent reads no stdin prompt"
+  else echo "stdin:    prompt file with the task as data (not shown, never in the command)"; fi
   echo "record:   .factory/runs/$ID.json"
   echo "command:  $(quote "${CMD[@]}")"
   if [ "$TOOL" = claude ]; then
@@ -358,7 +394,17 @@ if [ "$DRY" = 1 ]; then
 fi
 
 have "${CMD[0]}" || die "'${CMD[0]}' not found on PATH"
-[ "$ENFORCED" = true ] || echo "factory-run: warning: $TOOL does not enforce the turn or spend caps; only the wall-clock timeout ($MIN min) and its sandbox apply" >&2
+RUNCMD=("${CMD[@]}")
+if [ "$TOOL" = cursor ]; then
+  # the prompt (task included) travels as one argv element; refuse what the OS would refuse (single arg limit is about 128 KiB)
+  [ "$(wc -c < "$TMP/prompt.txt" | tr -d ' ')" -le 100000 ] || die "cursor takes the prompt as a command-line argument; this task is over 100000 bytes, shorten it or use another tool"
+  RUNCMD[${#RUNCMD[@]}-1]=$(cat "$TMP/prompt.txt")
+fi
+if [ "$TOOL" = cursor ]; then
+  echo "factory-run: warning: cursor does not enforce the turn or spend caps and has no sandbox here: the run pass uses --force, which runs commands without asking; only the wall-clock timeout ($MIN min) applies. Use a container or VM" >&2
+elif [ "$ENFORCED" != true ]; then
+  echo "factory-run: warning: $TOOL does not enforce the turn or spend caps; only the wall-clock timeout ($MIN min) and its own sandbox setting apply" >&2
+fi
 
 # ---- audit: opt-in decided HERE, and the hook is a private copy of the committed one, taken before the tool starts
 AUDIT_ON=0; AHOOK=""
@@ -473,7 +519,7 @@ fi
 
 # ---- record writer (used for the running marker and the final record)
 USAGE_NONE='{"tokens":null,"cost_usd":null,"turns":null,"note":"usage not reported by this tool; see docs/factory-run.md"}'
-DOCS="Per-task cost: claude reports total_cost_usd in its JSON result (recorded here); codex reports tokens but not cost (codex exec --json), gemini reports neither to this runner, so use the vendor dashboard or usage export for the run window. See docs/factory-run.md."
+DOCS="Per-task cost: claude reports total_cost_usd in its JSON result (recorded here); codex reports tokens but not cost (codex exec --json), gemini and cursor-agent report neither to this runner (cursor tokens only if its json carries them), so use the vendor dashboard or usage export for the run window. See docs/factory-run.md."
 START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 OUTCOME=running; STATUS=blocked; BLOCKED="run in progress, or the runner was killed without cleanup"; END=""; RC=null; TIMED=0
 USAGE=$USAGE_NONE; USAGES=$PRIOR_USAGES; PLAN_JSON=$PLAN_OLD
@@ -526,9 +572,9 @@ trap 'on_sig INT' INT; trap 'on_sig TERM' TERM
 FLAG="$TMP/timed-out"
 audit pre
 if [ "$USE_SETSID" = 1 ]; then
-  setsid sh -c "$WRAP" sh "$TMP/pgid" "$TMP/rc" "${CMD[@]}" < "$TMP/prompt.txt" > "$TMP/out" 2> "$TMP/err" &
+  setsid sh -c "$WRAP" sh "$TMP/pgid" "$TMP/rc" "${RUNCMD[@]}" < "$TMP/prompt.txt" > "$TMP/out" 2> "$TMP/err" &
 else
-  sh -c "$WRAP" sh "$TMP/pgid" "$TMP/rc" "${CMD[@]}" < "$TMP/prompt.txt" > "$TMP/out" 2> "$TMP/err" &
+  sh -c "$WRAP" sh "$TMP/pgid" "$TMP/rc" "${RUNCMD[@]}" < "$TMP/prompt.txt" > "$TMP/out" 2> "$TMP/err" &
 fi
 PID=$!
 (
@@ -611,6 +657,19 @@ elif [ "$TOOL" = codex ] && jq -Rn '[inputs | fromjson? | objects] | length > 0'
         elif (.msg.type // "")=="agent_message" then (.msg.message // empty)
         else empty end)? | strings] | last // empty' "$TMP/out" 2>/dev/null) || CT=""
   [ -z "$CT" ] || RESULT_TXT=$CT
+elif [ "$TOOL" = cursor ] && jq -e 'type=="object" and has("result")' "$TMP/out" >/dev/null 2>&1; then
+  # cursor-agent --output-format json: the documented field is .result. Usage fields are NOT documented (UNVERIFIED): read a
+  # numeric .usage token pair if one exists (snake or camel case), else null with a note. Cost is never reported. Never fails the run.
+  RESULT_TXT=$(jq -r '.result // "" | strings' "$TMP/out" 2>/dev/null) || RESULT_TXT=""
+  CU=$(jq -c 'def num: if type=="number" then . else null end;
+      (.usage // {}) as $u | (if ($u|type)=="object" then $u else {} end) as $u
+      | (($u.input_tokens // $u.inputTokens) | num) as $i | (($u.output_tokens // $u.outputTokens) | num) as $o
+      | if $i == null or $o == null or ($i + $o) == 0 then null
+        else {tokens: ($i + $o), input_tokens: $i, output_tokens: $o, cost_usd: null, turns: null,
+              note: "token counts read from cursor-agent --output-format json .usage (format unverified); cost not reported"} end' "$TMP/out" 2>/dev/null) || CU=""
+  if [ -n "$CU" ] && [ "$CU" != null ] && printf '%s' "$CU" | jq -e 'type=="object"' >/dev/null 2>&1; then USAGE=$CU
+  elif [ "$RC" != 0 ]; then USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool failed before producing usage output; usage unknown"}'
+  else USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"cursor-agent json output carried no usable token usage; usage unknown, see docs/factory-run.md"}'; fi
 elif [ "$RC" != 0 ]; then
   USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool failed before producing usage output; usage unknown"}'
 fi
@@ -628,6 +687,16 @@ fi
 if [ "$GIT_CHANGED" = true ] && [ "$OUTCOME" != main_modified ]; then
   OUTCOME=git_state_modified; STATUS=blocked; BLOCKED="the run changed .git/config, .git/hooks or .git/info: inspect them and delete .factory/runs/.guard.json before the next run"
   [ "$RC" != 0 ] || RC=3
+fi
+# Cursor's plan pass is a prompt-level mode (--mode plan), not a sandbox: it is the only tool whose read-only pass this
+# runner cannot enforce, so a plan pass that left the tree dirty or moved HEAD is a failed run (nothing is reverted).
+if [ "$PHASE" = plan ] && [ "$TOOL" = cursor ] && [ "$OUTCOME" = completed ]; then
+  _nowhead=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+  _nowdirty=$(git status --porcelain --untracked-files=all 2>/dev/null | awk 'NF && index($0, "?? .factory/runs/") != 1 && $0 != "?? .open-factory/audit.enabled" && index($0, "?? .open-factory/audit/") != 1')
+  if [ "$_nowhead" != "$(git rev-parse "$HEAD_SHA^{commit}" 2>/dev/null || echo none)" ] || [ -n "$_nowdirty" ]; then
+    OUTCOME=failed; STATUS=blocked; RC=3
+    BLOCKED="the cursor plan pass changed the working tree or HEAD (--mode plan is not enforced by this runner); inspect with git status and git log, discard what you do not want, then plan again"
+  fi
 fi
 if [ "$PHASE" = plan ] && [ "$RC" = 0 ] && [ "$OUTCOME" = completed ]; then
   OUTCOME=plan_ready; STATUS=blocked

@@ -109,13 +109,16 @@ need(bool(sb) and bool(dr) and sb[0] < dr[0], "claude: the command sandbox must 
 if sb:
     rs = str(ast[sb[0]].get("run", ""))
     for frag in ("bubblewrap socat", "bwrap --ro-bind / /", "failIfUnavailable: true", "allowUnsandboxedCommands: false", "enabled: true",
-                 "allowedDomains: $doms", '*[!A-Za-z0-9.*-]*', 'name: "ANTHROPIC_API_KEY", mode: "deny"', ".git/config", ".git/hooks", ".github", "OPEN_FACTORY_EGRESS"):
+                 "allowedDomains: $doms", "strictAllowlist: true", "autoAllowBashIfSandboxed: false", "disableAllHooks: true", 'OPEN_FACTORY_STOP_CHECKS: "none"', 'Edit(**/.claude/**)', "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "/usr/bin/bwrap --ro-bind", 'mode: "deny"}, {name: "GITHUB_TOKEN"', '${MODE:-on}', 'exit 1; }', "grep -Eq '^(\\*\\.)?", 'name: "ANTHROPIC_API_KEY", mode: "deny"', ".git/config", ".git/hooks", ".github", "OPEN_FACTORY_EGRESS"):
         need(frag in rs or frag in str(ast[sb[0]].get("env", "")), f"claude: the sandbox step lacks {frag!r}")
+    need("if" not in ast[sb[0]] and "continue-on-error" not in ast[sb[0]], "claude: the sandbox step must always run and must not continue on error")
     need("OPEN_FACTORY_SANDBOX" in str(ast[sb[0]].get("env", "")), "claude: the sandbox must be opt-out through OPEN_FACTORY_SANDBOX")
 if ca:
     cw2 = ast[ca[0]]
     need("steps.sbx.outputs.settings" in str(cw2.get("with", {}).get("settings", "")), "claude: the action must get the sandbox settings inline (no editable settings file)")
-    need("SUBPROCESS_ENV_SCRUB" in str(cw2.get("env", {})), "claude: subprocess credentials must be scrubbed")
+    need("SUBPROCESS_ENV_SCRUB" in str(cw2.get("env", {})) and "'1'" in str(cw2.get("env", {})), "claude: subprocess credentials must be scrubbed")
+if dr:
+    need("PATH=/usr/sbin:/usr/bin:/sbin:/bin" in str(ast[dr[0]].get("run", "")), "claude: the drop-sudo step must use a fixed PATH")
 need(p.get("needs") == ["allowlist", "agent", "codex"], "publish must need allowlist, agent and codex")
 for name, j in jobs.items():
     if name != "publish":

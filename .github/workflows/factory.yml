@@ -450,6 +450,8 @@ jobs:
           EGRESS: ${{ vars.OPEN_FACTORY_EGRESS }}
         run: |
           set -eu
+          # a planted bwrap, sudo or jq (a console script from an installed wheel, say) must never be found first
+          PATH=/usr/sbin:/usr/bin:/sbin:/bin
           case "${MODE:-on}" in
             off) echo "::warning::OPEN_FACTORY_SANDBOX=off: the agent's commands run unsandboxed on the runner"; echo "settings=" >> "$GITHUB_OUTPUT"; exit 0;;
             on|"") ;;
@@ -458,25 +460,39 @@ jobs:
           # egress allowlist: bare domains or *.domain, comma separated; anything else fails the job
           doms="[]"
           if [ -n "${EGRESS:-}" ]; then
+            case "$EGRESS" in *$'\n'*|*$'\r'*) echo "::error::OPEN_FACTORY_EGRESS must be one line"; exit 1;; esac
             IFS=, read -r -a arr <<< "${EGRESS}"
             for d in "${arr[@]}"; do
               d=$(printf '%s' "$d" | tr -d '[:space:]'); [ -n "$d" ] || continue
-              case "$d" in *[!A-Za-z0-9.*-]*|-*|*..*|"*"|"*."*"*"*) echo "::error::OPEN_FACTORY_EGRESS entry '${d}' is not a plain domain"; exit 1;; esac
+              if ! printf '%s\n' "$d" | grep -Eq '^(\*\.)?([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$'; then
+                echo "::error::OPEN_FACTORY_EGRESS entry '${d}' is not a domain such as example.com or *.example.com"; exit 1
+              fi
               doms=$(jq -c --arg d "$d" '. + [$d]' <<< "$doms")
             done
           fi
-          sudo apt-get -o Dpkg::Use-Pty=0 install -y -qq --no-install-recommends bubblewrap socat > /dev/null
+          if [ ! -x /usr/bin/bwrap ] || [ ! -x /usr/bin/socat ]; then
+            sudo apt-get -o Dpkg::Use-Pty=0 update -qq > /dev/null
+            sudo apt-get -o Dpkg::Use-Pty=0 install -y -qq --no-install-recommends bubblewrap socat > /dev/null
+          fi
           # Ubuntu 24.04 runners block unprivileged user namespaces through AppArmor; bubblewrap needs them
           sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2> /dev/null || true
-          bwrap --ro-bind / / --dev /dev --unshare-all --die-with-parent true || { echo "::error::bubblewrap cannot create a sandbox on this runner; set OPEN_FACTORY_SANDBOX=off to run without one (documented in docs/issue-to-pr.md)"; exit 1; }
+          /usr/bin/bwrap --ro-bind / / --dev /dev --unshare-all --die-with-parent true || { echo "::error::bubblewrap cannot create a sandbox on this runner; set OPEN_FACTORY_SANDBOX=off to run without one (documented in docs/issue-to-pr.md)"; exit 1; }
+          # Hooks run OUTSIDE the sandbox (Claude Code hooks are not sandboxed) and the agent can edit what they run (build.rs,
+          # package.json scripts), so they are turned off for this run, and the Stop-time checks too. The factory's own
+          # commands are in --allowedTools and run sandboxed instead. Edit and Write are not sandboxed, so the guard
+          # directories are denied to them as well (the publish job also refuses a bundle that touches them).
           settings=$(jq -cn --argjson doms "$doms" '{
+            disableAllHooks: true,
+            env: { OPEN_FACTORY_STOP_CHECKS: "none" },
+            permissions: { deny: ["Edit(**/.claude/**)", "Edit(**/.agents/**)", "Edit(**/.github/**)", "Edit(**/.open-factory/**)", "Edit(**/.git/**)"] },
             sandbox: {
-              enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+              enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false,
               filesystem: {
+                allowWrite: ["~/.cargo", "~/.rustup", "~/.cache", "~/go", "~/.gradle", "~/.m2"],
                 denyRead: ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", "~/.docker"],
                 denyWrite: [".agents", ".cargo", ".claude", ".git/config", ".git/hooks", ".github", ".open-factory", "AGENTS.md", "CLAUDE.md", "hooks", "rust-toolchain", "rust-toolchain.toml", "scripts"]
               },
-              network: { allowedDomains: $doms },
+              network: { strictAllowlist: true, allowedDomains: $doms },
               credentials: { envVars: [
                 {name: "ANTHROPIC_API_KEY", mode: "deny"}, {name: "GITHUB_TOKEN", mode: "deny"}, {name: "GH_TOKEN", mode: "deny"},
                 {name: "ACTIONS_RUNTIME_TOKEN", mode: "deny"}, {name: "ACTIONS_ID_TOKEN_REQUEST_TOKEN", mode: "deny"}
@@ -485,7 +501,7 @@ jobs:
           }')
           echo "sandbox on; egress: $(jq -c . <<< "$doms")"
           echo "settings=${settings}" >> "$GITHUB_OUTPUT"
-      # The Claude agent's allowed commands (and the scripts they run, which it can edit) run on the runner itself, not
+      # With OPEN_FACTORY_SANDBOX=off the Claude agent's allowed commands (and the scripts they run, which it can edit) run on the runner itself, not
       # in a sandbox. Take sudo away before it starts: a deny rule for this user that sudoers reads last, its own NOPASSWD
       # rule removed, and without the Postgres service the Docker socket too (Docker access is root access). Nothing
       # after this step needs either. The step fails if `sudo -n true` still works.
@@ -494,6 +510,7 @@ jobs:
           PG: ${{ vars.OPEN_FACTORY_POSTGRES }}
         run: |
           set -eu
+          PATH=/usr/sbin:/usr/bin:/sbin:/bin
           u=$(id -un)
           case "$u" in ''|root|-*|*[!a-z0-9_-]*) echo "::error::unexpected runner user '${u}'"; exit 1;; esac
           { sudo grep -rlE "^[[:space:]]*${u}[[:space:]]" /etc/sudoers.d 2> /dev/null || true; } | while IFS= read -r f; do sudo rm -f -- "$f"; done

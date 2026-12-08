@@ -24,11 +24,28 @@ When it cannot compute a tier it prints `TIER=T3`, the reason, and one `NEXT=` l
 | Tier | What | Review |
 |---|---|---|
 | T0 | Docs, markdown, images, `README`/`LICENSE`/`CHANGELOG`-like text and `.txt` under `docs/`: no executable or config effect | none, checks only |
-| T1 | Ordinary source and tests (new test files too: `cargo test` runs them); any unknown file type | one narrow independent read-only reviewer |
-| T2 | Dependency manifests and lockfiles, `build.rs`, macro crates, `unsafe`/FFI/wasm-bindgen in changed lines, public API files, installers, release or publish scripts, any shell script (`*.sh`), CMake/Make/just files, `unsafe_code`/`forbid(unsafe`/`#![allow(` lint changes, config keys, mode changes, deleted tests, unusual path characters; the business-sensitive categories below | two narrow reviewers with different concerns, both approve; no self-merge otherwise |
-| T3 | Everything `scripts/pr-guard-paths.sh` protects, agent/skill/hook/settings/instruction files, `Self-merge:` lines, paths matching `*auth*` `*crypto*` `*secret*` `*credential*` `*token*`, `safe-merge`/`land-pr`, symlinks, submodules, traversal or control characters, renames into any of these | human review; an agent prepares the PR and never merges |
+| T1 | Ordinary source and tests (new test files too: the test suite runs them); any unknown file type | one narrow independent read-only reviewer |
+| T2 | Supply chain: dependency manifests, lockfiles, `vendor/`, version catalogs, `settings.gradle*`; request gates: web `middleware.*`/`proxy.*`, `next.config.*`; `build.rs`, macro crates, `unsafe`/FFI/wasm-bindgen in changed lines, public API files, installers, release or publish scripts, any shell script (`*.sh`), CMake/Make/just files, `unsafe_code`/`forbid(unsafe`/`#![allow(` lint changes, config keys, mode changes, deleted tests, unusual path characters; the business-sensitive categories below | two narrow reviewers with different concerns, both approve; no self-merge otherwise |
+| T3 | Everything `scripts/pr-guard-paths.sh` protects, build-tool wrappers and dependency verification metadata (below), agent/skill/hook/settings/instruction files, `Self-merge:` lines, paths matching `*auth*` `*crypto*` `*secret*` `*credential*` `*token*`, `safe-merge`/`land-pr`, symlinks, submodules, traversal or control characters, renames into any of these | human review; an agent prepares the PR and never merges |
 
 `scripts/` is T3 as a whole, while `*.sh` elsewhere is T2: scripts an adopter adds get stricter review than app code. Also T3: `evals/` (the eval gate, graders, hidden tests and baselines decide what gets promoted), `tests/eval-compare/`, `.open-factory/`, and the target of any tracked symlink that sits at a T3 path. The highest tier of any changed file wins. Both sides of a rename are checked. Unknown types are T1, never T0.
+
+## Supply chain and request gates
+
+Matched case-insensitively at any depth; the reason starts with `supply chain:` or `request gate:`.
+
+| Tier | Paths | Why |
+|---|---|---|
+| T3 | `gradlew`, `gradlew.bat`, `gradle/wrapper/*` (`gradle-wrapper.jar`, `gradle-wrapper.properties`), `mvnw`, `mvnw.cmd`, everything under `.mvn/` (`wrapper/*`, `extensions.xml`, `maven.config`), `gradle/verification-metadata.xml`, `gradle/verification-keyring*`, `.yarn/releases/*`, `.yarn/plugins/*`, `.pnpmfile.cjs` | build-tool wrappers and package-manager binaries execute, and verification metadata decides what may execute, on every dev and CI machine |
+| T3 | `.yarnrc`, `.yarnrc.yml`, `.npmrc` | package-manager config can point every install at arbitrary code (`yarnPath`, `pnpmfile=`, `node-options`, `script-shell`). `.npmrc` is T3 rather than T2 on purpose: a path-only check cannot tell a registry URL from a `pnpmfile=` line, and `.npmrc` edits are rare enough that a human look costs little |
+| T2 | Lockfiles (`Cargo.lock`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock*`, `go.sum`, `go.work.sum`, `poetry.lock`, `Pipfile.lock`, `uv.lock`, `pdm.lock`, `Gemfile.lock`, `composer.lock`, `gradle.lockfile`, `*.lockfile`, `flake.lock`, `Package.resolved`, `Podfile.lock`, `mix.lock`, `pubspec.lock`, `packages.lock.json`), `vendor/`, version catalogs (`libs.versions.toml`, `gradle/*.versions.toml`), `settings.gradle*` | supply chain: they pin or carry third-party code |
+| T2 | Manifests and registry config: `Cargo.toml`, `package.json`, `go.mod`, `go.work`, `requirements*.txt`, `pyproject.toml`, `Pipfile`, `Gemfile`, `composer.json`, other `.yarnrc*` files | supply chain: they choose dependencies and registries |
+| T2 | Build files that declare dependencies and run plugins: `pom.xml`, `build.gradle`, `build.gradle.kts`, `setup.py` (root or nested), and Gradle build logic under `buildSrc/` and `build-logic/` | supply chain: build code runs on every build |
+| T2 | `middleware.{js,ts,jsx,tsx,mjs,cjs,mts,cts}`, `_middleware.{js,ts,jsx,tsx}`, `proxy.{js,ts,mjs,cjs,mts,cts}` (Next.js 16), `next.config.*` | request gate: runs before every matched request, or sets headers, redirects and rewrites |
+
+`.cargo/` (including `.cargo/config` and `.cargo/config.toml`, which can set a `rustc-wrapper` or a registry) is already T3 as a guard path.
+
+A gate under an `auth` path (`src/auth/middleware.ts`, `app/api/auth/**`) is T3 by the `*auth*` rule. `proxy.*` matches at any depth and over-matches on purpose.
 
 ## Business-sensitive paths (T2)
 
@@ -42,7 +59,7 @@ Matched case-insensitively at any depth; each reason names its category in `REAS
 | Customer-facing text | `templates/email*`, `templates/mail*`, `emails/`, `email-templates/`, `mail/templates/`, `mailers/`, `locales/`, `locale/`, `i18n/`, `l10n/`, `translations/`, `*.po`, `*.pot`, `*.xliff`; file names `terms`, `terms.*`/`terms-*`/`terms_*`, the same for `privacy`, `tos` and `eula`, and `*policy*` with a text or page extension (`.md`, `.mdx`, `.txt`, `.html`, `.htm`, `.rst`, `.adoc`) |
 | Financial data | `*.csv`, `*.tsv`, `*.xlsx`, `*.xlsm`, `*.xls`, `*.ods`, `*.parquet`, `*.json` under `finance/`, `accounting/`, `ledger/`, `ledgers/` (and `invoice*`/`payroll*` anywhere, via the first row) |
 
-The substring rules over-match on purpose (`striped.css`, a pub/sub `subscription`, `retry-policy.md`): a false positive costs a second reviewer, a miss lets a refund rule or a migration through on one. To add your own, use the raise-only override below (for example `T2 crates/ledger/` or `T3 app/payments/`).
+The substring rules over-match on purpose (`striped.css`, a pub/sub `subscription`, `retry-policy.md`): a false positive costs a second reviewer, a miss lets a refund rule or a migration through on one. To add your own, use the raise-only override below (for example `T2 crates/ledger/` or `T3 app/payments/`); to send a whole category to a human, use a preset (`preset payments T3`).
 
 Not shipped: an owner file such as `.factory/risk.conf` that could switch categories off or move them. Raising needs no trust (the existing override already does it), and lowering would need a file read from the default branch and a second trust path into the merge gate; that risk outweighs the convenience, so the categories are fixed in the script.
 
@@ -69,14 +86,35 @@ T3 paths are the ones that decide what the agents may do: hooks, permissions, re
 
 ## Extending
 
-Add `.open-factory/risk-tiers.conf`, lines `T2 glob` or `T3 glob` (case-insensitive, `*` crosses `/`, a trailing `/` means everything under it, `#` comments):
+Add `.open-factory/risk-tiers.conf`, lines `T2 glob`, `T3 glob` or `preset <name> T3` (case-insensitive, tier words too, `*` crosses `/`, a trailing `/` means everything under it, `#` comments, blank lines; a UTF-8 BOM on the first line is ignored):
 
 ```
 T3 crates/billing/*
 T2 migrations/
 ```
 
-An override can only raise a tier. Malformed lines are ignored, never an error. The file is itself T3, so a PR cannot edit its own rules past a human. Since it can only raise, it is read from the working tree; nothing can lower a tier or switch off a built-in category.
+### Presets: a whole category to a human
+
+A line `preset <name> T2|T3` raises every file in a built-in category:
+
+| Preset | Raises |
+|---|---|
+| `customer-text` | email templates, translations, legal and policy pages |
+| `payments` | payments, billing or money paths, and financial data files |
+| `migrations` | database migrations and schema |
+| `infra` | infrastructure and deployment config |
+| `supply-chain` | wrappers, `.mvn/`, verification metadata, `.yarnrc*`, `.npmrc`, lockfiles, `vendor/`, version catalogs, dependency manifests, `pom.xml`, `build.gradle*`, `setup.py`, `buildSrc/`, `build-logic/` |
+
+Teams that send customer email should add `preset customer-text T3`, so a template or translation change waits for a person, not two agents:
+
+```
+preset customer-text T3
+preset payments T3
+```
+
+A raised file's `REASON=` names the override (`override: preset payments T3 in .open-factory/risk-tiers.conf`, or `override: T3 glob config/* in ...`), not the category it was raised from. `T2` is accepted but changes nothing (the categories are T2 already). A `preset` line that is not exactly `preset <known name> T2|T3` (an unknown or misspelled name, a missing or other tier, extra words) fails closed: `TIER=T3`, exit 1, and a `NEXT=` line listing the names, because an owner who asked for a human must not silently get agents.
+
+Every other non-comment line (`T0`/`T1` lines, a missing or extra word, `presets payments T3`, `preset: payments T3`, `T3 preset payments`) fails closed the same way: a rule an owner wrote is never silently dropped. An override can only raise a tier. The file is itself T3, so a PR cannot edit its own rules past a human. Since it can only raise, it is read from the working tree (`--files-from` run outside any checkout reads `./.open-factory/risk-tiers.conf` if present, and otherwise prints a note on stderr and a `REASON=info: no risk-tiers.conf was read` line); nothing can lower a tier or switch off a built-in category.
 
 ## Enforcement
 

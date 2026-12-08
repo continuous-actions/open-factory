@@ -80,6 +80,16 @@
         ]
       },
       {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/connector-guard.sh",
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
         "matcher": "*",
         "hooks": [
           {

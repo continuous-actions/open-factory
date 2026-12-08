@@ -1,0 +1,5 @@
+{"schema":"open-factory.audit/1","event.action":"Read","event.category":"read","event.phase":"pre","agent.session_id":"s1","agent.type":"main","target":{"file_path":"a.go"}}
+{"schema":"open-factory.audit/1","event.action":"Edit","event.category":"write","event.phase":"pre","agent.session_id":"s1","agent.type":"main","target":{"file_path":"a.go"}}
+{"schema":"open-factory.audit/1","event.action":"TodoWrite","event.category":"write","event.phase":"pre","agent.session_id":"s1","agent.type":"main","target":{}}
+{"schema":"open-factory.audit/1","event.action":"Bash","event.category":"shell","event.phase":"pre","agent.session_id":"s1","agent.type":"main","target":{"command":"go test ./..."}}
+{"schema":"open-factory.audit/1","event.action":"Bash","event.category":"shell","event.phase":"post","agent.session_id":"s1","agent.type":"main","event.outcome":"success","process.exit_code":0}

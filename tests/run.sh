@@ -134,7 +134,7 @@ bash install.sh --tool claude "$b" >/dev/null 2>&1; bash install.sh --tool claud
 if [ "$(sed -n 1p "$b/CLAUDE.md")" = "my rules" ] && grep -qxF '@.agents/open-factory.md' "$b/CLAUDE.md" && [ "$(grep -c '^@.agents/open-factory.md' "$b/CLAUDE.md")" = 1 ] \
   && grep -q 'open-factory:start' "$b/AGENTS.md" && [ -f "$b/.agents/open-factory.md" ] && [ ! -e "$b/CLAUDE.md.factory-new" ] \
   && jq -e '(.permissions.deny | index("Read(./secrets/**)")) and (.permissions.deny | index("Read(./.env)")) and ([.hooks.PreToolUse[].hooks[].command] | any(. == "echo hi")) and ([.hooks.PreToolUse[].hooks[].command] | any(test("secret-guard")))' "$b/.claude/settings.json" >/dev/null \
-  && [ "$(jq '.hooks.PreToolUse | length' "$b/.claude/settings.json")" = 3 ]; then echo "ok   brownfield install"; else echo "FAIL brownfield install"; fail=1; fi
+  && [ "$(jq '.hooks.PreToolUse | length' "$b/.claude/settings.json")" = 4 ]; then echo "ok   brownfield install"; else echo "FAIL brownfield install"; fail=1; fi
 # symlinks that lead outside the target are never written through
 sy="$d/sym"; out="$d/sym-outside"; mkdir -p "$sy/.claude" "$out"; printf 'victim\n' > "$out/rc"; printf 'keep\n' > "$out/gi"
 printf '{"permissions":{"deny":[]}}' > "$sy/.claude/settings.json"; ln -s "$out/rc" "$sy/.claude/settings.json.factory-backup"; ln -s "$out/gi" "$sy/.gitignore"; ln -s "$out" "$sy/.claude/hooks"

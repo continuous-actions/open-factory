@@ -485,6 +485,7 @@ STUB
     ( cd "$1" && git init -q . && git config user.email t@t && git config user.name t && git add -A && gc commit -qm init && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1; }
   # rs <dir> [json] [VAR=val ...] -> rc, err (stderr), stdout in $SOUT
   rs() { local d=$1 j=${2:-$stopj}; shift; [ $# -gt 0 ] && shift; : > "$SLOG"
+    [ -n "${KEEP_STATE:-}" ] || rm -f "$sxdg"/open-factory-*/seen-* "$sxdg"/open-factory-*/once-* 2>/dev/null   # each case starts with no remembered state
     err=$(printf '%s' "$j" | env PATH="$sstub:$PATH" XDG_RUNTIME_DIR="$sxdg" STUB_LOG="$SLOG" CLAUDE_PROJECT_DIR="$d" "$@" bash "$H/$SC" 2>&1 >"$SOUT"); rc=$?; }
   sck() { # sck <name> <want_rc> <stderr_regex or ""> <dir> [json] [VAR=val ...]
     local name=$1 want=$2 re=$3; shift 3; rs "$@"
@@ -513,6 +514,59 @@ STUB
   sck "stack: an absolute path to new.ts blocks" 2 "stack checks failed" "$sp" "" STUB_FAIL=1 "STUB_OUT=$sp/src/new.ts"
   sck "stack: a longer name (src/new.tsx) is not new.ts" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/new.tsx:1:1 error"
   sck "stack: a missing tool (no file named) does not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=sh: eslint: not found"
+  # an old failure elsewhere must not hide a new one: same check, new output lines, still no changed file named
+  printf 'export const n = 1;\n' > "$sp/src/new.ts"
+  sck "stack: first sight of an old failure is only reported" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old problem"
+  KEEP_STATE=1 sck "stack: the same old failure again stays non-blocking" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old problem"
+  KEEP_STATE=1 sck "stack: new failure output next to the old one blocks" 2 "new since the last check" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old problem
+build/gen.ts:9:9 error brand new problem"
+  printf '%s' "$err" | grep -q "brand new problem" && ok "stack: the block shows the new line" || bad "stack: new line shown" "$err"
+  KEEP_STATE=1 sck "stack: a timing-only change in the old failure does not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old problem
+done in 3.2s"
+  sck "stack: a pass is silent" 0 "" "$sp"
+  [ -z "$(find "$sxdg"/open-factory-*/ -name 'seen-*' -size +0 2>/dev/null)" ] && ok "stack: after a pass the baseline is empty" || bad "stack: seen kept" "$(ls "$sxdg"/open-factory-*/)"
+  # after a pass, a failure that names no changed file is NOT assumed old: it blocks (an agent-caused failure elsewhere)
+  KEEP_STATE=1 sck "stack: a pass, then an unrelated failure, blocks" 2 "new since the last check" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/other.ts:4:2 error broke by your change"
+  # summary counts and line numbers changing in an old failure do not count as new
+  sck "stack: (setup) old failure with a summary" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+Found 2 errors in 1 file (checked 5 source files)"
+  KEEP_STATE=1 sck "stack: changed counts and line numbers in an old failure do not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:7:3 error old
+Found 1 error in 1 file (checked 6 source files)"
+  KEEP_STATE=1 sck "stack: a tool that was missing and is now installed blocks nothing it should not" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=sh: eslint: not found"
+  sck "stack: (setup) old failure recorded" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old"
+  # volatile text (pids, hashes, intermittent notices) never counts as new
+  KEEP_STATE=1 sck "stack: a changing pid line does not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+(node:222) Warning: x file:///p/a.js"
+  KEEP_STATE=1 sck "stack: an intermittent notice does not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+Starting a Gradle Daemon"
+  # after a pass, a diagnostic that says 'not found' is a real new failure
+  sck "stack: (setup) pass" 0 "" "$sp"
+  KEEP_STATE=1 sck "stack: a 'not found' diagnostic after a pass blocks" 2 "new since" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/other.ts:1:10: foo not found in './app'"
+  # a block that is never fixed becomes the baseline when the retry bound lets the agent stop, so the next turn is not blocked again
+  sck "stack: (setup) baseline" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old"
+  KEEP_STATE=1 sck "stack: lasting new output blocks (1)" 2 "new since the last check" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+lib/x.ts:2:2 error lasting"
+  for k in 2 3; do KEEP_STATE=1 sck "stack: lasting new output blocks again ($k)" 2 "new since" "$sp" '{"stop_hook_active":true}' STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+lib/x.ts:2:2 error lasting"; done
+  KEEP_STATE=1 sck "stack: the bound lets the agent stop" 0 "still fail after 3" "$sp" '{"stop_hook_active":true}' STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+lib/x.ts:2:2 error lasting"
+  KEEP_STATE=1 sck "stack: the next turn with the same output is no longer blocked" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/old.ts:1:1 error old
+lib/x.ts:2:2 error lasting"
+  # live-session style: a repo with no remote, working on main, several edit-then-stop turns with the real Stop payload.
+  # A clean repo must stay completely silent across the whole session, not warn at every stop.
+  sl="$tmp/live"; smk "$sl"; ( cd "$sl" && git update-ref -d refs/remotes/origin/main && git branch -qM main ) >/dev/null 2>&1
+  livej() { printf '{"session_id":"s1","transcript_path":"/tmp/t.jsonl","cwd":"%s","hook_event_name":"Stop","stop_hook_active":false}' "$sl"; }
+  liveq=1
+  for turn in 2 3 4 5; do
+    printf 'export const a = %s;\n' "$turn" > "$sl/src/app.ts"
+    KEEP_STATE=1 rs "$sl" "$(livej)"
+    [ "$rc" = 0 ] && [ -z "$err" ] && [ ! -s "$SOUT" ] || { liveq=0; bad "stack: live session turn $turn is silent" "rc=$rc err=$err out=$(cat "$SOUT")"; }
+  done
+  [ "$liveq" = 1 ] && ok "stack: live-session style: four edit/stop turns with no remote are silent"
+  # ... and a real lint failure in that session blocks, then the retry (stop_hook_active) is bounded and the note is shown once
+  printf 'export const a = 9;\nconst x = 2;\n' > "$sl/src/app.ts"
+  KEEP_STATE=1 sck "stack: live session: a lint failure on the edited file blocks" 2 "node-lint|never used" "$sl" "$(livej)" STUB_FAIL=1
+  KEEP_STATE=1 sck "stack: live session: the retry stop (stop_hook_active) blocks again" 2 "stack checks failed" "$sl" "$(livej | sed 's/false/true/')" STUB_FAIL=1
   rm "$sp/src/new.ts"
   # timeout without GNU timeout (finding 4): a PATH whose timeout is a non-GNU stub, and one with no timeout at all
   printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
@@ -583,18 +637,27 @@ STUB
   # no origin (local-only repo): on main/master itself, the HEAD commit's copy runs and the user is told it is weaker
   ( cd "$sp" && git branch -qM main ) >/dev/null 2>&1
   sck "stack: no origin, on local main: the HEAD copy runs and blocks" 2 "stack checks failed.*committed at HEAD" "$sp" "" STUB_FAIL=1
-  sck "stack: no origin, on local main: a pass says the copy is a committed one" 0 "weaker tamper protection" "$sp"
-  sysm "stack: the committed-copy note is a systemMessage" "committed at HEAD"
+  sck "stack: no origin, on local main: a pass is silent (no warning on every edit)" 0 "" "$sp"
+  # the note is shown once per project: a second block in the same state has none of it
+  KEEP_STATE=1 sck "stack: no origin, on local main: the first block carries the note" 2 "committed at HEAD" "$sp" "" STUB_FAIL=1
+  # a block goes to the agent and does not use up the once-only note: the user still gets it through a report
+  rm -f "$sxdg"/open-factory-*/seen-* "$sxdg"/open-factory-*/pending-*   # a block does not use up the note
+  KEEP_STATE=1 sck "stack: no origin, on local main: a user-facing report still carries the note once" 0 "committed at HEAD" "$sp" "" STUB_FAIL=1 STUB_OUT=sh:x:y
+  KEEP_STATE=1 sck "stack: ... and not again" 0 "names none" "$sp" "" STUB_FAIL=1 STUB_OUT=sh:x:y
+  ! printf '%s' "$err" | grep -q "committed at HEAD" && ok "stack: the weaker-protection note is not repeated in reports" || bad "stack: note repeated" "$err"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$sp/scripts/factory-stack.sh"
   sck "stack: no origin, on local main: an uncommitted weakened factory-stack.sh is not what runs" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
   ( cd "$sp" && git checkout -q -- scripts ) >/dev/null 2>&1
+  # custom stack.conf rows are honored on a local-only main (the HEAD commit's copy), as the script itself is
+  ( cd "$sp" && mkdir -p .factory && printf 'node-lint=true\n' > .factory/stack.conf && git add .factory && gc commit -qm conf && printf 'export const a = 1;\nconst z = 4;\n' > src/app.ts ) >/dev/null 2>&1
+  sck "stack: no origin, on local main: a committed custom stack.conf row applies" 0 "" "$sp" "" STUB_FAIL=1
+  ( cd "$sp" && git reset -q --hard HEAD~1 ) >/dev/null 2>&1; printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
   # no origin, on a feature branch: the merge-base with the local main is the reviewed base
   ( cd "$sp" && git stash -q && git checkout -q -b feat && git stash pop -q && gc commit -qam "feat work" ) >/dev/null 2>&1
   [ -z "$(cd "$sp" && git status --porcelain)" ] && ok "stack: (setup) feature commit on a local-only repo" || bad "stack: local feat setup" "$(cd "$sp" && git status --porcelain)"
   sck "stack: no origin, feature branch: a change committed since local main blocks" 2 "stack checks failed on files you changed \(first: src/app.ts" "$sp" "" STUB_FAIL=1
-  ! printf '%s' "$err" | grep -q "committed at HEAD" && printf '%s' "$err" | grep -q "local main branch.*weaker tamper protection.*git branch -f main HEAD" && ok "stack: a local main base gives the local-base weaker-protection note" || bad "stack: local main note" "$err"
-  sck "stack: no origin, feature branch: a pass still shows the local-base note" 0 "weaker tamper protection" "$sp"
-  sysm "stack: the local-base note is a systemMessage" "local main branch.*denyWrite|local main branch.*deny writes to .git/refs"
+  ! printf '%s' "$err" | grep -q "committed at HEAD" && printf '%s' "$err" | grep -q "local main branch.*weaker than an origin.*moved" && ok "stack: a local main base gives the local-base weaker-protection note" || bad "stack: local main note" "$err"
+  sck "stack: no origin, feature branch: a pass is silent" 0 "" "$sp"
   ( cd "$sp" && printf '#!/usr/bin/env bash\nexit 0\n' > scripts/factory-stack.sh && gc commit -qm weaken -- scripts ) >/dev/null 2>&1
   sck "stack: no origin, feature branch: a weakened factory-stack.sh committed on the branch is not what runs" 2 "stack checks failed" "$sp" "" STUB_FAIL=1
   ( cd "$sp" && git checkout -q main && git branch -qD feat && git branch -qm master 2>/dev/null; git checkout -q -b feat2 ) >/dev/null 2>&1
@@ -603,7 +666,7 @@ STUB
   ! printf '%s' "$err" | grep -q "committed at HEAD" && printf '%s' "$err" | grep -q "local master branch" && ok "stack: a local master base gives the local-base note" || bad "stack: local master note" "$err"
   # finding 6: with no origin an agent can move the base (git branch -f master HEAD); custom stack.conf rows are ignored
   ( cd "$sp" && mkdir -p .factory && printf 'node-lint=true\n' > .factory/stack.conf && git add .factory && gc commit -qm conf && git branch -f master HEAD ) >/dev/null 2>&1
-  sck "stack: no origin, base moved to a commit with a weakening stack.conf: the conf is ignored (still blocks)" 2 "stack checks failed.*weaker tamper protection" "$sp" "" STUB_FAIL=1
+  sck "stack: no origin, base moved to a commit with a weakening stack.conf: the conf is ignored (still blocks)" 2 "stack checks failed.*custom .factory/stack.conf rows are ignored" "$sp" "" STUB_FAIL=1
   grep -q 'npm run lint' "$SLOG" && ok "stack: no origin: the real lint ran, not the custom row" || bad "stack: local conf ignored" "$(cat "$SLOG")"
   ( cd "$sp" && git reset -q --hard HEAD~1 && git branch -f master HEAD ) >/dev/null 2>&1; printf 'export const a = 1;\nconst x = 2;\n' > "$sp/src/app.ts"
   ( cd "$sp" && git checkout -q -- src && git checkout -q master && git branch -qD feat2 && git branch -qm main ) >/dev/null 2>&1
@@ -1109,8 +1172,44 @@ out=$(cd "$pgr" && bash "$PG" base no-such-rev 2>&1); rc=$?
 out=$(cd "$pgr" && bash "$PG" 2>&1); rc=$?
 [ "$rc" = 2 ] && ok "pr-guard-paths: missing args fail closed" || bad "pr-guard-paths args" "rc=$rc $out"
 
+# ---------------------------------------------------------------------- connector-guard
+CG="$H/connector-guard.sh"
+cgcase() { out=$(printf '{"tool_name":"%s"}' "$2" | env ${4:+"$4"} bash "$CG" 2>&1); rc=$?
+  [ "$rc" = "$3" ] && ok "connector-guard: $1" || bad "connector-guard: $1" "rc=$rc $out"; }
+cgcase "send blocked" mcp__Gmail__send_message 2
+cgcase "delete blocked" mcp__Notion__notion-delete-pages 2
+cgcase "create_draft allowed" mcp__Gmail__create_draft 0
+cgcase "search allowed" mcp__Gmail__search_threads 0
+cgcase "non-connector tool ignored" Bash 0
+cgcase "camelCase send blocked" mcp__x__sendMessage 2
+cgcase "chat_postMessage blocked" mcp__x__chat_postMessage 2
+cgcase "push_files blocked" mcp__g__push_files 2
+cgcase "create_event blocked" mcp__c__create_event 2
+cgcase "refund blocked" mcp__s__create_refund 2
+cgcase "draft_reply allowed" mcp__d__draft_reply 0
+cgcase "create_draft_and_send blocked" mcp__d__create_draft_and_send 2
+cgcase "double-underscore name blocked" mcp__p__proxy__send_email__v2 2
+cgcase "per-tool allow" mcp__Gmail__send_message 0 OPEN_FACTORY_ALLOW_TOOLS=mcp__Gmail__send_message
+out=$(echo junk | bash "$CG" 2>&1); [ "$?" = 2 ] && ok "connector-guard: unreadable input blocks" || bad "connector-guard junk" "$out"
+cgcase "human override allows release" mcp__Gmail__send_message 0 OPEN_FACTORY_ALLOW_RELEASE=1
+
+# ---------------------------------------------------------------------- factory-docs.sh (Markdown workspaces)
+FD="$ROOT/scripts/factory-docs.sh"; dd=$(mktemp -d)
+printf '# Title\n\nSee [a](a.md#sub-heading) and [web](https://x.example).\n' > "$dd/index.md"
+printf '# A\n\n## Sub heading\n' > "$dd/a.md"
+out=$(bash "$FD" "$dd" 2>&1); rc=$?; [ "$rc" = 0 ] && ok "factory-docs: clean KB passes" || bad "factory-docs clean" "rc=$rc $out"
+printf 'Bad [x](gone.md) and [y](a.md#nope).\n\n```\n[z](ignored.md)\n```\n' >> "$dd/index.md"
+out=$(bash "$FD" "$dd" 2>&1); rc=$?
+{ [ "$rc" = 1 ] && grep -q 'gone.md' <<<"$out" && grep -q '#nope' <<<"$out" && ! grep -q ignored.md <<<"$out"; } && ok "factory-docs: broken link and anchor fail, code fence ignored" || bad "factory-docs broken" "rc=$rc $out"
+printf '# Dup\n\n# Dup\n' > "$dd/b.md"; printf '[ok](b.md#dup-1) [sp](My%%20Page.md) [t](a.md "title")\n' > "$dd/c.md"; : > "$dd/My Page.md"
+rm -f "$dd/index.md"; out=$(bash "$FD" "$dd" 2>&1); rc=$?; [ "$rc" = 0 ] && ok "factory-docs: duplicate-heading anchor, %20 and titled links" || bad "factory-docs forms" "rc=$rc $out"
+mkdir -p "$dd/target" "$dd/.venv"; printf '[x](nowhere.md)\n' > "$dd/target/x.md"; cp "$dd/target/x.md" "$dd/.venv/y.md"
+out=$(bash "$FD" "$dd" 2>&1); rc=$?; [ "$rc" = 0 ] && ok "factory-docs: skips target, .venv and other build dirs" || bad "factory-docs excludes" "rc=$rc $out"
+e=$(mktemp -d); bash "$FD" "$e" >/dev/null 2>&1; [ "$?" = 1 ] && ok "factory-docs: empty dir is NOT a pass" || bad "factory-docs empty" "expected rc 1"
+rm -rf "$dd" "$e"
+
 # ---------------------------------------------------------------------- hygiene
-for h in "$H"/*.sh "$W" "$FC" "$PG"; do
+for h in "$H"/*.sh "$W" "$FC" "$PG" "$FD"; do
   bash -n "$h" && ok "syntax $(basename "$h")" || bad "syntax $(basename "$h")" "bash -n failed"
   head -1 "$h" | grep -q '^#!/usr/bin/env bash' && ok "shebang $(basename "$h")" || bad "shebang $(basename "$h")" "expected #!/usr/bin/env bash"
   ! grep -q $'\r' "$h" && ok "LF endings $(basename "$h")" || bad "LF endings $(basename "$h")" "CRLF found (breaks bash on Windows checkouts)"

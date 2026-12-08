@@ -131,7 +131,7 @@ p=$(newproj uvroot); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]
 out=$(cd "$p" && stack --list)
 has uv-ruff "$out" "python-ruff	uv run --frozen ruff check . --extend-exclude"; has uv-mypy "$out" "python-mypy	uv run --frozen mypy . --exclude"; has uv-pytest "$out" "python-pytest	uv run --frozen pytest"
 p=$(newproj uvtool); printf '[tool.uv]\ndev-dependencies=[]\n[tool.ruff]\n' > "$p/pyproject.toml"
-eq uv-toolsec "$(cd "$p" && stack --list | cut -f3)" "uv run --frozen ruff check . --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py"
+eq uv-toolsec "$(cd "$p" && stack --list | cut -f3)" "uv run --frozen ruff check . --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py"
 p=$(newproj uvws); : > "$p/uv.lock"; mkdir -p "$p/services/api" "$p/plain"; printf '[tool.ruff]\n' > "$p/services/api/pyproject.toml"
 out=$(cd "$p" && stack --list); has uv-member "$out" "python-ruff:services/api	cd services/api && uv run --frozen ruff check ."
 p=$(newproj nouv); mkdir -p "$p/svc"; printf '[tool.ruff]\n' > "$p/svc/pyproject.toml"
@@ -287,8 +287,8 @@ p=$(newproj usercode); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_option
 mkdir "$p/evals" "$p/scripts"; echo 'import os' > "$p/evals/x.py"; echo 'def test_a(): pass' > "$p/scripts/test_a.py"
 out=$(cd "$p" && stack --list)
 case "$out" in *evals*|*"--ignore"*|*.factory*|*.claude*|*.agents*) bad "user dirs excluded: $out";; *) ok;; esac
-has kit-exact "$out" "scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py"
-has kit-mypy-anchor "$out" "^scripts/factory-(memory|insights|skills)\\.py\$"
+has kit-exact "$out" "scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py"
+has kit-mypy-anchor "$out" "^scripts/factory-(memory|insights|skills|trace-eval)\\.py\$"
 cat > "$tmp/ruffreal" <<'S'
 #!/bin/bash
 # stub ruff that reports any unexcluded evals/x.py
@@ -372,6 +372,11 @@ rm "$p/package.json"; mkdir -p "$p/a/b/c/d"; echo '{}' > "$p/a/b/c/d/package.jso
 rm -r "$p/a"; echo x > "$p/tool.rb"; touch "$p/Cargo.toml"; eq kb-cargo-norust "$(cd "$p" && stack --list --no-rust)" ""; rm "$p/Cargo.toml"; eq kb-ruby "$(cd "$p" && stack --list)" ""; rm "$p/tool.rb"
 mkdir -p "$p/.factory"; echo 'mine=true' > "$p/.factory/stack.conf"; has kb-conf "$(cd "$p" && stack --list)" "mine"; case "$(cd "$p" && stack --list)" in *docs-links*) bad kb-conf-docs;; *) ok;; esac; rm -r "$p/.factory"
 rm "$p/README.md"; eq kb-no-md "$(cd "$p" && stack --list)" ""
+
+p=newproj pyexit5neg; echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; echo 'def test_a(): pass' > "$p/test_a.py"
+out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-with-tests-rc $? 1
+p=newproj pyexit5ovr; echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; mkdir "$p/.factory"; echo 'python-pytest=pytest -q' > "$p/.factory/stack.conf"
+out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-override-rc $? 1
 
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

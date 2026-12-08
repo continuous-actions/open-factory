@@ -13,7 +13,7 @@
   <p align="center">
     A drop-in kit that turns your AI into a task-autonomous engineering team lead.
     <br />
-    <sub><b>In plain words:</b> you describe a change; AI agents plan it, build it, check it, have a separate AI review it and report back, usually as a pull request. Works with Rust, TypeScript, Python, Go and Java projects. A developer installs it once. Alpha, MIT licensed (see <a href="#license">License</a>).</sub>
+    <sub><b>In plain words:</b> you describe a change; AI agents plan it, build it, check it, have a separate AI review it and report back, usually as a pull request. Works with Rust, TypeScript, Python, Go and Java projects. <b>Code repositories only today</b>: knowledge bases, support and office work are on the <a href="docs/roadmap.md">roadmap</a>, with a partial start for Markdown workspaces. A developer installs it once. Alpha, MIT licensed (see <a href="#license">License</a>).</sub>
     <br />
     <a href="docs/README.md"><strong>Explore the docs »</strong></a>
     <br />
@@ -257,7 +257,7 @@ You do not need to write code. You need someone to install the kit once (a devel
 
 **If the first result is weak, retry instead of arguing.** Note what was wrong in one sentence and start again with a sharper prompt. A short fresh retry usually beats a long back-and-forth. See [Write a prompt that works](docs/runbooks/prompting.md).
 
-See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), [unattended runs](docs/unattended.md), [issue to pull request](docs/issue-to-pr.md) (label an issue and get a draft PR; needs an Anthropic API key, the Claude GitHub App and the Actions "create pull requests" setting, and the PR does not start CI on its own), [customizing](docs/customizing.md) and the [runbooks](docs/runbooks/README.md).
+See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), [unattended runs](docs/unattended.md), [issue to pull request](docs/issue-to-pr.md) (label an issue and get a draft PR; needs an Anthropic API key, the Claude GitHub App and the Actions "create pull requests" setting, and the PR does not start CI on its own), [customizing](docs/customizing.md), [loop engineering](docs/loop-engineering.md) (how the kit covers the learn, guard, review and score layers of an agent loop) and the [runbooks](docs/runbooks/README.md).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -273,7 +273,7 @@ See the [quickstart](docs/quickstart.md), [how it works](docs/how-it-works.md), 
 - [x] Stack-aware gate (Node, Python, Go, Java), parallel lanes in git worktrees, and a capped headless runner for Claude Code, Codex and Gemini CLI (see [gap analysis](docs/competitive-gaps.md); not yet run live)
 - [ ] Verify the other tools' hooks inside live sessions
 - [x] Choose and add a license
-- [ ] Beyond code repos: workspaces for knowledge bases, support, office tasks and customer portals (planned; see the [roadmap](docs/roadmap.md))
+- [ ] Beyond code repos: workspaces for knowledge bases, support, office tasks and customer portals (planned; see the [roadmap](docs/roadmap.md)). Started: `scripts/factory-docs.sh` checks a Markdown workspace and a Claude Code guard blocks connector tools whose names send, publish or delete
 
 See the [open issues](https://github.com/continuous-actions/open-factory/issues) for proposed features and known problems.
 

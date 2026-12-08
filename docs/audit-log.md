@@ -70,11 +70,25 @@ SIEM quick start: point your shipper at `agent-actions-*.jsonl` (one JSON object
 
 ## Shipping, retention
 
-Point Filebeat (`filestream` + `ndjson`), Vector (`file` + `parse_json!`) or Splunk UF (`sourcetype = _json`) at `agent-actions-*.jsonl`; `OPEN_FACTORY_AUDIT_SYSLOG=1` also calls `logger`. `audit-report.sh --json` emits one flag per line. Retention: `find DIR -name 'agent-actions-*.jsonl' -mtime +30 -delete`.
+Point Filebeat (`filestream` + `ndjson`), Vector (`file` + `parse_json!`) or Splunk UF (`sourcetype = _json`) at `agent-actions-*.jsonl`; `OPEN_FACTORY_AUDIT_SYSLOG=1` also calls `logger`. For a batch or timer job use `scripts/audit-export.sh` (see Export). `audit-report.sh --json` emits one flag per line. Retention: `find DIR -name 'agent-actions-*.jsonl' -mtime +30 -delete`.
 
 ## Tamper evidence and its limits
 
-`audit-report.sh --verify` recomputes the chain across files and exits 3 on an edited, deleted or reordered line, a `gap` (deleted daily file, truncated tail of an older file, `chain.seq` jump) or a missing chain field. Pruned oldest files are not an error. Not detected: deleting the newest file or the tail of the newest file, or an attacker who rewrites everything and recomputes every hash. Ship off-host as lines are written, keep the dir off-tree, and where you can make files append-only (`chattr +a`, a write-only sink, object-lock storage). Without `flock` parallel hooks can race and show a false break.
+`audit-report.sh --verify` recomputes the chain across files and exits 3 on an edited, deleted or reordered line, a `gap` (deleted daily file, truncated tail of an older file, `chain.seq` jump) or a missing chain field. Pruned oldest files are not an error. Not detected by the chain alone: deleting the newest file or the tail of the newest file, or an attacker who rewrites everything and recomputes every hash; signed seals (below) close the rewrite case up to the newest seal. Ship off-host as lines are written, keep the dir off-tree, and where you can make files append-only (`chattr +a`, a write-only sink, object-lock storage). Without `flock` parallel hooks can race and show a false break.
+
+## Export to a SIEM
+
+`scripts/audit-export.sh [--format jsonl|syslog|otlp] [--cursor FILE] [--send URL] [--logger]` ships the log without a sidecar agent. `jsonl` is the file as is, `syslog` is RFC 5424 (`<134>`, facility local0, APP-NAME `open-factory-audit`, structured data `of@32473` carries `seq` and `tool`, MSG is the JSON line), `otlp` is one OTLP/JSON logs request (record attributes are the flattened keys, `target.*` for target fields). `--cursor` makes a cron or systemd timer ship only new lines; with `--send` the cursor advances only after a successful POST (exit 4 otherwise). `--send` accepts https, or http to localhost, and no credentials in the URL: put authentication in a local OpenTelemetry Collector or syslog relay. `--logger` pipes syslog lines to `logger(1)`. Example timer: `audit-export.sh --format otlp --cursor ~/.local/state/open-factory/cursor --send http://localhost:4318/v1/logs`. Latency stays zero for the agent: nothing runs per tool call.
+
+## Signed seals (tamper evidence that survives a rewrite)
+
+The hash chain is unkeyed, so someone who can write the log can recompute it. A seal is an Ed25519 signature (openssl 3) over the chain head (`seq` and the sha256 of that line), made with a key the agent cannot read:
+
+1. `scripts/audit-seal.sh keygen --key-dir DIR` once, on the operator or CI side. Keep `audit-seal.key.pem` out of the agent's reach (separate account, CI secret, or a KMS-backed signer that produces the same signature); the public key is safe to commit.
+2. On a timer (for example hourly), as that other identity: `audit-seal.sh seal --key KEY` (refuses if the chain is already broken). Seals land in `OPEN_FACTORY_AUDIT_SEAL_DIR` (default next to the log dir); copy them off-host with the log.
+3. Auditors run `audit-seal.sh verify --pub PUB`: exit 3 if the chain is broken, a signature is bad, or any sealed line is missing or was rewritten, even when the chain was recomputed. It reports how many lines are newer than the newest seal; those are the only ones an attacker can still change, so the seal interval is your exposure window.
+
+Needs bash, jq and openssl only. The `--key` path is the only secret the script touches; nothing in the log is executed.
 
 ## Flags
 

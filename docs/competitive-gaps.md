@@ -103,3 +103,7 @@ Trend (satisfaction / quality / productivity): round 1 2.8/4.6/2.4, round 2 4.2/
 3. Lanes and runner: items 4, 5 and 8. Owns `scripts/factory-lanes.sh`, `scripts/factory-run.sh`, `docs/parallel-lanes.md`, `docs/factory-run.md`.
 4. Enterprise evidence: item 6. Owns `docs/audit-log.md`, `docs/security.md`, `docs/unattended.md`, audit hook and a new devcontainer example.
 5. Non-code workspaces: item 7. Owns `README.md`, `docs/roadmap.md`, `agents-src/` non-code agents, connector guard in `adapters/`.
+
+### Round 4 blocker status (2026-12-09)
+
+Checked against main: items 1 to 5, 7 and 8 are delivered (PRs 123, 125, 126, 128, 129 and the lanes `init` and runner work already on main); item 6 now has a control mapping in [controls.md](controls.md) on top of `factory-scan.sh`, the devcontainer and the audit seals. Still open and unprovable from here: a live session run of every adapter, and Codex and Cursor hook payload shapes. Round 5 personas have not been run.

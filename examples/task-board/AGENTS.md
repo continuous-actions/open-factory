@@ -13,7 +13,7 @@ Delegate to the specialist agents (the agents folder your tool installed, such a
 
 ## Commands (adapt to the repo, report only checks you ran; mark the rest UNVERIFIED)
 - Run the stack's verify commands from `bash scripts/factory-stack.sh --list` when present; otherwise use the project's own README, CI or Makefile commands. The stack script supplements the Rust gates below, never replaces them.
-- `bash scripts/factory-check.sh` when present: the tool-neutral gate (production-panic scan, fmt, clippy); the same script can run in CI and as a pre-commit hook (`--install-hook`)
+- `bash scripts/factory-check.sh` when present: the tool-neutral, stack-aware gate (per-language checks; panic scan, fmt, clippy for Rust); the same script can run in CI and as a pre-commit hook (`--install-hook`)
 - Required when the repo has a `Cargo.toml`: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 
 "Deliver" means a pull request when a GitHub remote and `gh` work; otherwise commit on a branch and report. Non-code work (documents, spreadsheets, support replies) is not yet supported by guards: ask the user before touching anything customer-visible or sending anything (see https://github.com/continuous-actions/open-factory/blob/main/docs/roadmap.md). Commit only your task's files: the factory's own files (`AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/` or your tool's folder, `rules-src/`, `scripts/factory-check.sh`, `scripts/pr-guard-paths.sh`, `scripts/factory-memory.py`, `.open-factory/`, `.gitignore`, and when installed `.github/workflows/factory.yml` and `scripts/factory-publish.sh`) belong in a separate first commit.

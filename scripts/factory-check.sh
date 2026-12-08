@@ -11,8 +11,9 @@
 #   --install-hook   write .git/hooks/pre-commit that runs `--staged --quick` (never overwrites an existing hook)
 # --changed and --staged scope only the panic scan; fmt and clippy always cover the whole workspace (use --quick to skip clippy).
 #   In CI, --changed needs history back to the base (fetch-depth: 0); on pushes to main use --changed HEAD^.
-# Checks: production panics in Rust (same scanner the agent hooks use; markers need a reason),
-# `cargo fmt --check` and `cargo clippy -D warnings` (the workspace `[workspace.lints.clippy]` table is the real gate).
+# Checks (stack-aware): for Rust, production panics (same scanner the agent hooks use; markers need a reason), `cargo fmt
+# --check` and `cargo clippy -D warnings` (the workspace `[workspace.lints.clippy]` table is the real gate), printed only
+# when Rust files are in scope; for other stacks, the checks scripts/factory-stack.sh detects.
 set -u
 mode=all; quick=0; maxallow=""; base=""; reqchecks=0
 while [ $# -gt 0 ]; do
@@ -41,7 +42,7 @@ for d in "$here/../.claude/hooks" "$here/../.agents/hooks" "$PWD/.claude/hooks" 
 [ -n "$hd" ] || { echo "factory-check: rust-panic-check.sh not found (install the kit first)" >&2; exit 1; }
 root=$PWD   # the project is the directory you run from (a subdirectory of a repo works)
 export CLAUDE_PROJECT_DIR="$root"
-fail=0; ran=0; stkmissing=0
+fail=0; ran=0; stkmissing=0; reqfail=0   # reqfail: --require-checks found that nothing (or no stack check) ran
 unset OPEN_FACTORY_FULL_SCAN OPEN_FACTORY_DIFF_BASE   # never inherit scan scope from the caller
 # The agent hook only flags changed lines (so old code never blocks an agent). As a gate, --all means everything,
 # --changed means lines changed since the base, --staged means lines changed since HEAD.
@@ -64,24 +65,27 @@ elif [ "$mode" != all ]; then echo "factory-check: --$mode needs a git repositor
 else files=$(find . -name '*.rs' -not -path './target/*' | sed 's#^\./##'); fi
 rs=$(printf '%s\n' "$files" | grep '\.rs$' || true)
 
-echo "== panic scan"
-n=0
-while IFS= read -r f; do
-  [ -n "$f" ] && [ -f "$f" ] || continue
-  out=$(jq -n --arg p "$root/$f" '{tool_input:{file_path:$p}}' | bash "$hd/rust-panic-check.sh" 2>&1 >/dev/null) || { printf '%s\n' "$out" >&2; fail=1; }
-  n=$((n+1))
-done <<< "$rs"
-echo "scanned $n Rust file(s)"
-[ "$n" -gt 0 ] && ran=1
-markers=$(printf '%s\n' "$rs" | while IFS= read -r f; do [ -f "$f" ] && grep -H 'factory:allow-panic' "$f"; done 2>/dev/null | wc -l | tr -d ' ')
-echo "allow-panic markers: $markers"
+# The Rust panic scan and its lines are printed only when Rust files are in scope (no Rust noise in other stacks).
+n=0; markers=0
+if [ -n "$rs" ]; then
+  echo "== panic scan"
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ -f "$f" ] || continue
+    out=$(jq -n --arg p "$root/$f" '{tool_input:{file_path:$p}}' | bash "$hd/rust-panic-check.sh" 2>&1 >/dev/null) || { printf '%s\n' "$out" >&2; fail=1; }
+    n=$((n+1))
+  done <<< "$rs"
+  echo "scanned $n Rust file(s)"
+  [ "$n" -gt 0 ] && ran=1
+  markers=$(printf '%s\n' "$rs" | while IFS= read -r f; do [ -f "$f" ] && grep -H 'factory:allow-panic' "$f"; done 2>/dev/null | wc -l | tr -d ' ')
+  echo "allow-panic markers: $markers"
+fi
 if [ -n "$maxallow" ] && [ "$markers" -gt "$maxallow" ]; then echo "FAIL: $markers allow-panic markers exceed --max-allow $maxallow" >&2; fail=1; fi
 
 if [ -f Cargo.toml ] && command -v cargo >/dev/null && [ -n "$rs" ]; then
   ran=1; echo "== cargo fmt"; cargo fmt --all -- --check >&2 || fail=1
   if [ "$quick" = 0 ]; then echo "== cargo clippy"; cargo clippy --workspace --all-targets -- -D warnings >&2 || fail=1; else qskip="rust-clippy"; fi
 elif [ -f Cargo.toml ] && [ -n "$rs" ]; then echo "FAIL: Cargo.toml present but cargo is not installed, so fmt and clippy did not run" >&2; fail=1
-else echo "== cargo checks skipped (no Cargo.toml or no Rust files)"; fi
+elif [ -f Cargo.toml ]; then echo "== cargo checks skipped (no Rust files in scope)"; fi
 # The Rust gate is root-only; say loudly when a nested Cargo.toml is therefore not covered.
 if [ ! -f Cargo.toml ]; then
   find . -maxdepth 3 \( -name node_modules -o -name .git -o -name target -o -name vendor -o -name dist -o -name build -o -name .venv -o -name .factory \) -prune -o -type f -name Cargo.toml -print 2>/dev/null | sed 's#^\./##; s#/[^/]*$##' | LC_ALL=C sort -u | head -12 |
@@ -111,7 +115,7 @@ if [ -f "$stk" ]; then
 else
   stkmissing=1
   echo "factory-check: WARNING stack checks skipped (scripts/factory-stack.sh not installed)" >&2
-  [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks: stack checks did not run)" >&2; fail=1; }
+  [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks: stack checks did not run)" >&2; reqfail=1; }
 fi
 [ -n "$qskip" ] && echo "factory-check: --quick skipped: $qskip"
 if [ -f scripts/factory-memory.py ] && [ -d .factory/memory ]; then
@@ -130,7 +134,13 @@ if [ "$ran" = 0 ]; then
       echo "then add lines like:   test=npm test    or    lint=ruff check .    or    web-test=cd web && npm test"
     fi
   fi
-  [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks)" >&2; fail=1; }
+  [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks)" >&2; reqfail=1; }
 elif [ "$fail" = 0 ] && [ "$stkmissing" = 0 ]; then echo "factory-check: ok"; fi
-[ "$fail" = 0 ] || echo "factory-check: FAILED" >&2
+if [ "$fail" != 0 ] || [ "$reqfail" != 0 ]; then
+  echo "factory-check: FAILED" >&2
+  # the generic hint only when a check found a problem; a --require-checks "nothing ran" failure gets its own
+  [ "$fail" != 0 ] && echo "factory-check: in plain words: at least one check above found a problem (look for FAIL or the tool's error lines); fix it, or ask your AI agent to fix it, then run this again." >&2
+  [ "$reqfail" != 0 ] && echo "factory-check: in plain words: --require-checks needs at least one real check to run, and none (or no stack check) did. Install scripts/factory-stack.sh, add checks with bash scripts/factory-stack.sh --init, or run without --require-checks if this repo has nothing to check." >&2
+  fail=1
+fi
 exit "$fail"

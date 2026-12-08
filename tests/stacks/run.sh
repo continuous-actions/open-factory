@@ -11,7 +11,7 @@ has() { case "$2" in *"$3"*) ok;; *) bad "$1: missing [$3] in [$2]";; esac; }
 
 # Stub tools: record the invocation; fail when FAIL_TOOL names them.
 stubs="$tmp/stubs"; mkdir -p "$stubs"
-for t in npm pnpm yarn bun ruff mypy pytest go gofmt mvn gradle; do
+for t in npm pnpm yarn bun ruff mypy pytest go gofmt mvn gradle uv; do
   cat > "$stubs/$t" <<STUB
 #!/bin/bash
 echo "$t \$*" >> "\${STUB_LOG:-/dev/null}"
@@ -21,7 +21,7 @@ STUB
   chmod +x "$stubs/$t"
 done
 # PATH with stubs plus the basics but no real npm/go/etc.
-export PATH="$stubs:$PATH"
+export PATH="$stubs:$PATH"; unset OPEN_FACTORY_JAVA_QUICK
 stack() { bash "$repo/scripts/factory-stack.sh" "$@"; }
 newproj() { p="$tmp/$1"; rm -rf "$p"; mkdir -p "$p"; echo "$p"; }
 
@@ -67,6 +67,77 @@ mkdir "$tmp/gf"; cp "$tmp/gofmt-out" "$tmp/gf/gofmt"; chmod +x "$tmp/gf/gofmt"
 (cd "$p" && PATH="$tmp/gf:$PATH" stack --run >/dev/null 2>&1); eq go-unformatted $? 1
 p=$(newproj java); : > "$p/pom.xml"; : > "$p/build.gradle"
 eq java "$(cd "$p" && stack --list | cut -f3 | tr '\n' '|')" "mvn -q verify|gradle check|"
+
+# Java quick: compile-only checks are opt-in (they run build code with network); default --quick lists no Java check
+eq java-quick-off "$(cd "$p" && stack --list --quick | cut -f2)" ""
+: > "$STUB_LOG"; (cd "$p" && stack --run --quick >/dev/null 2>&1); eq java-quick-off-run $? 0
+eq java-quick-off-log "$(cat "$STUB_LOG")" ""
+export OPEN_FACTORY_JAVA_QUICK=1
+# opted in: compile-only checks appear only under --quick; the full list keeps verify/check only
+eq java-quick "$(cd "$p" && stack --list --quick | cut -f2,3 | tr '\n' '|')" "java-maven-compile	mvn -q compile|java-gradle-compile	gradle -q compileJava|"
+eq java-quick-full "$(cd "$p" && stack --list | cut -f2 | tr '\n' '|')" "java-maven|java-gradle|"
+: > "$STUB_LOG"; (cd "$p" && stack --run --quick >/dev/null 2>&1); eq java-quick-run $? 0
+has java-quick-log "$(cat "$STUB_LOG")" "mvn -q compile"; has java-quick-log2 "$(cat "$STUB_LOG")" "gradle -q compileJava"
+case "$(cat "$STUB_LOG")" in *verify*|*"gradle check"*) bad "java --quick ran a slow check";; *) ok;; esac
+printf '#!/bin/sh\n' > "$p/gradlew"; chmod +x "$p/gradlew"
+eq java-gradlew "$(cd "$p" && stack --list --quick | cut -f3 | tr '\n' '|')" "mvn -q compile|./gradlew -q compileJava|"
+# gradle multi-project: the root wrapper is used from a sub-project
+p=$(newproj gradlemulti); mkdir -p "$p/libs/core"; : > "$p/libs/core/build.gradle"; printf '#!/bin/sh\n' > "$p/gradlew"; chmod +x "$p/gradlew"
+out=$(cd "$p" && stack --list); has gradle-root-wrapper "$out" "java-gradle:libs/core	cd libs/core && ../../gradlew check"
+has gradle-root-wrapper-quick "$(cd "$p" && stack --list --quick)" "cd libs/core && ../../gradlew -q compileJava"
+unset OPEN_FACTORY_JAVA_QUICK
+# java-quick in the config file (the base copy via --config in the hook); a bad value is an error
+p=$(newproj javaconf); : > "$p/pom.xml"; : > "$p/build.gradle"; mkdir "$p/.factory"
+printf 'java-quick=1\n' > "$p/.factory/stack.conf"
+eq javaconf-on "$(cd "$p" && stack --list --quick | cut -f2 | tr '\n' '|')" "java-maven-compile|java-gradle-compile|"
+eq javaconf-not-a-check "$(cd "$p" && stack --list | cut -f2 | tr '\n' '|')" "java-maven|java-gradle|"
+printf 'java-quick=0\n' > "$p/.factory/stack.conf"
+eq javaconf-off "$(cd "$p" && OPEN_FACTORY_JAVA_QUICK=1 stack --list --quick | cut -f2)" ""
+printf 'java-quick=maybe\n' > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq javaconf-bad $? 2
+# overriding the slow Java check drops its built-in compile sibling (same directory only)
+printf 'java-quick=1\njava-maven=./ci/maven.sh\n' > "$p/.factory/stack.conf"
+eq java-override-sib "$(cd "$p" && stack --list --quick | cut -f2 | tr '\n' '|')" "java-gradle-compile|"
+eq java-override-full "$(cd "$p" && stack --list | cut -f2,3 | tr '\n' '|')" "java-maven	./ci/maven.sh|java-gradle	gradle check|"
+printf 'java-quick=1\njava-gradle=./ci/g.sh\njava-gradle-compile=./ci/gc.sh\n' > "$p/.factory/stack.conf"
+eq java-override-both "$(cd "$p" && stack --list --quick | cut -f2,3 | tr '\n' '|')" "java-maven-compile	mvn -q compile|java-gradle-compile	./ci/gc.sh|"
+p=$(newproj javasub); mkdir -p "$p/a" "$p/b"; : > "$p/a/pom.xml"; : > "$p/b/pom.xml"; mkdir "$p/.factory"
+printf 'java-quick=1\njava-maven:a=./m.sh\n' > "$p/.factory/stack.conf"
+eq java-override-subdir "$(cd "$p" && stack --list --quick | cut -f2 | tr '\n' '|')" "java-maven-compile:b|"
+
+# workspaces: the package manager comes from the nearest lockfile up to the repo root, then packageManager, then npm
+p=$(newproj pnpmws); mkdir -p "$p/packages/web" "$p/packages/own" "$p/apps/x"
+echo '{"private":true}' > "$p/package.json"; : > "$p/pnpm-lock.yaml"
+echo '{"scripts":{"lint":"l"}}' > "$p/packages/web/package.json"
+echo '{"scripts":{"lint":"l"}}' > "$p/packages/own/package.json"; echo '{}' > "$p/packages/own/package-lock.json"
+out=$(cd "$p" && stack --list)
+has ws-pnpm "$out" "node-lint:packages/web	cd packages/web && pnpm run lint"
+has ws-nearest "$out" "node-lint:packages/own	cd packages/own && npm run lint"
+for lk in yarn.lock bun.lock bun.lockb; do
+  rm -f "$p"/pnpm-lock.yaml "$p"/yarn.lock "$p"/bun.lock "$p"/bun.lockb; : > "$p/$lk"
+  pm=${lk%%.*}; has "ws-$lk" "$(cd "$p" && stack --list)" "cd packages/web && $pm run lint"
+done
+rm -f "$p"/bun.lockb; echo '{"private":true,"packageManager":"yarn@4.1.0"}' > "$p/package.json"
+has ws-pmfield-root "$(cd "$p" && stack --list)" "cd packages/web && yarn run lint"
+echo '{"scripts":{"lint":"l"},"packageManager":"bun@1.1.0"}' > "$p/packages/web/package.json"
+has ws-pmfield-own "$(cd "$p" && stack --list)" "cd packages/web && bun run lint"
+echo '{"scripts":{"lint":"l"},"packageManager":"evil; rm -rf /"}' > "$p/packages/web/package.json"; echo '{}' > "$p/package.json"
+has ws-pmfield-bad "$(cd "$p" && stack --list)" "cd packages/web && npm run lint"
+# a lockfile above the repo root is never consulted
+p=$(newproj outer); : > "$p/pnpm-lock.yaml"; mkdir "$p/inner"; echo '{"scripts":{"lint":"l"}}' > "$p/inner/package.json"
+has ws-stop-at-root "$(cd "$p/inner" && stack --list)" "npm run lint"
+
+# uv: uv.lock (here or at the repo root) or [tool.uv] runs ruff/mypy/pytest through `uv run --frozen` (never rewrites uv.lock)
+p=$(newproj uvroot); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n' > "$p/pyproject.toml"; : > "$p/uv.lock"
+out=$(cd "$p" && stack --list)
+has uv-ruff "$out" "python-ruff	uv run --frozen ruff check . --extend-exclude"; has uv-mypy "$out" "python-mypy	uv run --frozen mypy . --exclude"; has uv-pytest "$out" "python-pytest	uv run --frozen pytest"
+p=$(newproj uvtool); printf '[tool.uv]\ndev-dependencies=[]\n[tool.ruff]\n' > "$p/pyproject.toml"
+eq uv-toolsec "$(cd "$p" && stack --list | cut -f3)" "uv run --frozen ruff check . --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py"
+p=$(newproj uvws); : > "$p/uv.lock"; mkdir -p "$p/services/api" "$p/plain"; printf '[tool.ruff]\n' > "$p/services/api/pyproject.toml"
+out=$(cd "$p" && stack --list); has uv-member "$out" "python-ruff:services/api	cd services/api && uv run --frozen ruff check ."
+p=$(newproj nouv); mkdir -p "$p/svc"; printf '[tool.ruff]\n' > "$p/svc/pyproject.toml"
+has nouv "$(cd "$p" && stack --list)" "cd svc && ruff check ."
+: > "$STUB_LOG"; p=$(newproj uvrun); printf '[tool.ruff]\n' > "$p/pyproject.toml"; : > "$p/uv.lock"
+(cd "$p" && stack --run >/dev/null 2>&1); eq uv-run $? 0; has uv-run-log "$(cat "$STUB_LOG")" "uv run --frozen ruff check ."
 
 # mixed repo
 p=$(newproj "mixed repo"); echo module > "$p/go.mod"; echo '{"scripts":{"lint":"l"}}' > "$p/package.json"

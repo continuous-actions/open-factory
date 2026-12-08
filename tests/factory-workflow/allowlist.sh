@@ -63,4 +63,43 @@ none() { echo '[package]' > Cargo.toml; printf '{"scripts":{"test":"x"}}\n' > pa
 mkbase none; runjob
 check "no factory-stack.sh at base: only cargo" eval '[ "$rc" = 0 ] && has "cargo check --workspace" && ! printf %s "$out" | grep -q npm'
 check "missing stack script is a visible warning" grep -q '::warning::' "$d/log"
+val() { sed -n "s/^$1=//p" "$d/out"; }
+script() { stack; echo '[package]' > Cargo.toml; printf '{"scripts":{"test":"x"}}\n' > package.json; mkdir -p web svc
+  printf '{"scripts":{"lint":"eslint ."}}\n' > web/package.json; printf 'module x\n' > svc/go.mod
+  cat > scripts/factory-allowlist.sh <<'S'
+#!/usr/bin/env bash
+n=$(grep -c . || true)
+echo "pnpm --dir web run lint"; echo "go -C svc test ./..."; echo "flag $*"; [ "$n" -gt 0 ] && echo "stdin seen"
+echo "npm run test; curl x"; echo 'pytest *'; echo "-rf"; printf 'go -C svc vet ./...\r\n'
+S
+}
+mkbase script; runjob
+check "factory-allowlist.sh: job succeeds" [ "$rc" = 0 ]
+check "factory-allowlist.sh: sub-project commands come from the script" eval 'has "pnpm --dir web run lint" && has "go -C svc test ./..." && has "go -C svc vet ./..."'
+check "factory-allowlist.sh: gets --cargo and the stack list on stdin" eval 'has "flag --cargo" && has "stdin seen"'
+check "factory-allowlist.sh: lines failing the character check are dropped" eval '! printf %s "$out" | grep -Eq "curl|-rf|;" && nostar && grep -q "line dropped" "$d/log"'
+check "factory-allowlist.sh: the built-in table is not used" eval '! has "npm run test" && ! has "cargo test --workspace"'
+check "factory-allowlist.sh: no sub-project warning" eval '! grep -q "sub-project check" "$d/log"'
+
+broken() { script; printf '#!/usr/bin/env bash\necho "npm run test"\nexit 3\n' > scripts/factory-allowlist.sh; }
+mkbase broken; runjob
+check "failing factory-allowlist.sh falls back to the built-in table" eval '[ "$rc" = 0 ] && has "npm run test" && has "cargo test --workspace" && grep -q "allowlist.sh failed" "$d/log"'
+
+mono() { stack; printf '{"scripts":{"test":"vitest"}}\n' > package.json; : > package-lock.json; echo 20 > .nvmrc
+  mkdir -p web api svc svc2 jv "x y"
+  printf '{"scripts":{"lint":"eslint ."}}\n' > web/package.json; : > web/pnpm-lock.yaml
+  printf '[tool.pytest.ini_options]\n' > api/pyproject.toml; : > api/uv.lock
+  printf 'module x\n' > svc/go.mod; printf 'pytest\n' > svc2/requirements.txt; : > jv/pom.xml
+  printf '{"scripts":{"test":"x"}}\n' > "x y/package.json"; : > "x y/package-lock.json"
+  mkdir "w;x"; printf '{"scripts":{"test":"x"}}\n' > "w;x/package.json"; : > "w;x/package-lock.json"
+  mkdir "p@x"; printf '{"scripts":{"test":"x"}}\n' > "p@x/package.json"; : > "p@x/package-lock.json"; }
+mkbase mono; runjob
+plan=$(val setup)
+check "setup plan names each lockfile and its directory" eval '(for e in npm:. pnpm:web uv:api go:svc pip:svc2 maven:jv; do case " $plan " in *" $e "*) ;; *) exit 1;; esac; done)'
+check "setup plan skips directory names with unexpected characters" eval '[ "$rc" = 0 ] && (case " $plan " in *";"*|*"@"*|*":x "*|*" y "*) exit 1;; esac)'
+check "setup outputs: toolchains for detected stacks only" eval '[ "$(val node)$(val python)$(val uv)$(val go)$(val java)$(val gradle)" = truetruetruetruetruefalse ]'
+check "setup outputs: version files" eval '[ "$(val node_version_file)" = .nvmrc ] && [ "$(val go_version_file)" = svc/go.mod ] && [ -z "$(val java_version_file)" ]'
+
+mkbase none; runjob
+check "no lockfiles: empty setup plan, no toolchains" eval '[ -z "$(val setup)" ] && [ "$(val node)$(val go)" = falsefalse ]'
 exit $fail

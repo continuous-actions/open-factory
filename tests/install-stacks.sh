@@ -95,11 +95,15 @@ printf '#!/bin/sh\ntouch "%s/PWNED"\n' "$T" > "$T/plant/jq"; cp "$T/plant/jq" "$
 [ ! -e "$T/PWNED" ] && ok "planted ./jq does not run" || bad "planted ./jq ran"
 
 # .gitignore lines: only the ones the installer added are recorded and removed
-L5='.claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/'
+L5='.claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ *.pyc'
 mk gi1; printf 'target/\n.factory/runs/\n.open-factory/audit/\n' > "$T/gi1/.gitignore"
 inst --tool claude "$T/gi1"
-grep -qxF '.factory/runs/' "$T/gi1/.open-factory/manifest.json" && bad "gi: user's own line recorded" || ok "gi: user's own lines not recorded"
+# the manifest is JSON (entries are quoted strings), so match the quoted entry; a -x line match on the raw file never fires
+gi1m="$T/gi1/.open-factory/manifest.json"
+if grep -qF '".factory/lanes/"' "$gi1m" && ! grep -qF '".factory/runs/"' "$gi1m" && ! grep -qF '".open-factory/audit/"' "$gi1m"; then
+  ok "gi: user's own lines not recorded"; else bad "gi: user's own line recorded (or installer line missing) in the manifest"; fi
 grep -qxF '.factory/lanes/' "$T/gi1/.gitignore" || bad "gi: installer line missing"
+{ grep -qxF '__pycache__/' "$T/gi1/.gitignore" && grep -qxF '*.pyc' "$T/gi1/.gitignore"; } && ok "gi: Python bytecode is ignored" || bad "gi: __pycache__/ and *.pyc lines missing"
 bash "$k/install.sh" --uninstall "$T/gi1" >/dev/null 2>&1
 { grep -qxF 'target/' "$T/gi1/.gitignore" && grep -qxF '.factory/runs/' "$T/gi1/.gitignore" && grep -qxF '.open-factory/audit/' "$T/gi1/.gitignore"; } && ok "gi: uninstall keeps lines the user had" || bad "gi: uninstall keeps lines the user had"
 { grep -qxF '.factory/lanes/' "$T/gi1/.gitignore" || grep -qxF '.claude/settings.local.json' "$T/gi1/.gitignore"; } && bad "gi: uninstall left installer lines" || ok "gi: uninstall removes the lines it added"
@@ -107,8 +111,8 @@ bash "$k/install.sh" --uninstall "$T/gi1" >/dev/null 2>&1
 mk gi2; printf 'target/\n' > "$T/gi2/.gitignore"
 inst --tool claude "$T/gi2"; inst --tool claude "$T/gi2"   # a reinstall must not forget what it added
 bash "$k/install.sh" --uninstall "$T/gi2" >/dev/null 2>&1
-n=0; for g in $L5; do grep -qxF "$g" "$T/gi2/.gitignore" && n=$((n+1)); done
-[ "$n" = 0 ] && grep -qxF 'target/' "$T/gi2/.gitignore" && ok "gi: user had none, all five removed after reinstall" || bad "gi: user had none, all five removed ($n left)"
+n=0; set -f; for g in $L5; do grep -qxF "$g" "$T/gi2/.gitignore" && n=$((n+1)); done; set +f
+[ "$n" = 0 ] && grep -qxF 'target/' "$T/gi2/.gitignore" && ok "gi: user had none, all seven removed after reinstall" || bad "gi: user had none, all seven removed ($n left)"
 
 mk gi3; inst --tool claude "$T/gi3"
 mkdir -p "$T/gi3/.open-factory/audit" "$T/gi3/.factory/runs"; echo x > "$T/gi3/.open-factory/audit/log"; echo x > "$T/gi3/.factory/runs/r"

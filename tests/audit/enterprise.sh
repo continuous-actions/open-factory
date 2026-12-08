@@ -44,13 +44,35 @@ check "cursor: new line shipped alone" 1 "$(bash "$EXP" --cursor "$tmp/cur" | wc
 bash "$EXP" --send http://evil.example/x >/dev/null 2>&1; check "send refuses plain http" 2 $?
 bash "$EXP" --send https://user:pw@h.example/x >/dev/null 2>&1; check "send refuses credentials in url" 2 $?
 bash "$EXP" --format bogus >/dev/null 2>&1; check "bad format" 2 $?
+# --- review regressions: forged chain.broken head, seal deletion, export poisoning
+newdir2() { :; }
+cp "$tmp/orig" "$f"; rm -rf "$tmp/seals"
+bash "$SEAL" seal --key "$K" >/dev/null 2>&1
+printf '%s' '{"session_id":"s","cwd":"/p","tool_name":"Bash","tool_input":{"command":"echo 6"}}' | CLAUDE_PROJECT_DIR=/p bash "$HOOK" pre
+printf '%s\n' '{"chain.broken":true,"chain.seq":999,"chain.prev":"x"}' >>"$f"
+bash "$SEAL" seal --key "$K" >/dev/null 2>&1
+check "second seal written" 2 "$(ls "$tmp"/seals/seal-*.json | wc -l | tr -d ' ')"
+check "forged broken line is not sealed as head" 0 "$(grep -l '"seq":999' "$tmp"/seals/seal-*.json 2>/dev/null | wc -l | tr -d ' ')"
+bash "$SEAL" verify --pub "$P" >/dev/null 2>&1; check "verify ok with forged broken line present" 0 $?
+bash "$SEAL" verify --pub "$P" --expect-seq 9999 >/dev/null 2>&1; check "--expect-seq catches rollback" 3 $?
+rm "$(ls "$tmp"/seals/seal-*.json | head -n 1)" "$(ls "$tmp"/seals/seal-*.json.sig | head -n 1)"
+bash "$SEAL" verify --pub "$P" >/dev/null 2>&1; check "deleted oldest seal detected" 3 $?
+cp "$tmp/orig" "$f"; rm -rf "$tmp/seals"
+# export poisoning
+printf '%s\n' '{not json}' >>"$f"; printf '%s\n' '{"@timestamp":"2026-01-01T00:00:00Z\nINJECTED","event.phase":"pre","agent.tool":5}' >>"$f"
+out=$(bash "$EXP" --format syslog 2>/dev/null); rc=$?; check "bad line does not fail export" 0 $rc
+check "syslog has no injected record" 0 "$(printf '%s\n' "$out" | grep -c '^INJECTED')"
+cp "$tmp/orig" "$f"; : >"$tmp/future"; cp "$tmp/orig" "$A/agent-actions-9999-12-31.jsonl"
+rm -f "$tmp/cur"; bash "$EXP" --cursor "$tmp/cur" >/dev/null 2>&1
+check "future-dated file ignored by cursor" "$(basename "$f") $(wc -c <"$f" | tr -d ' ')" "$(cat "$tmp/cur")"
+rm -f "$A/agent-actions-9999-12-31.jsonl"
 # scan: stub scanners live in a fresh dir, never inside a real tool dir
 cd "$tmp" || exit 1; mkdir -p stubs cleanbin; ln -s "$(command -v jq)" cleanbin/jq
 out=$(PATH="$tmp/cleanbin:/usr/bin:/bin" bash "$SCAN" 2>&1); rc=$?
 if command -v syft grype osv-scanner >/dev/null 2>&1; then ok "scan skip (tools present on host; skipped)"; else check "scan skips without tools" 0 $rc; case "$out" in *SKIPPED*) ok "scan says SKIPPED";; *) bad "scan says SKIPPED" "$out";; esac; fi
 PATH="$tmp/cleanbin:/usr/bin:/bin" bash "$SCAN" --require >/dev/null 2>&1; rc=$?
 [ -z "$(command -v grype syft osv-scanner)" ] && check "scan --require fails without tools" 2 "$rc"
-printf '#!/bin/sh\nf=""; while [ $# -gt 0 ]; do [ "$1" = --file ] && f=$2; shift; done; echo "{}" >"$f"; exit 1\n' >stubs/grype; chmod +x stubs/grype
+printf '#!/bin/sh\nf=""; while [ $# -gt 0 ]; do [ "$1" = --file ] && f=$2; shift; done; echo "{}" >"$f"; exit 2\n' >stubs/grype; chmod +x stubs/grype
 PATH="$tmp/stubs:$tmp/cleanbin:/usr/bin:/bin" bash "$SCAN" vulns --out "$tmp/scanout" >/dev/null 2>&1; check "scan: grype finding gives exit 1" 1 $?
 PATH="$tmp/stubs:$tmp/cleanbin:/usr/bin:/bin" bash "$SCAN" vulns --fail-on bogus >/dev/null 2>&1; check "scan: bad --fail-on" 2 $?
 echo; echo "enterprise audit tests: $pass passed, $fail failed"

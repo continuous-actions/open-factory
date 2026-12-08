@@ -43,31 +43,41 @@ dir=${dir:-${OPEN_FACTORY_AUDIT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}/.open-factory/a
 
 cfile="" coff=0
 if [ -n "$cursor" ] && [ -f "$cursor" ] && read -r cfile coff <"$cursor"; then
-  case "$cfile" in agent-actions-????-??-??.jsonl) ;; *) cfile="";; esac
+  case "$cfile" in agent-actions-????-??-??.jsonl) [ -f "$dir/$cfile" ] || { cfile=""; coff=0; };; *) cfile=""; coff=0;; esac
   case "$coff" in ''|*[!0-9]*) coff=0; cfile="";; esac
 fi
 
+today=$(date -u +%Y-%m-%d); dropped=0
 batch=$(mktemp "${TMPDIR:-/tmp}/auditexp.XXXXXX") || exit 2
 trap 'rm -f "$batch"' EXIT
 newcur=""
 for f in "$dir"/agent-actions-*.jsonl; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
-  b=$(basename "$f"); size=$(wc -c <"$f" | tr -d ' ')
+  b=$(basename "$f")
+  d=${b#agent-actions-}; d=${d%.jsonl}
+  case "$d" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) continue;; esac
+  [[ "$d" > "$today" ]] && { echo "audit-export: ignoring $b (date is in the future)" >&2; continue; }
+  size=$(wc -c <"$f" | tr -d ' ')
   skip=0
   if [ -n "$cfile" ]; then
     [[ "$b" < "$cfile" ]] && continue
     [ "$b" = "$cfile" ] && skip=$coff
     [ "$skip" -le "$size" ] || skip=0   # file shrank: ship it again from the start
   fi
-  tail -c +"$((skip + 1))" "$f" | { grep -E '^\{.*\}$' || true; } >>"$batch"
+  # Only valid JSON objects are shipped (jq -R keeps the original text); anything else is counted and skipped, never fatal.
+  tail -c +"$((skip + 1))" "$f" | jq -rR 'select(try (fromjson | type == "object") catch false)' >>"$batch" 2>/dev/null
+  tot=$(tail -c +"$((skip + 1))" "$f" | grep -c . || true); got=$(tail -c +"$((skip + 1))" "$f" | jq -rR 'select(try (fromjson | type == "object") catch false)' 2>/dev/null | grep -c . || true)
+  dropped=$((dropped + tot - got))
   newcur="$b $size"
 done
 
+[ "$dropped" -le 0 ] || echo "audit-export: skipped $dropped line(s) that are not JSON objects" >&2
 render() {
   case "$fmt" in
   jsonl) jq -c . <"$batch";;
   syslog) jq -r --arg host "$(hostname 2>/dev/null || echo -)" '
-      "<134>1 \(.["@timestamp"] // "-") \(.["host.name"] // $host | gsub("[ \\[\\]=\"]"; "_")) open-factory-audit - \(.["event.phase"] // "-") [of@32473 seq=\"\(.["chain.seq"] // "-")\" tool=\"\(.["agent.tool"] // "-" | gsub("[\"\\]\\\\]"; "_"))\"] \(tojson)"' <"$batch";;
+      def f($v; $re): ($v // "-" | tostring | gsub($re; "_") | .[0:64] | if . == "" then "-" else . end);
+      "<134>1 \(f(.["@timestamp"]; "[^0-9TZ:.+-]")) \(f(.["host.name"] // $host; "[^A-Za-z0-9._-]")) open-factory-audit - \(f(.["event.phase"]; "[^a-z]")) [of@32473 seq=\"\(f(.["chain.seq"]; "[^0-9]"))\" tool=\"\(f(.["agent.tool"]; "[^A-Za-z0-9_.-]"))\"] \(tojson)"' <"$batch";;
   otlp) jq -sc '
       def attrs: [ to_entries[] | select(.key != "target") | {key: .key, value: {stringValue: (.value | tostring)}} ]
                  + [ (.target // {}) | to_entries[] | {key: ("target." + .key), value: {stringValue: (.value | tostring)}} ];

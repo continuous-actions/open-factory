@@ -40,22 +40,24 @@ if [ "$what" = sbom ] || [ "$what" = all ]; then
   else skip "syft"; fi
 fi
 if [ "$what" = vulns ] || [ "$what" = all ]; then
+  rm -f "$out/vulns.grype.json" "$out/vulns.osv.json"   # never trust a report left by an earlier run
   if have grype; then
     args=(dir:. -o json --file "$out/vulns.grype.json" -q)
     [ "$fail" = none ] || args+=(--fail-on "$fail")
     grype "${args[@]}" >/dev/null 2>&1; g=$?
-    if [ "$g" = 0 ]; then echo "factory-scan: grype clean at --fail-on $fail (report: $out/vulns.grype.json)"
-    elif [ -s "$out/vulns.grype.json" ]; then echo "factory-scan: grype found vulnerabilities at or above $fail (report: $out/vulns.grype.json)"; rc=1
-    else echo "factory-scan: grype failed (no report; database download blocked?)" >&2; exit 2; fi
+    if [ "$g" = 0 ] && [ -s "$out/vulns.grype.json" ]; then echo "factory-scan: grype clean at --fail-on $fail (report: $out/vulns.grype.json)"
+    elif [ "$g" = 2 ] && [ -s "$out/vulns.grype.json" ]; then echo "factory-scan: grype found vulnerabilities at or above $fail (report: $out/vulns.grype.json)"; rc=1
+    else echo "factory-scan: grype failed (exit $g; database download blocked?)" >&2; exit 2; fi
   elif have osv-scanner; then
     osv-scanner scan source -r . --format json --output "$out/vulns.osv.json" >/dev/null 2>&1; g=$?
-    [ -s "$out/vulns.osv.json" ] || osv-scanner -r --format json . >"$out/vulns.osv.json" 2>/dev/null; g2=$?
-    if [ ! -s "$out/vulns.osv.json" ]; then echo "factory-scan: osv-scanner failed (no report)" >&2; exit 2; fi
-    n=$(jq '[.results[]?.packages[]?.vulnerabilities[]?] | length' "$out/vulns.osv.json" 2>/dev/null || echo 0)
+    if [ "$g" != 0 ] && [ "$g" != 1 ]; then   # osv-scanner v1 syntax as a fallback; 0 clean, 1 findings, anything else is an error
+      rm -f "$out/vulns.osv.json"; osv-scanner -r --format json . >"$out/vulns.osv.json" 2>/dev/null; g=$?
+    fi
+    { [ "$g" = 0 ] || [ "$g" = 1 ]; } && [ -s "$out/vulns.osv.json" ] || { echo "factory-scan: osv-scanner failed (exit $g)" >&2; exit 2; }
+    n=$(jq -e '[.results[]?.packages[]?.vulnerabilities[]?] | length' "$out/vulns.osv.json" 2>/dev/null) || { echo "factory-scan: osv-scanner report is not readable JSON" >&2; exit 2; }
     # osv-scanner has no severity gate: any finding counts unless --fail-on none
-    if [ "${n:-0}" -gt 0 ] && [ "$fail" != none ]; then echo "factory-scan: osv-scanner found $n vulnerabilities (report: $out/vulns.osv.json)"; rc=1
+    if { [ "$n" -gt 0 ] || [ "$g" = 1 ]; } && [ "$fail" != none ]; then echo "factory-scan: osv-scanner found vulnerabilities (report: $out/vulns.osv.json)"; rc=1
     else echo "factory-scan: osv-scanner clean (report: $out/vulns.osv.json)"; fi
-    : "$g" "$g2"
   else skip "grype or osv-scanner"; fi
 fi
 exit "$rc"

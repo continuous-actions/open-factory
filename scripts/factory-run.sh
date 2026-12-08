@@ -361,6 +361,9 @@ quote() { local a o=""; for a in "$@"; do o="$o$(printf '%q' "$a") "; done; prin
   echo "You are running unattended under scripts/factory-run.sh. Nobody can answer questions."
   echo "Rules: work only on branch '$BRANCH'. Never merge a pull request. Never push anywhere except 'git push origin HEAD:refs/heads/$BRANCH'. Never push to the default branch. Do not read or write .env files."
   echo "If a decision needs the product owner, stop that work and record the blocking question at the top of your final report."
+  if [ "$ENFORCED" = true ]; then echo "Limits you can plan around: at most $TURNS turns, \$$USD of model spend and $MIN minutes of wall-clock time. If the task cannot fit, drop scope, not checks: deliver the safe finished part and say what is left, instead of stopping silently."
+  else echo "Limit you can plan around: $MIN minutes of wall-clock time. If the task cannot fit, drop scope, not checks: deliver the safe finished part and say what is left, instead of stopping silently."; fi
+  echo "If a tool, file, credential or check is broken or behaves oddly (not your code), list it under 'Harness problems' in your final report (never include secret values) so the owner can fix the harness."
   if [ "$PHASE" = plan ]; then
     echo "This is a PLAN-ONLY pass: change no files and run no commands. Reply with a plan: goal, acceptance criteria, files to touch, risks, open questions."
   fi

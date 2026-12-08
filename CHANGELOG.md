@@ -7,6 +7,7 @@ All notable changes to Open Factory are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Harness pruning (`docs/harness-pruning.md`): `factory-skills.py lint` warns on emphatic boosters and re-check rituals; `factory-run.sh` tells the agent its real limits and asks for a "Harness problems" section.
 - Layered agent security (`docs/security.md`): risk tiers (`scripts/risk-tier.sh`, used by `audit-deliver` and `land-pr`), opt-in reviewer trust ledger with shadow mode, red-team suite and sampling (`scripts/reviewer-trust.sh`, `evals/redteam/`), and an opt-in tamper-evident JSONL audit log with an insider-risk report (`.claude/hooks/audit-log.sh`, `scripts/audit-report.sh`, `factory-guard.sh <tool> audit`). Sandbox fragment now denies writes to guard paths.
 - Stack-aware gate: `scripts/factory-stack.sh` detects Node, Python, Go, Maven and Gradle projects, `factory-check.sh` runs them and says `NOTHING CHECKED` instead of a false `ok` (`--require-checks` fails on it). Language-neutral `AGENTS.md`.
 - Parallel lanes (`scripts/factory-lanes.sh`, `fan-out` skill): one worktree per lane, machine-checked file ownership, ordered merge.

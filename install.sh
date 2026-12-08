@@ -361,7 +361,7 @@ if has claude; then
   else
     gi_existed=0; [ -e "$dst/.gitignore" ] && gi_existed=1
     touch "$dst/.gitignore"
-    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/; do   # audit log and trust ledger are local data, never committed
+    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc'; do   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
       if ! has_line "$dst/.gitignore" "$g"; then
         append_line "$dst/.gitignore" "$g"; echo "$g" >> "$gi_added"   # only lines the installer itself adds are recorded, and removed on uninstall
         if [ "$g" = .claude/settings.local.json ]; then if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi; fi
@@ -396,7 +396,7 @@ if [ "$workflow" = 1 ]; then
   copy .github/workflows/factory.yml .github/workflows/factory.yml
   copy scripts/factory-publish.sh scripts/factory-publish.sh
   safe_exec scripts/factory-publish.sh
-  warn "issue-to-PR workflow installed but NOT active until you: add the ANTHROPIC_API_KEY secret, create a 'factory' label, enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', and edit --allowedTools for your stack. See docs/issue-to-pr.md in the kit."
+  warn "issue-to-PR workflow installed but NOT active until you: add the ANTHROPIC_API_KEY secret, create a 'factory' label, enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', and commit scripts/factory-stack.sh (and .factory/stack.conf if you use one) to the default branch: the agent's allowed verification commands are generated from that copy's detected stack, so you do not edit --allowedTools. See docs/issue-to-pr.md in the kit."
 fi
 
 # Manifest: what this installer wrote (kit version, tools, content hashes), merged with what earlier runs recorded.

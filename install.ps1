@@ -538,7 +538,7 @@ if ($useClaude) {
   if (Test-SafeWrite '.gitignore') {
     $giExisted = Test-Path -LiteralPath (Join-Path $dst '.gitignore')
     # only the lines the installer itself adds are recorded (and removed on uninstall)
-    foreach ($g in '.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/') {
+    foreach ($g in '.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc') {
       if (Add-Line (Join-Path $dst '.gitignore') $g) {
         $script:giAdded.Add($g)
         if ($g -ceq '.claude/settings.local.json') { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
@@ -567,7 +567,7 @@ if ($Workflow) {
   if (-not $useClaude) { $warnings.Add('--workflow runs Claude Code in CI, but you did not install the claude tool: add --tool claude (CLAUDE.md, skills and hook guards) for it to work as designed.') }
   Copy-Kit '.github\workflows\factory.yml' '.github\workflows\factory.yml'
   Copy-Kit 'scripts\factory-publish.sh' 'scripts\factory-publish.sh'
-  $warnings.Add("issue-to-PR workflow installed but NOT active until you: add the ANTHROPIC_API_KEY secret, create a 'factory' label, enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', and edit --allowedTools for your stack. See docs/issue-to-pr.md in the kit.")
+  $warnings.Add("issue-to-PR workflow installed but NOT active until you: add the ANTHROPIC_API_KEY secret, create a 'factory' label, enable Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests', and commit scripts/factory-stack.sh (and .factory/stack.conf if you use one) to the default branch: the agent's allowed verification commands are generated from that copy's detected stack, so you do not edit --allowedTools. See docs/issue-to-pr.md in the kit.")
 }
 
 # Manifest: what this installer wrote (kit version, tools, content hashes), merged with what earlier runs recorded.
@@ -601,7 +601,9 @@ if (Test-SafeWrite $manifestRel) {
   $gs = $script:giState
   if (-not $gs) { if ($oldGitignore -ceq 'created') { $gs = 'created' } elseif ($oldGitignore -ceq 'appended' -or $oldGitignore -ceq 'true') { $gs = 'appended' } }
   $m.Add("  `"gitignore`": $(if ($gs) { '"' + $gs + '"' } else { 'false' }),")
-  $ig = [string[]]@(@($script:giAdded) + @($oldIgnored) | Sort-Object -Unique -CaseSensitive)
+  # ordinal sort, matching LC_ALL=C sort -u in install.sh (Sort-Object is culture-aware even with -CaseSensitive)
+  $ig = [string[]]@(@(@($script:giAdded) + @($oldIgnored)) | Where-Object { $_ } | Select-Object -Unique)   # case-sensitive
+  [System.Array]::Sort($ig, $ordinal)
   if ($ig.Count -eq 0) { $m.Add('  "ignored": []') }
   else {
     $m.Add('  "ignored": [')

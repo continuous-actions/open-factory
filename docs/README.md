@@ -17,6 +17,7 @@
 | [Parallel lanes](parallel-lanes.md) | You want several agents on separate files at once, in git worktrees, with the file-ownership rule machine-checked |
 | [Headless runner](factory-run.md) | You want a capped, auditable unattended run with Claude Code, Codex or Gemini CLI, with optional plan approval |
 | [Loop engineering](loop-engineering.md) | You want to see how Open Factory covers the four layers of a trustworthy agent loop (learn, guard, review, score) and what is still missing |
+| [Harness pruning](harness-pruning.md) | You are changing models and want to prune rituals, boosters and mandatory roles from the harness |
 | [Trace evals](trace-evals.md) | You want fast checks on what the agent did: tests run after the last edit, files read before edits, no secrets, no force push |
 | [UI review](ui-review.md) | You changed frontend code and want screenshots in a headless browser inspected by a reviewer |
 | [Gap analysis](competitive-gaps.md) | You want to know how the kit compares with hosted agent builders and what is still missing |

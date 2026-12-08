@@ -96,6 +96,8 @@ rec=$(ls "$T"/repo/.factory/runs/*.json | head -1)
 jq -e '.tool=="claude" and .exit_code==0 and .status=="built" and .caps.max_turns==7 and .caps.max_budget_usd==1.5 and .caps.timeout_min==2 and (.branch|startswith("factory/")) and .usage.cost_usd==0.25 and .usage.turns==4 and .usage.tokens==150 and (.docs|length>10) and (.started|length>0) and (.ended|length>0) and (.acceptance|type=="array") and (.checks|type=="array") and (.reviews|type=="array")' "$rec" >/dev/null; check $? "run record valid (jq)"
 grep -qx -- '--max-turns' "$T/claude.argv" && grep -qx 7 "$T/claude.argv" && grep -qx dontAsk "$T/claude.argv"; check $? "stub saw caps and dontAsk argv"
 grep -q "BEGIN TASK" "$T/claude.stdin" && grep -q "Add widget support" "$T/claude.stdin"; check $? "task arrived on stdin"
+grep -qE "at most 7 turns, .1.5 of model spend" "$T/claude.stdin" && grep -q "Harness problems" "$T/claude.stdin"; check $? "prompt states the real caps and asks for Harness problems"
+newrepo; run "x" --tool codex >/dev/null 2>&1; grep -q "wall-clock" "$T/codex.stdin" && ! grep -q "at most .* turns" "$T/codex.stdin"; check $? "unenforced tool is not told turn or spend caps"
 newrepo
 run "x" --tool codex >/dev/null 2>&1; jq -e '.usage.cost_usd==null and (.usage.note|length>0) and .tool=="codex"' "$T"/repo/.factory/runs/*.json >/dev/null; check $? "codex usage null with note"
 grep -qx 'exec' "$T/codex.argv" && grep -qx 'workspace-write' "$T/codex.argv" && grep -qx -- '--json' "$T/codex.argv"; check $? "codex argv (with --json)"

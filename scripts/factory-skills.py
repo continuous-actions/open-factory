@@ -37,6 +37,9 @@ KEY_RE = re.compile(r"([a-z][a-z0-9-]*):(?: (.*)|)\Z")
 LIST_RE = re.compile(r"\s*(?:\d+[a-z]?[.)]|[-*+])\s")
 WHEN_RE = re.compile(r"\buse\b\s", re.I)
 MANUAL_RE = re.compile(r"\bmanual only\b|\bwhen the user invokes\b", re.I)
+# Harness anti-patterns (docs/harness-pruning.md): emphatic boosters and re-verification rituals.
+# Warnings only; code spans are skipped so a skill may quote a word it forbids.
+BOOSTER_RE = re.compile(r"\b(?:IMPORTANT|CRITICAL|MUST|ALWAYS|NEVER)\b|(?i:\bbe extra careful\b|\bdouble-check (?:your|all|every)\b)")
 CODE_RE = re.compile(r"```.*?```|`[^`\n]+`", re.S)
 PATH_RE = re.compile(r"(?<![\w/.-])((?:scripts|docs)/[A-Za-z0-9_./-]+)")
 TICK_RE = re.compile(r"`([a-z][a-z0-9-]*)`")
@@ -350,6 +353,9 @@ def lint_one(name, text, root, skills, agents, skill_dir=None, convention=False)
         fs.append(("error", f"body is {len(body)} characters; limit {MAX_CHARS}"))
     elif len(body) > WARN_CHARS:
         fs.append(("warning", f"body is {len(body)} characters; consider trimming below {WARN_CHARS}"))
+    boost = BOOSTER_RE.findall(CODE_RE.sub("", body))
+    if boost:
+        fs.append(("warning", f"{len(boost)} emphatic or re-check phrase(s) (e.g. {esc(boost[0])}): state the goal and why instead, see docs/harness-pruning.md"))
     if SECRET_RE.search(text):
         line = next((i for i, ln in enumerate(text.split("\n"), 1) if SECRET_RE.search(ln)), 0)
         fs.append(("error", f"secret-like string (line {line}); value not shown"))

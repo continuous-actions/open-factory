@@ -49,6 +49,10 @@ nowant "good fixture has no warning lines" '^warning'
 want "summary line" '3 skills, 0 errors, 0 warnings'
 run lint --root "$R"; A=$OUT; run lint --root "$R"; if [ "$A" = "$OUT" ]; then ok "output deterministic"; else bad "output deterministic" "differs"; fi
 
+# ---- harness anti-patterns ----
+newroot; mk gamma "$OKD" "1. IMPORTANT: Be extra careful and Double-check your work."; lint_case "boosters warn, not error" 0 'warning gamma: 3 emphatic'
+newroot; mk gamma "$OKD" '1. Never merge. Run `MUST` first.'; run lint --root "$R"; nowant "lowercase never and code spans are quiet" 'warning gamma'
+
 # ---- frontmatter ----
 newroot; mk gamma "$OKD" "1. x" "extra-key: 1"; lint_case "unknown frontmatter key is a warning" 0 'warning gamma.*unknown'
 newroot; mkdir "$R/.agents/skills/gamma"; printf 'no frontmatter\n' > "$R/.agents/skills/gamma/SKILL.md"; lint_case "missing frontmatter" 1 'error gamma: frontmatter missing or not closed'

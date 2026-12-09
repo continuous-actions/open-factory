@@ -63,7 +63,8 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   else files=$({ git -c core.quotePath=false ls-files -- .; git -c core.quotePath=false ls-files --others --exclude-standard -- .; } 2>/dev/null | sort -u); fi
 elif [ "$mode" != all ]; then echo "factory-check: --$mode needs a git repository" >&2; exit 1
 else files=$(find . -name '*.rs' -not -path './target/*' | sed 's#^\./##'); fi
-rs=$(printf '%s\n' "$files" | grep '\.rs$' || true)
+# evals/tasks/*/hidden and */ref hold deliberately bad Rust (the eval reference answers and hidden tests): not production code
+rs=$(printf '%s\n' "$files" | grep '\.rs$' | grep -Ev '^(.*/)?evals/tasks/[^/]+/(hidden|ref)/' || true)
 
 # The Rust panic scan and its lines are printed only when Rust files are in scope (no Rust noise in other stacks).
 n=0; markers=0

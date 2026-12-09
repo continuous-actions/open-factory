@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PreToolUse guard for connector (MCP) tools whose NAME says they release: send, publish, delete, cancel, share, push, invite,
-# schedule, create/update an event, pull request or issue, move money. Name-based only: catch-all tools (run_action, execute_sql,
-# browser_click) are not judged. Draft tools and plain reads pass. Exit 2 blocks.
+# schedule, create/update an event, pull request or issue, move money. Name-based only: move, restore, execute and run_action names are blocked unless they start like a read
+# (list_, get_, search_ ...); other catch-all tools (browser_click, dispatch_workflow) are not judged. Draft tools and plain reads pass. Exit 2 blocks.
 # A human can allow release by starting the session with OPEN_FACTORY_ALLOW_RELEASE=1, or allow single tools with
 # OPEN_FACTORY_ALLOW_TOOLS=name1,name2 (full tool names). Both are session environment set outside the agent; a Claude Code
 # agent that can write .claude/settings.local.json could set them for later sessions, so keep that file out of agent reach.
@@ -15,8 +15,15 @@ tool=${name#mcp__}; tool=${tool#*__}                       # drop mcp__<server>_
 tok=$(printf '%s' "$tool" | sed -E 's/([a-z0-9])([A-Z])/\1_\2/g' | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n' '_')
 t="_${tok}_"
 has() { [[ "$t" == *"_$1_"* ]]; }
-strong="send publish unpublish delete remove trash destroy cancel share unshare invite deploy release merge submit approve spam push commit upload schedule refund payout transfer pay purchase order archive move restore execute"
-if has run && has action; then echo "Blocked: connector tool '$name' is a catch-all action runner that can release anything. A human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2; fi
+strong="send publish unpublish delete remove trash destroy cancel share unshare invite deploy release merge submit approve spam push commit upload schedule refund payout transfer pay purchase order archive"
+risky="move restore execute"   # only judged when the name does not start like a read
+case "$tok" in list_*|get_*|search_*|read_*|describe_*|fetch_*|find_*|query_*|check_*) readonly=1;; *) readonly=0;; esac
+if [ "$readonly" = 0 ]; then
+  for v in $risky; do
+    if has "$v" && ! has draft; then echo "Blocked: connector tool '$name' looks like it moves, restores or executes something ($v). A human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2; fi
+  done
+fi
+if [ "$readonly" = 0 ] && has run && has action; then echo "Blocked: connector tool '$name' is a catch-all action runner that can release anything. A human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2; fi
 weak="reply forward post comment create update respond"
 for v in $strong; do
   if has "$v"; then

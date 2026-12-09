@@ -946,7 +946,7 @@ pin_and_tier() { # target-tip
   done
   # every tier before any lane's checks run, so no lane's tests can influence another lane's tier
   for i in "${!SEL[@]}"; do
-    gate_tier "${LBASES[$i]}" "${TIPS[$i]}"; TIERS[$i]=$GATE_TIER; REVIEWS[$i]=$GATE_REVIEW
+    gate_tier "$1" "${TIPS[$i]}"; TIERS[$i]=$GATE_TIER; REVIEWS[$i]=$GATE_REVIEW
   done
 }
 nochecks_warning() {

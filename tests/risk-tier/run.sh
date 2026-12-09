@@ -349,7 +349,7 @@ t=$(rt_in "$W3" --base main | sed -n 's/^TIER=//p'); [ "$t" = T2 ] && ok "lint a
 W4="$OF_TMP/wt4"; mkrepo "$W4"; echo 'fn t(){}' >"$W4/src/a_test.rs"; cm "$W4"
 t=$(rt_in "$W4" --base main | sed -n 's/^TIER=//p'); [ "$t" = T1 ] && ok "git new test file T1" || bad "git new test file" "$t"
 W5="$OF_TMP/wt5"; mkrepo "$W5"; ln -s ../.claude/x "$W5/docs/l" 2>/dev/null; mkdir -p "$W5/.claude"; echo 1 >"$W5/.claude/x"; git -C "$W5" add -A; git -C "$W5" commit -q -m b; git -C "$W5" branch -f main
-mkdir -p "$W5/tools"; echo t >"$W5/tools/real.md"; ln -s ../tools/real.md "$W5/CLAUDE.md"; git -C "$W5" add -A; git -C "$W5" commit -q -m sym; git -C "$W5" branch -f main
+mkdir -p "$W5/tools"; echo t >"$W5/tools/real.md"; ln -s tools/real.md "$W5/CLAUDE.md"; git -C "$W5" add -A; git -C "$W5" commit -q -m sym; git -C "$W5" branch -f main
 echo edit >>"$W5/tools/real.md"; t=$(rt_in "$W5" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "target of CLAUDE.md symlink T3" || bad "symlink alias" "$t"
 out=$(cd "$OF_TMP" && bash "$RT" --base x 2>/dev/null); case "$out" in TIER=T3*NEXT=*--files-from*) ok "not a repo fails closed, with next step";; *) bad "not a repo fails closed" "$out";; esac
 NB="$OF_TMP/nobase"; git init -q "$NB"; git -C "$NB" config user.email t@t; git -C "$NB" config user.name t; git -C "$NB" checkout -q -b work 2>/dev/null
@@ -412,6 +412,98 @@ err=$(cd "$NG" && printf 'src/a.rs\n' | GIT_CEILING_DIRECTORIES="$OF_TMP" bash "
 out=$(cd "$NG" && printf 'src/a.rs\n' | GIT_CEILING_DIRECTORIES="$OF_TMP" bash "$RT" --files-from - 2>/dev/null)
 echo "$err" | grep -q 'no risk-tiers.conf was read' && echo "$out" | grep -q '^REASON=info: no risk-tiers.conf was read' && echo "$out" | grep -q '^TIER=T1' && echo "$out" | grep -q '^REASON=highest tier among' && ok "outside a checkout: note that no config was read" || bad "no-config note" "$err / $out"
 out=$(printf 'src/a.rs\n' | rt_in "$R4" --files-from - 2>&1); echo "$out" | grep -q 'no risk-tiers.conf' && bad "note printed inside a checkout" "$out" || ok "no note inside a checkout"
+
+# Base symlinks (issue #92, mirrors the b92 cases in tests/hooks/run.sh): a path that reaches a T3 path through the
+# base symlinks is T3, and a base link that cannot be resolved makes the change T3 with a reason (never exit 2).
+# Index-only entries in fresh repos, so loops and links through links never touch a working tree.
+sy_repo() { # sy_repo <dir> <mode:path:content>...: base links/files on main, then branch feat (no working-tree files)
+  local d=$1 e m rest pth c; shift; mkrepo "$d"; git -C "$d" checkout -q main
+  for e in "$@"; do
+    m=${e%%:*}; rest=${e#*:}; pth=${rest%%:*}; c=${rest#*:}
+    git -C "$d" update-index --add --replace --cacheinfo "$m,$(printf '%s' "$c" | git -C "$d" hash-object -w --stdin),$pth"
+  done
+  git -C "$d" commit -q --allow-empty -m links; git -C "$d" checkout -q -B feat
+}
+sy_edit() { # sy_edit <dir> <path>: the head commit changes that file (index-only)
+  git -C "$1" update-index --add --replace --cacheinfo "100644,$(printf 'edited' | git -C "$1" hash-object -w --stdin),$2"
+  git -C "$1" commit -q -m edit
+}
+sy_case() { # sy_case <name> <dir> <changed path> <want tier> <reason regex> <mode:path:content>...
+  local n=$1 d="$OF_TMP/sy_$1" f=$3 w=$4 rx=$5 out rc; shift 5; d=${d// /_}
+  sy_repo "$d" "$@"; sy_edit "$d" "$f"
+  out=$(cd "$d" && timeout 60 bash "$RT" --base main --head feat --explain 2>&1); rc=$?
+  if [ "$rc" = 0 ] && echo "$out" | grep -q "^TIER=$w" && echo "$out" | grep -Eq "$rx" && { [ -z "${SYNOT:-}" ] || ! echo "$out" | grep -Eq "$SYNOT"; }; then ok "symlinks: $n"; else bad "symlinks: $n" "rc=$rc out=$out"; fi
+}
+# libs/claude/data.txt is not T3 by name: it is T3 only through the links (SYNOT: and not because resolution failed)
+SYNOT='fail closed'
+sy_case "chain (tools -> libs, .claude -> tools/claude)" "$OF_TMP/x" libs/claude/data.txt T3 'through the symlink|target of a symlink' 120000:tools:libs 120000:.claude:tools/claude 100644:libs/claude/data.txt:c
+SYNOT=
+out=$(printf 'libs/claude/data.txt\n' | bash "$RT" --files-from -); echo "$out" | grep -q '^TIER=T[01]' && ok "symlinks: libs/claude/data.txt is not T3 without resolution" || bad "symlinks: notes.md baseline" "$out"
+SYNOT='fail closed'
+sy_case "link inside a protected dir to elsewhere" x payload/f T3 'through the symlink|target of a symlink' 120000:.claude/x:../payload 100644:payload/f:p 100644:.claude/g:g
+sy_case "link inside a symlinked protected dir" x payload/f T3 'through the symlink|target of a symlink' 120000:tools/claude/x:../../payload 120000:.claude:tools/claude 100644:payload/f:p
+sy_case "symlinked parent (tests -> t)" x t/run.sh T3 'through the symlink|target of a symlink' 120000:tests:t 100644:t/run.sh:r
+SYNOT=
+sy_case "root link under an unprotected name" x src/a.rs T3 'repo root' 120000:site:.
+sy_case "chain through a root link" x src/a.rs T3 'repo root' 120000:aa:. 120000:docs:aa/site/docs
+sy_case "cycle (a/b -> b, .claude -> a/b)" x src/a.rs T3 'fail closed.*(looping|cycle|too deep)' 120000:a/b:b 120000:.claude:a/b
+sy_case "case collision" x src/a.rs T3 'fail closed.*only in case' 100644:Foo.txt:a 100644:foo.txt:b
+sy_case "odd bytes in a link target" x src/a.rs T3 'fail closed.*unusual bytes' "120000:lnk:a b"
+sy_case "absolute link target" x src/a.rs T3 'fail closed.*absolute target' 120000:lnk:/etc/passwd
+sy_case "link escaping the repo" x src/a.rs T3 'fail closed.*leaves the repo' 120000:esc:../x
+SN="$OF_TMP/sy_nul"; sy_repo "$SN"; git -C "$SN" checkout -q main; git -C "$SN" update-index --add --cacheinfo "120000,$(printf 'a\0b' | git -C "$SN" hash-object -w --stdin),lnk"; git -C "$SN" commit -q -m nul; git -C "$SN" checkout -q -B feat; sy_edit "$SN" src/a.rs
+out=$(cd "$SN" && bash "$RT" --base main --head feat 2>&1); rc=$?; [ "$rc" = 0 ] && echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -q 'odd bytes' && ok "symlinks: NUL byte in a link target T3" || bad "symlinks: NUL byte" "$out"
+sy_case "dot-dot after a symlinked component" x payload/f T3 'fail closed' 120000:dir:a/b 120000:.claude:dir/../payload 100644:payload/f:p 100644:a/b/z:q
+sy_case "benign chain stays out of T3" x libs/docs/x.md T0 'highest tier|docs or asset' 120000:tools:libs 100644:libs/docs/x.md:ok
+# the same through the index and working tree (no --head), --files-from, and a deleted test seen through a symlinked parent
+SI="$OF_TMP/sy_index"; mkrepo "$SI"; mkdir -p "$SI/libs/claude" "$SI/t"; echo c >"$SI/libs/claude/data.txt"; echo t >"$SI/t/case.py"
+ln -s libs "$SI/tools"; ln -s tools/claude "$SI/.claude"; ln -s t "$SI/tests"; git -C "$SI" add -A; git -C "$SI" commit -q -m links; git -C "$SI" branch -f main
+echo e >>"$SI/libs/claude/data.txt"
+out=$(rt_in "$SI" --base main 2>&1); echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -Eq 'through the symlink|target of a symlink' && ! echo "$out" | grep -q 'fail closed' && ok "symlinks: chain in working-tree mode T3" || bad "symlinks: working-tree chain" "$out"
+out=$(printf 'libs/claude/data.txt\n' | rt_in "$SI" --files-from - 2>&1); echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -Eq 'through the symlink|target of a symlink' && ! echo "$out" | grep -q 'fail closed' && ok "symlinks: chain with --files-from (index) T3" || bad "symlinks: files-from chain" "$out"
+out=$(printf 'D\tt/case.py\n' | rt_in "$SI" --files-from - 2>&1); echo "$out" | grep -q '^TIER=T2' && echo "$out" | grep -q 'test deleted' && ok "symlinks: test deleted through tests -> t is T2" || bad "symlinks: deleted test via parent" "$out"
+out=$(printf 'src/a.rs\n' | rt_in "$SI" --files-from - 2>&1); echo "$out" | grep -q '^TIER=T1' && ok "symlinks: unrelated path still T1" || bad "symlinks: unrelated path" "$out"
+# a bad link in the index fails closed (T3 with a reason, exit 0), not exit 2
+SB="$OF_TMP/sy_bad"; mkrepo "$SB"; git -C "$SB" update-index --add --cacheinfo "120000,$(printf '/etc/x' | git -C "$SB" hash-object -w --stdin),lnk"
+out=$(printf 'src/a.rs\n' | rt_in "$SB" --files-from - 2>&1); rc=$?
+[ "$rc" = 0 ] && echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -q 'absolute target' && ok "symlinks: bad index link is T3 with a reason, exit 0" || bad "symlinks: bad index link" "rc=$rc $out"
+
+# base tip: a link the target branch added after the branch point counts (pr-guard reads the base tip)
+SB2="$OF_TMP/sy_tip"; mkrepo "$SB2"; git -C "$SB2" checkout -q main
+mkdir -p "$SB2/handbook/runbooks"; echo d >"$SB2/handbook/runbooks/deploy.md"; git -C "$SB2" add -A; git -C "$SB2" commit -q -m rb
+git -C "$SB2" checkout -q -b feat2; echo e >>"$SB2/handbook/runbooks/deploy.md"; git -C "$SB2" commit -qam edit
+git -C "$SB2" checkout -q main; ln -s ../handbook/runbooks "$SB2/docs/runbooks"; git -C "$SB2" add -A; git -C "$SB2" commit -q -m addlink
+out=$(cd "$SB2" && bash "$RT" --base main --head feat2 --explain 2>&1); rc=$?
+[ "$rc" = 0 ] && echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -Eq 'through the symlink docs/runbooks|target of a symlink' && ok "symlinks: link added on the base tip after the branch point counts" || bad "symlinks: base tip link" "rc=$rc $out"
+# a link changed to a different target between merge base and base tip is ambiguous: fail closed
+SB3="$OF_TMP/sy_tip2"; sy_repo "$SB3" 120000:lnk:a 100644:a:x; git -C "$SB3" checkout -q main; git -C "$SB3" update-index --cacheinfo "120000,$(printf b | git -C "$SB3" hash-object -w --stdin),lnk"; git -C "$SB3" commit -q -m retarget; git -C "$SB3" checkout -q feat; sy_edit "$SB3" src/a.rs
+out=$(cd "$SB3" && bash "$RT" --base main --head feat 2>&1); echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -q 'different targets in two sources' && ok "symlinks: link retargeted on the base tip fails closed" || bad "symlinks: retargeted link" "$out"
+# many links with long targets: bounded work, T3 (not a hang)
+SH="$OF_TMP/sy_hang"; sy_repo "$SH"; git -C "$SH" checkout -q main
+long=$(printf 'a/%.0s' $(seq 1 2000)); long=${long%/}
+{ for k in $(seq 1 600); do printf '120000 blob %s\tl%s\n' "$(printf '%s' "$long" | git -C "$SH" hash-object -w --stdin)" "$k"; done; } >"$OF_TMP/hang.lst"
+while IFS=$'\t' read -r m n; do git -C "$SH" update-index --add --cacheinfo "120000,${m#120000 blob },$n"; done <"$OF_TMP/hang.lst"
+git -C "$SH" commit -q -m many; git -C "$SH" checkout -q -B feat; sy_edit "$SH" src/a.rs
+out=$(cd "$SH" && timeout 60 bash "$RT" --base main --head feat 2>&1); rc=$?
+[ "$rc" = 0 ] && echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -q 'fail closed' && ok "symlinks: 600 links with long targets terminate with T3" || bad "symlinks: many long links" "rc=$rc $(echo "$out" | head -5)"
+# index case collision on a directory only (a/x and A/y)
+SC="$OF_TMP/sy_dircase"; mkrepo "$SC"; mkdir -p "$SC/Pkg" "$SC/pkg"; echo a >"$SC/Pkg/x"; echo b >"$SC/pkg/y"; git -C "$SC" add -A
+out=$(printf 'src/a.rs\n' | rt_in "$SC" --files-from - 2>&1); echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -q 'only in case' && ok "symlinks: index directories differing only in case fail closed" || bad "symlinks: index dir case" "$out"
+# --files-from: a relative list is read from the caller's directory, not the repository root
+SD="$OF_TMP/sy_sub"; mkrepo "$SD"; mkdir -p "$SD/sub"; printf 'src/a.rs\n' >"$SD/sub/list.txt"
+out=$(cd "$SD/sub" && bash "$RT" --files-from list.txt 2>&1); rc=$?
+[ "$rc" = 0 ] && echo "$out" | grep -q '^TIER=T1' && ok "symlinks: --files-from relative path works from a subdirectory" || bad "symlinks: files-from subdir" "rc=$rc $out"
+# --files-from: a changed path that is itself a link (exact or lowercased) is T3 'symlink'
+SL="$OF_TMP/sy_lnkpath"; mkrepo "$SL"; ln -s src/a.rs "$SL/alias.rs"; git -C "$SL" add -A
+out=$(printf 'alias.rs\n' | rt_in "$SL" --files-from - 2>&1); echo "$out" | grep -q '^TIER=T3' && echo "$out" | grep -q 'symlink' && ok "symlinks: --files-from changed link path is T3" || bad "symlinks: files-from link path" "$out"
+out=$(printf 'Alias.RS\n' | rt_in "$SL" --files-from - 2>&1); echo "$out" | grep -q '^TIER=T3' && ok "symlinks: --files-from changed link path (case-folded) is T3" || bad "symlinks: files-from link path case" "$out"
+# counterparts of the pr-guard cases: alias overflow, case-only link component, closure cycle
+ov=(); for l in 1 2 3 4; do for k in 1 2 3 4 5 6; do ov+=("120000:d$l/p$k:../d$((l + 1))"); done; done
+for k in 1 2 3 4 5 6; do ov+=("120000:t$k:d1"); done
+sy_case "alias closure over the limit" x src/a.rs T3 'fail closed.*too many symlink aliases' "${ov[@]}"
+sy_case "case-only link component" x Tools/claude/notes.md T3 'fail closed.*only after lowercasing|fail closed.*only in case' 120000:.claude:Tools/claude 120000:tools:libs 100644:Tools/claude/notes.md:x
+sy_case "mutual parent links (closure cycle)" x src/a.rs T3 'fail closed.*(cycle|looping|too deep|leaves)' 120000:p/a:../q 120000:q/b:../p
+sy_case "link inside its own target" x src/a.rs T3 'fail closed.*cycle' 120000:inc/self:.
 
 [ "$fail" = 0 ] && echo "all risk-tier tests passed" || echo "risk-tier tests FAILED"
 exit "$fail"

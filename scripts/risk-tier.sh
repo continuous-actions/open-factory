@@ -96,55 +96,161 @@ if [ -f "$conf" ] && [ ! -L "$conf" ]; then
   done <"$conf"
 fi
 
-# Symlink aliasing: a tracked symlink that is, sits at, or sits inside a T3 path makes its (lexically resolved) target T3,
-# chained until stable (mirrors pr-guard-paths.sh). Best effort from the index (and the merge base tree in git mode).
-normalize() { # normalize <dir> <target>: resolve ./ and ../ lexically; nothing if it escapes
-  local out="" part rest="$1/$2" IFS=/ noglob=1
-  case $- in *f*) noglob=0;; esac
-  set -f
-  for part in $rest; do
-    case "$part" in
-      ""|.) ;;
-      ..) case "$out" in */*) out=${out%/*};; ?*) out="";; *) [ "$noglob" = 1 ] && set +f; return 0;; esac;;
-      *) out="$out${out:+/}$part";;
-    esac
-  done
-  [ "$noglob" = 1 ] && set +f
-  printf '%s' "$out"
+# Symlink aliasing: every tracked symlink is resolved to its real (symlink-free) path, so that a changed path can be seen
+# under every name a T3 pattern might know it by (chains, symlinked parents, links inside T3 directories, names of names).
+# This DUPLICATES the resolver in scripts/pr-guard-paths.sh (that script runs on load and hooks/CI copy scripts one by
+# one, so it cannot be sourced); keep the two in step. The difference: pr-guard exits 2 on a link it cannot resolve
+# (absolute, escaping, repo root, loop or cycle, odd bytes, case collision, over a limit), and here that sets LINK_BAD,
+# which makes every changed path T3 with that reason (fail closed). Links come from the merge base tree, the base tip
+# (like pr-guard, so a link the target branch added since the branch point counts) and, in default mode and --files-from,
+# the index. The head tree is not read: a link the head adds or changes is itself a changed 120000 path (T3). A path
+# that has different targets in two sources is bad.
+MAXSTEPS=64   # bound on symlink substitutions while resolving one target, and on closure rounds
+MAXPAIRS=4000 # bound on (name, real path) pairs, and on tracked symlinks
+MAXCOMP=4096  # bound on path components walked while resolving one link
+MAXWORK=50000 # bound on path components walked over all links, and (x3) on closure steps
+sl_xpath=(); sl_xraw=(); sl_path=(); sl_raw=(); al_n=(); al_r=(); ALIAS_T3=0 LINK_BAD="" WORK=0
+XSTR=$'\n'; SLSTR=$'\n'   # newline-joined link paths (exact, lowercased): membership by `case`, no forks, no scans
+bad_link() { [ -n "$LINK_BAD" ] || LINK_BAD=$1; ALIAS_T3=1; return 1; }
+# link paths and targets are checked against [A-Za-z0-9._/@+-] first: no newline to lose. No fork unless a capital is there.
+lw() { case "$1" in *[A-Z]*) LW=$(lower "$1");; *) LW=$1;; esac; }
+add_link() { # add_link <path> <target>: one entry per exact path
+  local j
+  case "$XSTR" in
+    *$'\n'"$1"$'\n'*)
+      for j in "${!sl_xpath[@]}"; do
+        [ "${sl_xpath[$j]}" = "$1" ] || continue
+        [ "${sl_xraw[$j]}" = "$2" ] && return 0
+        bad_link "the symlink $1 has different targets in two sources"; return 1
+      done;;
+  esac
+  [ "${#sl_xpath[@]}" -lt "$MAXPAIRS" ] || { bad_link "too many symlinks"; return 1; }
+  sl_xpath+=("$1"); sl_xraw+=("$2"); XSTR="$XSTR$1"$'\n'
 }
-sl_path=(); sl_tgt=(); ALIASES=$'\n' ALIAS_T3=0
-load_symlinks() { # load_symlinks <tree-ish or empty for the index>
-  local rec sha lp tgt dir
+ingest_link() { # ingest_link <path> <blob sha>
+  local tgt
+  tgt=$(git cat-file blob "$2" 2>/dev/null) || { bad_link "cannot read the target of the symlink $1"; return 1; }
+  [ "$(git cat-file -s "$2" 2>/dev/null)" = "${#tgt}" ] || { bad_link "the symlink $1 has odd bytes in its target"; return 1; }
+  [ -n "$tgt" ] && [ "${#tgt}" -le 4096 ] || { bad_link "the symlink $1 has an empty or oversize target"; return 1; }
+  # outside [A-Za-z0-9._/@+-]: control bytes, non-ASCII, backslash and drive-letter ("c:") forms all land here
+  case "$1$tgt" in *[!A-Za-z0-9._/@+-]*) bad_link "the symlink $1 has unusual bytes in its path or target"; return 1;; esac
+  case "$tgt" in /*) bad_link "the symlink $1 has an absolute target"; return 1;; esac
+  add_link "$1" "$tgt"
+}
+load_symlinks() { # load_symlinks <tree-ish, or empty for the index>
+  local rec sha lp dups lt
+  [ -z "$LINK_BAD" ] || return 0
+  lt=$(mktemp) || { bad_link "mktemp failed"; return 0; }
   if [ -n "$1" ]; then
-    while IFS= read -r -d '' rec; do
-      [ "${rec%% *}" = 120000 ] || continue
-      lp=${rec#*$'\t'}; sha=${rec#* blob }; sha=${sha%%$'\t'*}
-      tgt=$(git cat-file blob "$sha" 2>/dev/null) || continue
-      dir=${lp%/*}; [ "$dir" = "$lp" ] && dir=""
-      sl_path+=("$(lower "$lp")"); sl_tgt+=("$(lower "$(normalize "$dir" "$tgt")")")
-    done < <(git ls-tree -r -z "$1" 2>/dev/null)
+    git ls-tree -r -z "$1" >"$lt" 2>/dev/null || { rm -f "$lt"; bad_link "git ls-tree failed"; return 0; }
+    # two paths that differ only in case could stand for one file on a case-insensitive checkout
+    dups=$(git ls-tree -r -t --name-only -z "$1" 2>/dev/null | tr '\0' '\n' | sort -u | tr '[:upper:]' '[:lower:]' | sort | uniq -d; [ "${PIPESTATUS[0]}" = 0 ]) || { rm -f "$lt"; bad_link "cannot list the paths of $1"; return 0; }
   else
-    while IFS= read -r -d '' rec; do
-      [ "${rec%% *}" = 120000 ] || continue
-      lp=${rec#*$'\t'}; sha=${rec#* }; sha=${sha%% *}
-      tgt=$(git cat-file blob "$sha" 2>/dev/null) || continue
-      dir=${lp%/*}; [ "$dir" = "$lp" ] && dir=""
-      sl_path+=("$(lower "$lp")"); sl_tgt+=("$(lower "$(normalize "$dir" "$tgt")")")
-    done < <(git ls-files -s -z 2>/dev/null)
+    git ls-files -s -z >"$lt" 2>/dev/null || { rm -f "$lt"; bad_link "git ls-files failed"; return 0; }
+    # ls-files lists files only: print every leading directory too, so a/x and A/y collide on a/A
+    dups=$(git ls-files -z 2>/dev/null | tr '\0' '\n' | awk '{ n = split($0, a, "/"); p = ""; for (i = 1; i < n; i++) { p = p a[i]; print p; p = p "/" } print $0 }' | sort -u | tr '[:upper:]' '[:lower:]' | sort | uniq -d; [ "${PIPESTATUS[0]}" = 0 ]) || { rm -f "$lt"; bad_link "cannot list the index paths"; return 0; }
   fi
+  [ -z "$dups" ] || { rm -f "$lt"; bad_link "two paths differ only in case"; return 0; }
+  while IFS= read -r -d '' rec; do
+    [ "${rec%% *}" = 120000 ] || continue
+    lp=${rec#*$'\t'}
+    if [ -n "$1" ]; then sha=${rec#* blob }; sha=${sha%%$'\t'*}; else sha=${rec#* }; sha=${sha%% *}; fi
+    ingest_link "$lp" "$sha" || break
+  done <"$lt"
+  rm -f "$lt"
+  return 0
 }
-alias_hit() { local a; while IFS= read -r a; do [ -n "$a" ] || continue; case "$1" in "$a"|"$a"/*) return 0;; esac; done <<<"$ALIASES"; return 1; }
-resolve_aliases() {
-  local changed=1 i l a
-  while [ "$changed" = 1 ]; do
-    changed=0
-    for i in "${!sl_path[@]}"; do
-      l=${sl_path[$i]}
-      [ -n "$(name_t3 "$l")" ] || [ -n "$(name_t3 "$l/")" ] || alias_hit "$l" || continue
-      a=${sl_tgt[$i]}
-      [ -n "$a" ] || { raise 3; ALIAS_T3=1; add_reason "T3 symlink $(san "$l") resolves to the repo root or outside the repo"; continue; }
-      case "$ALIASES" in *$'\n'"$a"$'\n'*) ;; *) ALIASES="$ALIASES$a"$'\n'; changed=1;; esac
+link_index() { # link_index <path>: sets LI to the index of the symlink at that exact path, or empty (1)
+  local j; LI=""
+  case "$XSTR" in
+    *$'\n'"$1"$'\n'*) for j in "${!sl_xpath[@]}"; do [ "${sl_xpath[$j]}" = "$1" ] && { LI=$j; return 0; }; done;;
+  esac
+  # matches a link only after lowercasing: a case-sensitive checkout and a case-folding one would disagree
+  lw "$1"
+  case "$SLSTR" in
+    *$'\n'"$LW"$'\n'*) bad_link "a path component ($1) matches a symlink only after lowercasing"; return 2;;
+  esac
+  return 1
+}
+# resolve_link <i>: sets RES to the real repo-relative path link i points at; fails (bad_link) if it leaves the repo or is
+# the root. Components are substituted one at a time, so chains are followed. A symlinked component directly before a
+# `..` is ambiguous for a lexical resolver: bad.
+resolve_link() {
+  local i=$1 out queue steps=0 comps=0 c rest peek r rc
+  RES=""
+  out=${sl_xpath[$i]}; if [[ "$out" == */* ]]; then out=${out%/*}; else out=""; fi
+  queue=${sl_xraw[$i]}
+  while [ -n "$queue" ]; do
+    case "$queue" in */*) c=${queue%%/*}; queue=${queue#*/};; *) c=$queue; queue="";; esac
+    comps=$((comps + 1)); WORK=$((WORK + 1))
+    [ "$comps" -le "$MAXCOMP" ] && [ "$WORK" -le "$MAXWORK" ] || { bad_link "too much symlink work at ${sl_path[$i]}"; return 1; }
+    case "$c" in
+      ""|.) continue;;
+      ..) [ -n "$out" ] || { bad_link "the symlink ${sl_path[$i]} leaves the repo"; return 1; }
+          case "$out" in */*) out=${out%/*};; *) out="";; esac; continue;;
+    esac
+    out="$out${out:+/}$c"
+    link_index "$out"; rc=$?
+    [ "$rc" != 2 ] || return 1
+    [ "$rc" = 0 ] || continue
+    r=$LI
+    steps=$((steps + 1))
+    [ "$steps" -le "$MAXSTEPS" ] || { bad_link "symlink chain too deep or looping at ${sl_path[$i]}"; return 1; }
+    # next real component of what remains, to spot `link/..`
+    rest=$queue
+    while :; do
+      case "$rest" in */*) peek=${rest%%/*};; *) peek=$rest;; esac
+      case "$peek" in ""|.) [ -n "$rest" ] || break; case "$rest" in */*) rest=${rest#*/};; *) rest="";; esac; continue;; esac
+      break
     done
+    [ "$peek" != .. ] || { bad_link "a '..' follows the symlinked component $out (from ${sl_path[$i]})"; return 1; }
+    case "$out" in */*) out=${out%/*};; *) out="";; esac
+    queue="${sl_xraw[$r]}${queue:+/$queue}"
+  done
+  [ -n "$out" ] || { bad_link "the symlink ${sl_path[$i]} resolves to the repo root"; return 1; }
+  lw "$out"; RES=$LW
+}
+AL_PAIRS=$'\n'
+add_pair() { # add_pair <name> <real>: records a new pair, failing closed over the limit
+  [ "${#1}" -le 4096 ] || { bad_link "a symlink alias name is oversize"; return 1; }
+  al_n+=("$1"); al_r+=("$2"); AL_PAIRS="$AL_PAIRS$1"$'\t'"$2"$'\n'
+  [ "${#al_n[@]}" -le "$MAXPAIRS" ] || { bad_link "too many symlink aliases"; return 1; }
+}
+resolve_aliases() { # call once, after every load_symlinks
+  local i m x y nn round=0 added=1
+  [ -z "$LINK_BAD" ] || return 0
+  for i in "${!sl_xpath[@]}"; do lw "${sl_xpath[$i]}"; sl_path+=("$LW"); SLSTR="$SLSTR$LW"$'\n'; done
+  for i in "${!sl_xpath[@]}"; do
+    resolve_link "$i" || return 0
+    case "${sl_path[$i]}" in "$RES"/*) bad_link "symlink cycle: ${sl_path[$i]} lies under its own target"; return 0;; esac
+    add_pair "${sl_path[$i]}" "$RES" || return 0
+  done
+  # Names of names: a link that itself sits under another link's real path is also reachable through that link's name.
+  # Add pairs until none is new (bounded; overflow fails closed).
+  while [ "$added" = 1 ]; do
+    added=0; round=$((round + 1))
+    [ "$round" -le "$MAXSTEPS" ] || { bad_link "too many symlink aliases"; return 0; }
+    m=${#al_n[@]}
+    for ((x = 0; x < m; x++)); do
+      for ((y = 0; y < m; y++)); do
+        WORK=$((WORK + 1)); [ "$WORK" -le $((MAXWORK * 60)) ] || { bad_link "too many symlink aliases"; return 0; }
+        case "${al_n[$x]}" in "${al_r[$y]}"/*) ;; *) continue;; esac
+        nn="${al_n[$y]}${al_n[$x]#"${al_r[$y]}"}"
+        case "$nn" in "${al_r[$x]}"/*) bad_link "symlink cycle at $nn"; return 0;; esac
+        case "$AL_PAIRS" in *$'\n'"$nn"$'\t'"${al_r[$x]}"$'\n'*) continue;; esac
+        add_pair "$nn" "${al_r[$x]}" || return 0; added=1
+      done
+    done
+  done
+  return 0
+}
+# alias_names <lowercased path>: sets ANAMES to every name the path has through the symlinks (docs -> site/docs makes
+# site/docs/runbooks/x also docs/runbooks/x), and ARX to the pair index each came from.
+alias_names() {
+  local x rest; ANAMES=(); ARX=()
+  for ((x = 0; x < ${#al_n[@]}; x++)); do
+    case "$1" in "${al_r[$x]}") rest="";; "${al_r[$x]}"/*) rest=${1#"${al_r[$x]}"};; *) continue;; esac
+    ANAMES+=("${al_n[$x]}$rest"); ARX+=("$x")
   done
 }
 
@@ -159,7 +265,7 @@ raise() { [ "$1" -gt "$TIER" ] && TIER=$1; }
 # classify <path> <status> <oldmode> <newmode>: sets C (0-3) and CW (reasons, newline separated)
 C=1 CW=""
 classify() {
-  local p=$1 st=$2 om=$3 nm=$4 lc t=1 why="" w i g cats=" "
+  local p=$1 st=$2 om=$3 nm=$4 lc t=1 why="" w i g cats=" " k an x arest
   lc=$(lower "$p")
   # why: one "<tier> <reason>" line per trigger; record keeps only the lines at the file's final tier
   r() { [ "$1" -gt "$t" ] && t=$1; case "$NL$why$NL" in *"$NL$1 $2$NL"*) ;; *) why="$why${why:+$'\n'}$1 $2";; esac; }
@@ -176,10 +282,24 @@ classify() {
     120000:*|*:120000) r 3 "symlink";;
     160000:*|*:160000) r 3 "submodule";;
   esac
+  # --files-from has no modes: a changed path that is a link in the base or the index is a changed symlink
+  if [ -z "$om$nm" ]; then
+    case "$XSTR" in *$'\n'"$p"$'\n'*) r 3 "symlink";; esac
+    case "$SLSTR" in *$'\n'"$lc"$'\n'*) r 3 "symlink";; esac
+  fi
   case "$om:$nm" in 000000:*|*:000000|"":*|*:"") ;; *) [ "$om" != "$nm" ] && r 2 "file mode change";; esac
   # T3: factory guard paths (mirrors pr-guard-paths.sh), then names that say secrets, auth, review control
   w=$(name_t3 "$lc"); [ -n "$w" ] && r 3 "$w"
-  [ -n "$ALIASES" ] && alias_hit "$lc" && r 3 "target of a symlink at a T3 path"
+  # every name the path has through a tracked symlink (tools -> .claude, docs -> site/docs, chains, symlinked parents)
+  [ -z "$LINK_BAD" ] || r 3 "symlinks cannot be resolved (fail closed): $(san "$LINK_BAD")"
+  alias_names "$lc"
+  for k in "${!ANAMES[@]}"; do
+    an=${ANAMES[$k]}; x=${ARX[$k]}; arest=${an#"${al_n[$x]}"}
+    w=$(name_t3 "$an"); [ -n "$w" ] || { [ -n "$arest" ] || w=$(name_t3 "$an/"); }
+    [ -n "$w" ] || continue
+    if [ -n "$(name_t3 "${al_n[$x]}")" ] || [ -n "$(name_t3 "${al_n[$x]}/")" ]; then r 3 "target of a symlink at a T3 path"
+    else r 3 "reaches a T3 path through the symlink $(san "${al_n[$x]}"): ${w#guard path: }"; fi
+  done
   local bn=${lc##*/}
   # supply chain (category supply-chain), any depth. T3: build-tool wrappers, package-manager binaries and plugins, and
   # dependency verification metadata: they execute (or decide what executes) on every dev and CI machine.
@@ -259,7 +379,9 @@ classify() {
   # tests: a deleted test removes a safeguard; any other test change (new files too) runs in the test suite: T1
   local is_test=0
   # shellcheck disable=SC2221,SC2222  # harmless overlap: /test_* is covered by */test_*, same arm and result; mirrors pr-guard-paths.sh
-  case "/$lc" in /tests/*|*/tests/*|*_test.*|*_tests.*|*.test.*|*.spec.*|*/test_*|/test_*|*/tests.rs|*/test.rs|*.snap) is_test=1;; esac
+  for an in "$lc" ${ANAMES[@]+"${ANAMES[@]}"}; do   # also under every symlink name (tests -> t, delete t/run.sh)
+    case "/$an" in /tests/*|*/tests/*|*_test.*|*_tests.*|*.test.*|*.spec.*|*/test_*|/test_*|*/tests.rs|*/test.rs|*.snap) is_test=1;; esac
+  done
   if [ "$is_test" = 1 ]; then
     case "$st" in D*) r 2 "test deleted";; esac
   fi
@@ -406,9 +528,10 @@ kit_install_ok() {
 
 n=0
 if [ -n "$ffrom" ]; then
-  [ -n "$top" ] && { cd "$top" 2>/dev/null || true; load_symlinks ""; resolve_aliases; }
   in=$(mktemp) || exit 1; trap 'rm -f "$in"' EXIT
+  # read the list first: a relative FILE means the caller's directory, not the repository root
   if [ "$ffrom" = "-" ]; then cat >"$in"; else [ -r "$ffrom" ] || usage; cat "$ffrom" >"$in"; fi
+  [ -n "$top" ] && { cd "$top" 2>/dev/null || bad_link "cannot cd to the repository root"; load_symlinks ""; resolve_aliases; }
   # bash drops NUL bytes silently, which would glue two paths together: treat any NUL as hostile
   [ "$(tr -d '\000' <"$in" | wc -c)" = "$(wc -c <"$in")" ] || { raise 3; add_reason "T3 input: NUL byte in the file list"; }
   exec 3<"$in"
@@ -451,7 +574,7 @@ else
       "${G[@]}" diff --no-color --no-ext-diff --no-relative --ignore-submodules=none "$@" "$mb" "$h" "${ps[@]+"${ps[@]}"}"
     fi
   }
-  load_symlinks "$mb"; [ "$wt" = 1 ] && load_symlinks ""; [ "$wt" = 0 ] && load_symlinks "$h"
+  load_symlinks "$mb"; [ "$b" = "$mb" ] || load_symlinks "$b"; [ "$wt" = 1 ] && load_symlinks ""
   resolve_aliases
   tmp=$(mktemp) || exit 1; trap 'rm -f "$tmp"' EXIT
   gdiff -M --raw -z >"$tmp" 2>/dev/null || fail_closed "git diff failed" "run git diff $(san "$base") by hand to see the error (corrupt or missing objects?)"

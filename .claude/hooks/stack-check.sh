@@ -4,7 +4,7 @@
 # detects (node, python, go, java), run its fast checks:
 #   bash <reviewed copy of scripts/factory-stack.sh> --run --quick --no-rust --config <reviewed copy of .factory/stack.conf>
 #   (lint, typecheck, format; never tests, installs or network)
-# Diff-scoped: it blocks (exit 2, FAIL lines plus the last 40 lines on stderr) only when the failure output names a file
+# Diff-scoped: it blocks (exit 2, FAIL lines plus the last 20 lines on stderr) only when the failure output names a file
 # you changed (its path relative to the repo root, the project dir or a sub-project dir). A failure that names none of
 # your files (an old lint error elsewhere, a missing tool) is reported to the user and does not block, with one exception:
 # output lines that were not in the last such failure (counts, line numbers and timings aside; kept per project and base) or
@@ -293,7 +293,7 @@ fi
   echo "stack checks failed on files you changed (first: $hitf), from bash scripts/factory-stack.sh --run --quick --no-rust. ${dnote}$(nb)Fix these, then stop again:"
   [ -n "$fails" ] && printf '%s\n' "$fails"
   [ -n "${newl:-}" ] && printf -- '--- new since the last check (an earlier failure elsewhere does not excuse these) ---\n%s\n' "$newl"
-  printf -- '--- last 40 lines ---\n'
-  tail -n 40 "$out"
+  printf -- '--- last 20 lines ---\n'
+  tail -n 20 "$out"
 } >&2
 exit 2

@@ -12,7 +12,7 @@ Source: Lance Martin, "Unhobbling agent harnesses" (claude.dev). Structure that 
 | Do not mandate delegation | Reviewers are required where independence matters (risk tiers). `implement-verify` makes implementation delegation optional; `AGENTS.md` still directs delegating broad exploration and review, which is the next candidate to soften. |
 | Right-size review | `audit-deliver` scales reviewers to diff size and risk tier, and fans out nothing for docs. |
 | Show real limits | `factory-run.sh` now puts its caps in the prompt (turns and spend only for tools that enforce them, i.e. Claude). |
-| Unattended runs report problems | `factory-run.sh` asks for a "Harness problems" section in the agent's final report. The runner does not store the tool's stdout, so the report reaches the owner only through what the tool shows or commits; persisting it is a follow-up. |
+| Unattended runs report problems | `factory-run.sh` asks for a "Harness problems" section in the agent's final report. The runner keeps the final report (first 20 KB, well-known token shapes redacted, untrusted text) as `.factory/runs/<id>.report.md` and copies the list items under that heading into `harness_problems` in the run record; `factory-insights.py suggest` proposes a lesson when the same problem recurs. |
 
 ## Prune checklist (run when the model changes)
 

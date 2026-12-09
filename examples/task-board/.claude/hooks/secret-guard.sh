@@ -155,6 +155,53 @@ EOF
 tok_print() { # tok_print <what>: block a command that prints a credential
   echo "Blocked: $1 prints a credential into the transcript. Let the tool use it directly (gh, gcloud and kubectl authenticate themselves), or check it works without printing it (gh auth status). If the command only mentions it in text (a PR body or commit message), write the text to a file and pass it with gh pr create --body-file or git commit -F." >&2; exit 2
 }
+# push_guard <command>: block history-rewriting or remote-deleting pushes: --force, --force-with-lease, --mirror, --prune,
+# --delete / -d, a short-flag cluster holding f or d (-f, -uf), a +refspec or an empty-source :ref (delete). Judged per simple
+# command (split on ; & | ( ) and newlines) after git's own global options (-C dir, -c k=v, --git-dir x, ...) and wrappers
+# (sudo, env, command, time) are skipped. A plain git push, git push -u origin branch and git push origin HEAD:refs/heads/x pass.
+push_guard() {
+  local seg w
+  while IFS= read -r seg; do
+    case "$seg" in *git*) ;; *) continue;; esac   # cheap skip: no git word
+    # remaining quotes and backslashes are dropped ("push", pu\sh, \+main)
+    seg=${seg//[\"\'\\]/}
+    case "${seg# }" in echo\ *|printf\ *) continue;; esac   # text that only mentions a push
+    set -f; set -- $seg; set +f
+    while [ $# -gt 0 ]; do   # every git word in the segment (sudo -u git git push ...), not only the first
+      w=${1##*/}; shift
+      [ "$w" = git ] && push_guard_args "$@"
+    done
+  done <<EOF
+$(printf '%s\n' "$1" | sed -E -e 's/"[^"]* [^"]*"/Q/g' -e "s/'[^']* [^']*'/Q/g" | tr ';&|()`' '\n\n\n\n\n\n')
+EOF
+}
+# push_guard_args <words after git>: exits 2 when the git command is a dangerous push
+push_guard_args() {
+  local a n w bad=""
+  while [ $# -gt 0 ]; do   # git global options
+    case "$1" in
+      -c) shift; case "${1:-}" in *mirror*|*push*|*alias*|*force*) bad="-c $1";; esac; shift;;
+      -C|--git-dir|--work-tree|--namespace|--exec-path|--config-env) shift; shift;;
+      -*) shift;;
+      *) break;;
+    esac
+  done
+  [ "${1:-}" = push ] || [ -n "$bad" ] || return 0
+  [ "${1:-}" = push ] && shift
+  for a in "$@"; do
+    [ -n "$bad" ] && break
+    case "$a" in
+      --) ;;
+      --*) w=${a#--}; w=${w%%=*}   # long options may be abbreviated (--mirr, --del, --force-w): any prefix of the dangerous ones
+        if [ -n "$w" ]; then for n in force force-with-lease force-if-includes mirror prune delete; do case "$n" in "$w"*) bad=$a;; esac; done; fi;;
+      -*) case "${a#-}" in *[fd]*) bad=$a;; esac;;
+      +*|:?*) bad=$a;;
+    esac
+  done
+  if [ -n "$bad" ]; then
+    echo "Blocked: git push with '$bad' rewrites or deletes remote history. Push normally (git push -u origin <branch>); if a force or delete is truly needed, the user must run it themselves. If the command only mentions it in text (a commit message or PR body), write the text to a file and use git commit -F or gh pr create --body-file." >&2; exit 2
+  fi
+}
 # Bash: best-effort scan of the command's words for secret files (cat .env, echo > .env, source .env,
 # grep K path/.env, cp ~/.ssh/id_rsa x, anything under ~/.config/gcloud even when @ splits the word). Not a sandbox: variables, globs and scripts can still reach files.
 cmd=$(printf '%s' "$in" | jq -r '.tool_input.command // empty')
@@ -177,6 +224,7 @@ if [ -n "$cmd" ]; then
   done
   set +f
   env_dump "$cmd"
+  push_guard "$cmd"
 fi
 body=$(printf '%s' "$in" | jq -r '[.tool_input.content, .tool_input.new_string, .tool_input.new_source, (.tool_input.edits[]?.new_string)] | map(select(. != null)) | join("\n")')
 if printf '%s' "$body" | grep -Eq '(AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|(^|[^A-Za-z0-9_])ya29\.[0-9A-Za-z_-]{40,}|npm_[A-Za-z0-9]{36}|glpat-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|(sk|rk)_live_[A-Za-z0-9]{16,}|(^|[^A-Za-z0-9_])hf_[A-Za-z0-9]{34,}|-----BEGIN ([A-Z]+ )*PRIVATE KEY( BLOCK)?-----|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|xox[baprs]-[A-Za-z0-9-]{10,}|(^|[^A-Za-z0-9])sk-(ant-|proj-)?[A-Za-z0-9_-]{32,}'; then

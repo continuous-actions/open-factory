@@ -192,4 +192,78 @@ mk glob; printf '[project]\nname="x"\n' > "$T/glob/pyproject.toml"; mkdir -p "$T
 [ ! -e "$T/py2/.eslintignore" ] && ok "python: no .eslintignore" || bad "python: no .eslintignore"
 bash "$k/install.sh" --tool all "$T/py2" > "$T/out" 2>&1
 grep -q 'T3' "$T/out" && grep -q 'OPEN_FACTORY_AUDIT=1' "$T/out" && grep -q 'not a security boundary' "$T/out" && ok "banner: stack.conf T3, audit opt-in, guard caveat" || bad "banner: stack.conf T3, audit opt-in, guard caveat"
+
+# non-Claude adapter: secret and local-data lines are written whatever the tool
+mk cx; inst --tool codex "$T/cx"
+cxok=1; for g in .env '.env.*' '!.env.example' .open-factory/audit/ .factory/lanes/ .factory/runs/; do grep -qxF "$g" "$T/cx/.gitignore" || cxok=0; done
+{ [ "$cxok" = 1 ] && ! grep -qxF '.claude/settings.local.json' "$T/cx/.gitignore"; } && ok "codex: .gitignore has secret/local-data lines, not the Claude-only one" || bad "codex: .gitignore lines"
+grep -qF '"gitignore": "created"' "$T/cx/.open-factory/manifest.json" && ok "codex: manifest records created" || bad "codex: manifest records created"
+bash "$k/install.sh" --uninstall "$T/cx" >/dev/null 2>&1
+[ ! -e "$T/cx/.gitignore" ] && ok "codex: uninstall removes the created .gitignore" || bad "codex: uninstall removes the created .gitignore"
+
+# lane folders are ignored by legacy eslintrc (installer) and the flat-config note; test runners get a note; uninstall removes them
+mk ln; echo '{"devDependencies":{"eslint":"^8"}}' > "$T/ln/package.json"; inst --tool claude "$T/ln"
+{ grep -qxF '.factory/lanes/' "$T/ln/.eslintignore" && grep -qxF '.factory/runs/' "$T/ln/.eslintignore"; } && ok "eslintrc: lanes/runs in .eslintignore" || bad "eslintrc: lanes/runs in .eslintignore"
+grep -q "exclude: \['.factory/\*\*'\]" "$T/out" && ok "note: vitest/jest/tsconfig exclude" || bad "note: vitest/jest/tsconfig exclude"
+bash "$k/install.sh" --uninstall "$T/ln" >/dev/null 2>&1
+[ ! -e "$T/ln/.eslintignore" ] && ok "eslintrc: lanes/runs lines removed on uninstall" || bad "eslintrc: lanes/runs lines removed on uninstall"
+mk lf; echo '{}' > "$T/lf/package.json"; : > "$T/lf/eslint.config.js"; inst --tool claude "$T/lf"
+grep -q 'flat config.*\.factory/lanes/' "$T/out" && ok "flat config note names lanes" || bad "flat config note names lanes"
+
+# Rust: target/ is ignored (anchored at a root Cargo.toml), skipped when tracked or already ignored
+mk rs; printf '[package]\nname="x"\n' > "$T/rs/Cargo.toml"; inst --tool claude "$T/rs"
+grep -qxF '/target/' "$T/rs/.gitignore" && ok "rust: /target/ ignored" || bad "rust: /target/ ignored"
+inst --tool claude "$T/rs"; [ "$(grep -c 'target/' "$T/rs/.gitignore")" = 1 ] && ok "rust: target/ idempotent" || bad "rust: target/ idempotent"
+mk rs2; printf '[package]\nname="x"\n' > "$T/rs2/Cargo.toml"; mkdir "$T/rs2/target"; echo x > "$T/rs2/target/a"; git -C "$T/rs2" add -f target; inst --tool claude "$T/rs2"
+{ ! grep -qxF '/target/' "$T/rs2/.gitignore" && grep -q 'not ignoring target/' "$T/out"; } && ok "rust: tracked target/ not ignored" || bad "rust: tracked target/ not ignored"
+grep -q 'git rm -r --cached' "$T/out" && bad "rust: tracked-but-not-ignored target/ must not get an untrack hint" || ok "rust: no untrack hint for a target/ the kit did not ignore"
+mk rs3; printf 'target/\n' > "$T/rs3/.gitignore"; printf '[package]\nname="x"\n' > "$T/rs3/Cargo.toml"; inst --tool claude "$T/rs3"
+[ "$(grep -c 'target/' "$T/rs3/.gitignore")" = 1 ] && ok "rust: user's target/ not duplicated" || bad "rust: user's target/ not duplicated"
+
+# tracked files the kit ignores: one-line git rm --cached suggestion, nothing is changed
+mk tr; echo '{}' > "$T/tr/package.json"; mkdir -p "$T/tr/node_modules" "$T/tr/pkg/__pycache__"; echo x > "$T/tr/node_modules/a.js"; echo x > "$T/tr/pkg/__pycache__/m.pyc"
+git -C "$T/tr" add -f node_modules pkg; inst --tool claude "$T/tr"
+[ "$(grep -c 'git rm -r --cached' "$T/out")" = 1 ] && grep 'git rm -r --cached' "$T/out" | grep -q 'node_modules' && grep 'git rm -r --cached' "$T/out" | grep -q 'pyc' && ok "tracked: one-line git rm --cached hint" || bad "tracked: hint"
+[ -n "$(git -C "$T/tr" ls-files node_modules)" ] && ok "tracked: installer did not untrack" || bad "tracked: installer untracked files"
+mk cl; echo '{}' > "$T/cl/package.json"; inst --tool claude "$T/cl"; grep -q 'git rm -r --cached' "$T/out" && bad "tracked: hint without tracked files" || ok "tracked: no hint when clean"
+
+# uninstall then reinstall is idempotent, also while local data keeps lines in .gitignore
+for t in claude codex; do
+  mk ri; echo '{}' > "$T/ri/package.json"; inst --tool $t "$T/ri"
+  cp "$T/ri/.open-factory/manifest.json" "$T/m1"; cp "$T/ri/.gitignore" "$T/g1"
+  mkdir -p "$T/ri/.factory/runs" "$T/ri/.open-factory/audit"
+  bash "$k/install.sh" --uninstall "$T/ri" >/dev/null 2>&1; inst --tool $t "$T/ri"
+  { cmp -s "$T/m1" "$T/ri/.open-factory/manifest.json" && [ "$(LC_ALL=C sort "$T/g1")" = "$(LC_ALL=C sort "$T/ri/.gitignore")" ]; } && ok "reinstall after uninstall restores the same manifest and ignore lines (line order may differ) ($t)" || bad "reinstall after uninstall differs ($t)"
+  bash "$k/install.sh" --uninstall "$T/ri" >/dev/null 2>&1; rmdir "$T/ri/.factory/runs" "$T/ri/.open-factory/audit" 2>/dev/null
+  bash "$k/install.sh" --uninstall "$T/ri" >/dev/null 2>&1
+done
+mk ri2; echo '{}' > "$T/ri2/package.json"; printf 'node_modules/\n' > "$T/ri2/.gitignore"; mkdir "$T/ri2/node_modules"; inst --tool claude "$T/ri2"
+m="$T/ri2/.open-factory/manifest.json"
+{ grep -qF '"gitignore": "appended"' "$m" && ! grep -qF '"node_modules/"' "$m"; } && ok "user's own node_modules/ line is not recorded as the kit's" || bad "user-owned kit-like line recorded"
+# the user's file is never truncated or rewritten: node_modules/ + dist/ keeps dist/, also through install, rm node_modules, uninstall
+mk ud; echo '{}' > "$T/ud/package.json"; printf 'node_modules/\ndist/\n' > "$T/ud/.gitignore"; mkdir "$T/ud/node_modules"; inst --tool claude "$T/ud"
+grep -qxF 'dist/' "$T/ud/.gitignore" && grep -qxF 'node_modules/' "$T/ud/.gitignore" && ok "gitignore: user's node_modules/ + dist/ both kept" || bad "gitignore: user's lines lost"
+rm -r "$T/ud/node_modules"; bash "$k/install.sh" --uninstall "$T/ud" >/dev/null 2>&1
+{ [ -f "$T/ud/.gitignore" ] && grep -qxF 'dist/' "$T/ud/.gitignore" && grep -qxF 'node_modules/' "$T/ud/.gitignore" && ! grep -qxF '.env' "$T/ud/.gitignore"; } && ok "gitignore: uninstall leaves the user's file (their lines, no kit lines)" || bad "gitignore: uninstall damaged the user's file"
+# kit-made node_modules/ kept by uninstall: reinstall keeps the same state, a later uninstall removes the line and the file
+mk km; echo '{}' > "$T/km/package.json"; inst --tool claude "$T/km"; mkdir "$T/km/node_modules"
+bash "$k/install.sh" --uninstall "$T/km" >/dev/null 2>&1; [ -f "$T/km/.open-factory/manifest.json" ] && ok "uninstall leaves a stub manifest for kept lines" || bad "no stub manifest"
+inst --tool claude "$T/km"; m="$T/km/.open-factory/manifest.json"
+{ grep -qF '"gitignore": "created"' "$m" && grep -qF '"node_modules/"' "$m"; } && ok "reinstall restores created state and node_modules/ ownership from the stub" || bad "reinstall lost kit ownership"
+rmdir "$T/km/node_modules"; bash "$k/install.sh" --uninstall "$T/km" >/dev/null 2>&1
+{ [ ! -e "$T/km/.gitignore" ] && [ ! -e "$T/km/.open-factory" ]; } && ok "later uninstall removes the kept line, the file and the stub" || bad "later uninstall left files"
+# a user's target/ or /target stays as written and is not duplicated
+mk ut; printf '[package]\nname="x"\n' > "$T/ut/Cargo.toml"; printf 'target/\n' > "$T/ut/.gitignore"; inst --tool claude "$T/ut"
+{ grep -qxF 'target/' "$T/ut/.gitignore" && ! grep -qxF '/target/' "$T/ut/.gitignore"; } && ok "rust: user's target/ stays as written" || bad "rust: user's target/ rewritten"
+mk ut2; printf '[package]\nname="x"\n' > "$T/ut2/Cargo.toml"; printf '/target\n' > "$T/ut2/.gitignore"; inst --tool claude "$T/ut2"
+{ grep -qxF '/target' "$T/ut2/.gitignore" && ! grep -qxF '/target/' "$T/ut2/.gitignore"; } && ok "rust: /target (cargo new) counts as ignoring target" || bad "rust: /target not recognised"
+# nested Cargo.toml only: no unanchored target/ that could hide source folders
+mk nt; mkdir -p "$T/nt/tools/gen"; printf '[package]\nname="x"\n' > "$T/nt/tools/gen/Cargo.toml"; inst --tool claude "$T/nt"
+! grep -qE '^/?target/?$' "$T/nt/.gitignore" && ok "rust: nested Cargo.toml adds no unanchored target/" || bad "rust: nested Cargo.toml added target/"
+# the untrack hint never prints repo file names or expands globs
+mk hi; echo '{}' > "$T/hi/package.json"; mkdir -p "$T/hi/a"; : > "$T/hi/a/x.pyc"; : > "$T/hi/safe.pyc;touch PWNED"; : > "$T/hi/a.pyc"; git -C "$T/hi" add -f . >/dev/null 2>&1
+( cd "$T/hi" && bash "$k/install.sh" --tool claude "$T/hi" ) > "$T/out" 2>&1
+h=$(grep 'git rm -r --cached' "$T/out")
+case "$h" in *"':(glob)**/*.pyc'"*) ok "hint: fixed glob pathspec";; *) bad "hint: fixed glob pathspec";; esac
+case "$h" in *PWNED*|*a.pyc*|*x.pyc*) bad "hint prints repo file names";; *) ok "hint prints no repo file names";; esac
 exit $fail

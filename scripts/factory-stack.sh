@@ -254,7 +254,7 @@ done
 # Markdown-only repo (a knowledge base or docs): nothing else detected (counting rows hidden by --no-rust and stack.conf rows),
 # no Cargo.toml, no manifest or source file at any depth (the kit's own files do not count), the kit's docs checker is installed
 # and .md files exist
-if [ "${#nm[@]}" -eq 0 ] && [ "$norust" = 0 -o ! -e Cargo.toml ] && mfok scripts/factory-docs.sh; then
+if [ "${#nm[@]}" -eq 0 ] && { [ "$norust" = 0 ] || [ ! -e Cargo.toml ]; } && mfok scripts/factory-docs.sh; then
   skipd='-name .git -o -name node_modules -o -name vendor -o -name target -o -name .venv -o -name dist -o -name build -o -name .claude -o -name .agents -o -name .codex -o -name .cursor -o -name .gemini -o -name .factory -o -name .open-factory -o -name .github'
   kitx=''; for k in factory-memory.py factory-insights.py factory-skills.py factory-trace-eval.py factory-ui-capture.mjs factory-check.sh pr-guard-paths.sh risk-tier.sh audit-report.sh audit-seal.sh audit-export.sh factory-scan.sh reviewer-trust.sh factory-stack.sh factory-allowlist.sh factory-docs.sh factory-lanes.sh factory-run.sh safe-merge.sh factory-publish.sh; do kitx="$kitx ! -path ./scripts/$k"; done   # the kit's own files do not count as the repo's source
   # shellcheck disable=SC2086

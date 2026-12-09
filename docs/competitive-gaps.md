@@ -130,6 +130,6 @@ Round 4 blockers 1 to 5, 7 and 8 were confirmed fixed by the personas. Scores ar
 6. No PR-triggered gate workflow for adopters (1). Fixed after round 5: copy-and-edit template at docs/templates/factory-gate.yml (not auto-installed).
 7. `audit-report.sh` did not mention a broken hash chain unless `--verify` was passed (1). Fixed in this round: every report now verifies the chain and exits 3 when it is broken.
 8. A fresh pnpm project fails the gate because `node_modules` is missing, and nothing offers to install (1). Open.
-9. Non-code work: no document, support or spreadsheet agents, and the connector guard misses `move-pages` and `run_action`-style tools (1). Open (see the roadmap).
+9. Non-code work: no document, support or spreadsheet agents, and the connector guard misses `move-pages` tools (1). Fixed after round 5: `move`, `restore`, `execute` and `run_action` names are blocked. Rest open (see the roadmap).
 10. Never run against a live model: every persona's "only if". Open and not provable from this environment.
 

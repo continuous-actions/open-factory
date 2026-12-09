@@ -583,6 +583,33 @@ newrepo; STUB_MODE=cursorcommit run "x" --tool cursor --plan-first >"$T/o.txt" 2
 newrepo; run "x" --tool cursor 2>&1 >/dev/null | grep -q 'no sandbox'; check $? "cursor run warns that there is no sandbox (--force runs commands unprompted)"
 run "x" --tool nope >/dev/null 2>&1; [ $? = 2 ]; check $? "unknown tool still refused"
 
+# --- final report kept; Harness problems section copied into the record
+cat > "$T/bin/claude" <<'STUB4'
+#!/usr/bin/env bash
+cat > "$STUB_DIR/claude.stdin"; printf '%s' '{"type":"result","result":"Done.\n\n## Harness problems\n- gh api is slow\n- missing token for X\n\n## Next\nnothing","total_cost_usd":0.1,"num_turns":2,"usage":{"input_tokens":10,"output_tokens":5}}'
+STUB4
+newrepo; run "x" --tool claude >/dev/null 2>&1; rc=$?
+R=$(ls "$T/repo/.factory/runs/"*.json | head -1)
+[ $rc = 0 ] && jq -e '.harness_problems == ["gh api is slow","missing token for X"]' "$R" >/dev/null && grep -q "Harness problems" "${R%.json}.report.md"; check $? "run keeps the final report and records its Harness problems lines"
+# placeholder, non-list text and the next bold label are not problems; secrets are redacted in the kept report
+cat > "$T/bin/claude" <<'STUB5'
+#!/usr/bin/env bash
+cat > "$STUB_DIR/claude.stdin"; printf '%s' '{"type":"result","result":"## Harness problems\r\n- None.\r\n- real one ghp_abcdefghijklmnopqrstuvwxyz0123\r\n\r\n**Verification**\r\n- cargo test: PASS","total_cost_usd":0.1,"num_turns":2,"usage":{"input_tokens":10,"output_tokens":5}}'
+STUB5
+newrepo; run "x" --tool claude >/dev/null 2>&1; R=$(ls "$T/repo/.factory/runs/"*.json | head -1)
+jq -e '.harness_problems == ["real one ghp_abcdefghijklmnopqrstuvwxyz0123"]' "$R" >/dev/null && ! grep -q ghp_ "${R%.json}.report.md" && grep -q redacted "${R%.json}.report.md"; check $? "harness extraction: list items only, placeholders and later sections dropped, report redacted"
+sed -i 's/## Harness problems/## Other/' "$T/bin/claude"
+newrepo; run "x" --tool claude >/dev/null 2>&1; R=$(ls "$T/repo/.factory/runs/"*.json | head -1)
+jq -e '.harness_problems == []' "$R" >/dev/null; check $? "no Harness problems section: empty list"
+newrepo; run "x" --tool claude --plan-first >/dev/null 2>&1; R=$(ls "$T/repo/.factory/runs/"*.json | head -1)
+[ -z "$(ls "$T/repo/.factory/runs/" | grep '\.report\.md$')" ]; check $? "plan pass writes no report file"
+newrepo; run "x" --tool claude --dry-run 2>&1 | grep -qE 'git add -A|git add \.'; [ $? != 0 ]; check $? "claude allow list has no blanket git add -A / git add ."
+# restore the claude stub
+cat > "$T/bin/claude" <<'STUB3'
+#!/usr/bin/env bash
+cat > "$STUB_DIR/claude.stdin"; printf '%s' '{"type":"result","result":"PLAN: touch a.txt","total_cost_usd":0.25,"num_turns":4,"usage":{"input_tokens":100,"output_tokens":50}}'
+STUB3
+
 # --- --usage-total: read-only report over records
 newrepo; mkdir -p "$T/repo/.factory/runs"
 echo '{"id":"a","tool":"claude","started":"2026-01-02T00:00:00Z","usage_passes":[{"tokens":100,"cost_usd":0.5,"turns":3},{"tokens":null,"cost_usd":null,"turns":null}]}' > "$T/repo/.factory/runs/a.json"

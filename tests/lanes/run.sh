@@ -1312,5 +1312,53 @@ echo new > "$R/.factory/lanes/a/a/n.txt"; git -C "$R/.factory/lanes/a" add -A; g
 lc "$R" run --tool claude --dry-run >"$T/out" 2>&1
 grep -q "python project without uv.lock" "$T/out" && grep -q "uv sync --frozen" "$T/out" && grep -q "bash .factory/lanes-setup.sh" "$T/out" && ok "python without uv.lock: the note says what to pass" || bad "python note" "$(tr '\n' '|' <"$T/out")"
 
+# ---- failing gate: always refuses, names the failing check, and no flag accepts it ----
+cat > "$T/check-stub2.sh" <<'STUB'
+#!/usr/bin/env bash
+# STUB2_ALL="n1 n2": these checks fail in every tree
+rc=0
+echo "== stacks (3 check(s))"
+for n in ${STUB2_ALL:-}; do
+  echo "== python: $n  [runner: $n from PATH (x)]" >&2
+  printf 'output one of %s\n' "$n" >&2; echo "output two of $n" >&2
+  printf 'ctl \033[31mred\033[0m\n' >&2
+  echo "FAIL: $n exited 3" >&2; rc=1
+done
+[ "$rc" -eq 0 ] && echo "factory-check: ok" || echo "factory-check: FAILED" >&2
+exit "$rc"
+STUB
+b2repo() {
+  local r; r=$(newrepo "$1"); cp "$T/check-stub2.sh" "$r/scripts/factory-check.sh"
+  [ -z "${2:-}" ] || git -C "$r" remote add origin "$2"
+  git -C "$r" add -A; git -C "$r" commit -qm stub2
+  lc "$r" start "$(m "$1" $'alpha: a/\nbeta: b/')" >/dev/null 2>&1
+  for l in alpha beta; do d=a; [ "$l" = beta ] && d=b; echo "$l" > "$r/.factory/lanes/$l/$d/n-$l.txt"; git -C "$r/.factory/lanes/$l" add -A; git -C "$r/.factory/lanes/$l" commit -qm "$l"; done
+  echo "$r"
+}
+R=$(b2repo bl1)
+STUB2_ALL="python-mypy" lc "$R" merge >"$T/out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'failing check python-mypy (exit 3)' "$T/out" && grep -q 'output one of python-mypy' "$T/out" && grep -qE 'log: .*alpha.check.log' "$T/out" && grep -q 'always refuses' "$T/out" && ! grep -q 'did not break' "$T/out" && ok "failing gate refuses and names the failing check, lines and log" || bad "refusal names check" "$(tr '\n' '|' <"$T/out")"
+! grep -q "$(printf '\033')" "$T/out" && ok "control characters stripped from the printed excerpt" || bad "control chars stripped"
+[ "$(git -C "$R" worktree list | wc -l | tr -d ' ')" = 3 ] && ok "gate tree removed" || bad "gate tree removed" "$(git -C "$R" worktree list | tr '\n' '|')"
+lc "$R" merge --allow-baseline-failures >"$T/out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] && grep -qi 'usage' "$T/out" && ok "merge: --allow-baseline-failures is a usage error" || bad "merge flag removed" "$(tr '\n' '|' <"$T/out")"
+lc "$R" publish --allow-baseline-failures >"$T/out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] && grep -qi 'usage' "$T/out" && ok "publish: --allow-baseline-failures is a usage error" || bad "publish flag removed" "$(tr '\n' '|' <"$T/out")"
+git init -q --bare "$T/bl5-origin.git"; R=$(b2repo bl5 "$T/bl5-origin.git")
+STUB2_ALL="go-test" lc "$R" publish >"$T/out" 2>&1
+grep -q 'failing check go-test (exit 3)' "$T/out" && ok "publish names the failing check too" || bad "publish names check" "$(tr '\n' '|' <"$T/out")"
+R=$(newrepo bl6); lc "$R" start "$(m bl6 $'base: a/')" >"$T/out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] && grep -q "reserved" "$T/out" && ok "a lane named base is refused" || bad "base reserved" "$(tr '\n' '|' <"$T/out")"
+
+# ---- init skips generated and vendored dirs; check says it is the light check ----
+R=$(newrepo gi1); mkdir -p "$R/dist" "$R/node_modules/x" "$R/src" "$R/vendor" "$R/pkgs/build" "$R/pkgs/one" "$R/pkgs/two"
+for f in dist/a.js node_modules/x/i.js src/s.js vendor/v.go pkgs/build/b.js pkgs/one/o.js pkgs/two/t.js root.js; do echo x > "$R/$f"; done
+git -C "$R" add -A; git -C "$R" commit -qm gen
+lc "$R" init - >"$T/out" 2>&1
+! grep -qE '^(dist|node_modules|vendor|build)[a-z0-9-]*:' "$T/out" && ! grep -qE '(dist|node_modules|vendor|pkgs/build)/' "$T/out" && grep -q 'src' "$T/out" && ok "init leaves generated and vendored dirs out of the default lanes" || bad "init generated dirs" "$(tr '\n' '|' <"$T/out")"
+R=$(newrepo ck1); lc "$R" start "$(m ck1 $'alpha: a/\nbeta: b/')" >/dev/null 2>&1
+lc "$R" check >"$T/out" 2>&1
+grep -q '^check OK (light check' "$T/out" && grep -q 'merge and publish run the full gate' "$T/out" && ok "check says it is the light check" || bad "check light note" "$(tr '\n' '|' <"$T/out")"
+
 [ "$fail" -eq 0 ] && echo "all lanes tests passed"
 exit "$fail"

@@ -628,7 +628,7 @@ cmd_start() {
   echo "started run $RUN from $base (plan $plan; merge goes to branch lanes/$plan)"
   # lane worktrees live under .factory/lanes inside the repo: project tools that scan the tree see them
   if g ls-files -z 2>/dev/null | tr '\0' '\n' | grep -Eq '(^|/)(package\.json|tsconfig[^/]*\.json|vitest\.config\.[^/]*|vite\.config\.[^/]*|jest\.config\.[^/]*|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'; then
-    echo "WARN JS/TS tooling detected (package.json, tsconfig, vitest, jest or eslint): exclude .factory/** in your lint/test config while lanes exist (see docs/parallel-lanes.md)"
+    echo "WARN JS/TS tooling detected (package.json, tsconfig, vitest, jest or eslint): exclude .factory/** in your lint/test config while lanes exist (lane worktrees live there)"
   fi
 }
 
@@ -1835,8 +1835,9 @@ cmd_init() {
   fi
   rm -f "$tmp"
   echo "wrote $out: ${#LN[@]} lane(s): ${LN[*]}"
-  case $out in "$TOP"/*) echo "note: $out is inside the repo; start needs a clean main checkout, so move or ignore it" ;; esac
-  echo "next: edit it, add lane.task lines, then: bash scripts/factory-lanes.sh plan '$out' && bash scripts/factory-lanes.sh start '$out'"
+  case $out in "$TOP"/*) echo "note: $out is inside the repo but git-ignored, so start does not count it as a change; keep it ignored" ;; esac
+  local qo; qo=$(printf '%q' "$out")
+  echo "next: edit it, add lane.task lines, then: bash scripts/factory-lanes.sh plan $qo && bash scripts/factory-lanes.sh start $qo"
 }
 
 PIDS=(); STATE=(); TASKSHA=(); INTR=0; SIG=""; RERUN_LANE=""; RERUN_YES=0

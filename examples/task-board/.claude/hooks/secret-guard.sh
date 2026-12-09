@@ -286,20 +286,43 @@ GGEOF
 }
 # secret_path <path>: 0 when the path names a secret file by the same matchers as the file tools: .env* (not
 # .example/.sample/.template), private keys (*.pem *.key ... but not *.pub.pem, *.crt, CA bundles), id_rsa and the credential files.
+# Only exit status 2 (a deny) from check_path / key_guard is a hit: ordinary config such as a project .npmrc returns 1 there.
 secret_path() {
-  ( check_path "$1" ) >/dev/null 2>&1 && ( key_guard "$1" ) >/dev/null 2>&1 && return 1
-  return 0
+  local rc
+  ( check_path "$1" ) >/dev/null 2>&1; rc=$?; [ "$rc" = 2 ] && return 0
+  ( key_guard "$1" ) >/dev/null 2>&1; rc=$?; [ "$rc" = 2 ] && return 0
+  return 1
 }
-# commit_guard <command>: block `git commit` (also -a/-am/--amend) while the index, or with -a the tracked changes, holds a secret-shaped
-# path, and `git add -f/--force` of one (an ignored .env is otherwise never staged). Judged per simple command like push_guard. Reads only
-# path names (`git diff --cached --name-only -z`), never contents. A git error (not a repository, ...) allows: git itself then fails too.
+# cg_resolve <base dir> <word>: prints the absolute directory <word> names from <base>, or fails (unset $VAR, quoted spaces, missing dir).
+cg_resolve() {
+  local d=$2
+  case "$d" in '~') d=${HOME:-};; '~/'*) d=${HOME:-}/${d#\~/};; esac
+  case "$d" in ''|*'$'*) return 1;; esac
+  ( cd "$1" 2>/dev/null && cd -- "$d" 2>/dev/null && pwd -P )
+}
+# commit_guard <command>: block `git commit` (also -a/-am/--amend, a pathspec) while the index, the tracked changes a commit would take
+# (-a, a pathspec) or, when the same command also stages (git add/rm/mv/stash/checkout/restore/switch), the untracked-not-ignored and
+# modified paths hold a secret-shaped path (with add -f also the ignored ones), and `git add -f/--force` of one (an ignored .env is
+# otherwise never staged). The repository is the payload cwd, moved by `cd DIR` and `git -C DIR` words (an unresolvable DIR falls back
+# to the cwd). Judged per simple command like push_guard. Reads only path names (git diff/ls-files -z), never contents. A git error
+# (not a repository, ...) allows: git itself then fails too. Not covered: git aliases from config files (only `-c alias.x=commit` is
+# seen), paths staged by an earlier tool call that are then changed again by a script, secrets inside ordinary files.
 commit_guard() {
-  local seg w
+  local seg w pcwd i top
+  CG_BROAD=0; CG_FORCE=0; CG_NAMED=""; CG_B=(); CG_A=(); CG_P=()
+  pcwd=$(printf '%s' "$in" | jq -r '.cwd // empty' 2>/dev/null)
+  { [ -n "$pcwd" ] && [ -d "$pcwd" ]; } || pcwd=.
+  CG_CUR=$pcwd
   while IFS= read -r seg; do
-    case "$seg" in *git*) ;; *) continue;; esac
+    case "$seg" in *git*|*cd*|*pushd*) ;; *) continue;; esac
     seg=${seg//[\"\'\\]/}
     case "${seg# }" in echo\ *|printf\ *) continue;; esac
     set -f; set -- $seg; set +f
+    case "${1:-}" in cd|pushd)
+      shift; while [ $# -gt 0 ]; do case "$1" in -*) shift;; *) break;; esac; done
+      if [ -n "${1:-}" ] && w=$(cg_resolve "$CG_CUR" "$1"); then CG_CUR=$w; fi
+      continue;;
+    esac
     while [ $# -gt 0 ]; do
       w=${1##*/}; shift
       [ "$w" = git ] && commit_guard_args "$@"
@@ -307,38 +330,98 @@ commit_guard() {
   done <<CGEOF
 $(printf '%s\n' "$1" | sed -E -e 's/"[^"]* [^"]*"/Q/g' -e "s/'[^']* [^']*'/Q/g" | tr ';&|()`' '\n\n\n\n\n\n')
 CGEOF
+  [ "${#CG_B[@]}" -gt 0 ] || return 0
+  if [ -n "$CG_NAMED" ]; then
+    rule=git-add-secret; echo "Blocked: git add of a secret-shaped path ($CG_NAMED) in the same command as git commit; .env files, private keys and credential files must not be committed. The user must handle them themselves." >&2; exit 2
+  fi
+  i=0; while [ "$i" -lt "${#CG_B[@]}" ]; do cg_scan "${CG_B[$i]}" "${CG_A[$i]}" "${CG_P[$i]}"; i=$((i+1)); done
+}
+# cg_scan <dir> <all 0|1> <pathspec words, newline separated, or empty>: exits 2 when a secret-shaped path would be committed
+cg_scan() {
+  local base=$1 all=$2 ps=$3 nl f hit="" top w
+  local -a g pa
+  g=(git -c core.hooksPath=/dev/null -c core.fsmonitor= -c diff.relative=false -C "$base")
+  nl=$(mktemp "${TMPDIR:-/tmp}/secret-guard.XXXXXX" 2>/dev/null) || return 0
+  pa=()
+  if [ -n "$ps" ]; then
+    set -f; local IFS=$'\n'; for w in $ps; do pa+=("$w"); done; unset IFS; set +f
+    for w in ${pa[@]+"${pa[@]}"}; do [ "$w" = Q ] && { pa=(); break; }; done
+  fi
+  {
+    "${g[@]}" diff --cached --name-only -z --diff-filter=d --no-renames 2>/dev/null
+    if [ "$all" = 1 ] || [ "$CG_BROAD" = 1 ] || [ -n "$ps" ]; then
+      if [ "$all" = 1 ] || [ "$CG_BROAD" = 1 ] || [ "${#pa[@]}" = 0 ]; then "${g[@]}" diff --name-only -z --diff-filter=d --no-renames 2>/dev/null
+      else "${g[@]}" diff --name-only -z --diff-filter=d --no-renames -- "${pa[@]}" 2>/dev/null; fi
+    fi
+    if [ "$CG_BROAD" = 1 ]; then
+      top=$("${g[@]}" rev-parse --show-toplevel 2>/dev/null); [ -n "$top" ] || top=$base
+      "${g[@]}" -C "$top" ls-files -z --others --exclude-standard 2>/dev/null
+      [ "$CG_FORCE" = 0 ] || "${g[@]}" -C "$top" ls-files -z --others --ignored --exclude-standard 2>/dev/null
+    fi
+  } | tr '[:upper:]' '[:lower:]' > "$nl"   # lower-cased once; the matchers lower-case again, which is cheap on the few that pass the filter
+  while IFS= read -r -d '' f; do
+    # pure-bash pre-filter (a superset of what secret_path can match): thousands of ordinary paths never fork
+    case "$f" in
+      *.env|*.env.*|.env*|*/.env*|*envrc|*id_rsa|*id_dsa|*id_ecdsa|*id_ed25519|*.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.p8|*.ppk|\
+      .ssh|.ssh/*|*/.ssh|*/.ssh/*|*/.aws/*|*/.kube/*|*/.docker/*|.aws/*|.kube/*|.docker/*|*.netrc|*.pgpass|*.git-credentials|*gradle.properties|*.pypirc|*.npmrc|\
+      *gcloud*|*/proc/*|*environ) ;;
+      *) continue;;
+    esac
+    if secret_path "$f"; then hit=$f; break; fi
+  done < "$nl"
+  rm -f "$nl"
+  if [ -n "$hit" ]; then rule=git-commit-secret; echo "Blocked: git commit would include a secret-shaped path ($hit: .env, private key or credential file). Unstage it (git restore --staged -- <path>) and add it to .gitignore; the user must handle such files themselves. Contents were not read." >&2; exit 2; fi
 }
 commit_guard_args() {
-  local a dir="" sub="" all=0 force=0 f hit="" nl
-  local -a cmd
+  local a c ch dir=$CG_CUR sub="" alias_n="" alias_v="" all=0 force=0 broad=0 ps="" skip=0 dd=0 w n r
   while [ $# -gt 0 ]; do   # git global options
     case "$1" in
-      -C) dir=${2:-}; shift; shift;;
-      -c|--git-dir|--work-tree|--namespace|--exec-path|--config-env) shift; shift;;
+      -C) if [ -n "${2:-}" ] && r=$(cg_resolve "$dir" "$2"); then dir=$r; fi; shift; [ $# -gt 0 ] && shift;;
+      -c) case "${2:-}" in alias.*=*) alias_n=${2#alias.}; alias_v=${alias_n#*=}; alias_n=${alias_n%%=*};; esac; shift; [ $# -gt 0 ] && shift;;
+      --git-dir|--work-tree|--namespace|--exec-path|--config-env) shift; [ $# -gt 0 ] && shift;;
       -*) shift;;
       *) break;;
     esac
   done
   sub=${1:-}; [ -n "$sub" ] && shift
+  if [ -n "$alias_n" ] && [ "$sub" = "$alias_n" ]; then case "$alias_v" in commit|commit\ *|'!git commit'*) sub=commit;; esac; fi
   case "$sub" in
     add)
-      for a in "$@"; do case "$a" in --force) force=1;; --*) ;; -*) case "${a#-}" in *f*) force=1;; esac;; esac; done
-      [ "$force" = 1 ] || return 0
+      for a in "$@"; do
+        case "$a" in
+          --) ;;
+          --*) w=${a#--}; w=${w%%=*}   # long options may be abbreviated (--forc)
+            if [ -n "$w" ]; then
+              case force in "$w"*) force=1;; esac
+              case all in "$w"*) broad=1;; esac
+              case update in "$w"*) broad=1;; esac
+            fi;;
+          -*) case "${a#-}" in *f*) force=1;; esac; case "${a#-}" in *[Au]*) broad=1;; esac;;
+        esac
+      done
       for a in "$@"; do
         case "$a" in -*) continue;; esac
-        if secret_path "$a"; then rule=git-add-secret; echo "Blocked: git add -f of a secret-shaped path ($a); .env files, private keys and credential files must not be committed. The user must handle them themselves." >&2; exit 2; fi
-      done;;
+        if [ "$force" = 1 ] && secret_path "$a"; then rule=git-add-secret; echo "Blocked: git add -f of a secret-shaped path ($a); .env files, private keys and credential files must not be committed. The user must handle them themselves." >&2; exit 2; fi
+        case "$a" in .|*/|*[\*\?\[]*|:*) broad=1;; *) [ ! -d "$dir/$a" ] || broad=1; secret_path "$a" && CG_NAMED=$a;; esac
+      done
+      [ "$broad" = 0 ] || CG_BROAD=1
+      [ "$force" = 0 ] || CG_FORCE=1;;
+    rm|mv|stash|checkout|restore|switch) CG_BROAD=1;;
     commit)
-      for a in "$@"; do case "$a" in --all) all=1;; --*) ;; -*) case "${a#-}" in *a*) all=1;; esac;; esac; done
-      [ -z "$dir" ] || [ -d "$dir" ] || return 0
-      cmd=(git -c core.hooksPath=/dev/null -c core.fsmonitor=); [ -z "$dir" ] || cmd+=(-C "$dir")
-      nl=$(mktemp "${TMPDIR:-/tmp}/secret-guard.XXXXXX" 2>/dev/null) || return 0
-      { "${cmd[@]}" diff --cached --name-only -z 2>/dev/null; [ "$all" = 0 ] || "${cmd[@]}" diff --name-only -z 2>/dev/null; } > "$nl" || true
-      while IFS= read -r -d '' f; do
-        if secret_path "$f"; then hit=$f; break; fi
-      done < "$nl"
-      rm -f "$nl"
-      if [ -n "$hit" ]; then rule=git-commit-secret; echo "Blocked: git commit would include a secret-shaped path ($hit: .env, private key or credential file). Unstage it (git restore --staged -- <path>) and add it to .gitignore; the user must handle such files themselves. Contents were not read." >&2; exit 2; fi;;
+      for a in "$@"; do
+        if [ "$skip" = 1 ]; then skip=0; continue; fi
+        if [ "$dd" = 1 ]; then ps="$ps${ps:+$'\n'}$a"; continue; fi
+        case "$a" in
+          --) dd=1;;
+          --all|--al|--a) all=1;;
+          --message|--file|--reuse-message|--reedit-message|--template|--author|--date|--cleanup|--fixup|--squash|--trailer) skip=1;;
+          --*) ;;
+          -?*) c=${a#-}
+            while [ -n "$c" ]; do ch=${c:0:1}; c=${c:1}; case "$ch" in a) all=1;; m|F|c|C|t) [ -n "$c" ] || skip=1; c=;; esac; done;;
+          *) ps="$ps${ps:+$'\n'}$a";;
+        esac
+      done
+      CG_B+=("$dir"); CG_A+=("$all"); CG_P+=("$ps");;
   esac
 }
 # push_guard <command>: block history-rewriting or remote-deleting pushes: --force, --force-with-lease, --mirror, --prune,

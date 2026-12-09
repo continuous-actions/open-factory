@@ -1286,12 +1286,16 @@ expect_fail "init FILE inside the repo is refused" 'inside the repo' lc "$R" ini
 echo '/ign.lanes' > "$R/.git/info/exclude"
 expect_ok "init into an ignored path inside the repo is allowed" lc "$R" init ign.lanes
 expect_ok "init next-step line shows plan and start" lc "$R" init "$T/ii2.lanes"
+expect_ok "init into a path with a space and a quote" lc "$R" init "$T/it's a.lanes"
+grep -q "start .*it\\\\'s\\\\ a.lanes" "$T/out" && ok "init shell-quotes the next-step path" || bad "init %q" "$(cat "$T/out")"
+expect_ok "init next-step line shows plan and start (re-run)" lc "$R" init "$T/ii3.lanes"
 grep -q 'factory-lanes.sh start' "$T/out" && ok "init prints the exact start command" || bad "init next" "$(cat "$T/out")"
 
 # start warns about JS/TS tooling; clean does not repeat the checkout hint
 R=$(newrepo js1); printf '{}\n' > "$R/package.json"; git -C "$R" add -A; git -C "$R" commit -qm pkg
 expect_ok "start in a JS repo" lc "$R" start "$(m js1 $'a: a/\nb: b/')"
 grep -q 'exclude .factory/\*\* in your lint/test config' "$T/out" && ok "start warns to exclude .factory/** when JS tooling is detected" || bad "start js warning" "$(cat "$T/out")"
+! grep -q 'docs/parallel-lanes' "$T/out" && ok "start warning does not point at docs the target repo lacks" || bad "start warning cites docs" "$(cat "$T/out")"
 lc "$R" clean --force >/dev/null 2>&1
 R=$(newrepo nojs1)
 expect_ok "start in a repo without JS tooling" lc "$R" start "$(m nojs1 $'a: a/\nb: b/')"

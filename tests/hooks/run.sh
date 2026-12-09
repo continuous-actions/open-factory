@@ -198,7 +198,7 @@ for cmd in "git push" "git push -u origin claude/x" "git push origin HEAD:refs/h
 done
 # git commit/add of secret-shaped paths (index check by path name, never contents); hook cwd = a fresh repo
 CG="$tmp/cg"; mkdir -p "$CG"; ( cd "$CG" && git init -q && git config user.email t@t && git config user.name t && printf 'x\n' > a.txt && printf 'S=1\n' > .env \
-  && printf 'k\n' > server.pem && printf 'x\n' > .env.example && printf 'x\n' > id_rsa.pub && git add a.txt && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+  && printf 'k\n' > server.pem && printf 'registry=x\n' > .npmrc && mkdir -p proj/.aws && printf '[x]\n' > proj/.aws/config && printf 'x\n' > .env.example && printf 'x\n' > id_rsa.pub && git add a.txt && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
 cg() { ( cd "$CG" && git reset -q >/dev/null 2>&1; [ -z "${1:-}" ] || git add -f -- "$1" >/dev/null 2>&1; run $S "$(bj "$2")"; printf '%s\n%s' "$rc" "$err" ) ; }
 cgt() { # cgt <name> <staged path or ""> <command> <want_rc> [regex]
   local out rc2 e2; out=$(cg "$2" "$3"); rc2=${out%%$'\n'*}; e2=${out#*$'\n'}
@@ -210,7 +210,40 @@ cgt "git commit with .env staged is blocked" .env 'git commit -m x' 2 "secret-sh
 cgt "git commit -a with .env staged is blocked" .env 'git commit -am x' 2 "secret-shaped"
 cgt "git commit --amend with .env staged is blocked" .env 'git commit --amend --no-edit' 2 "secret-shaped"
 cgt "git -C dir commit with a key staged is blocked" server.pem "git -C $CG commit -m x" 2 "server.pem"
-cgt "chained add and commit with a key staged is blocked" server.pem 'git status && git commit -m x' 2 "server.pem"
+cgt "commit chained after status with a key staged is blocked" server.pem 'git status && git commit -m x' 2 "server.pem"
+# H1: the secret is NOT staged (untracked, not ignored) when the hook runs; the same command stages it
+cgt "unstaged: git add -A && git commit is blocked" "" 'git add -A && git commit -m x' 2 "secret-shaped"
+cgt "unstaged: git add . ; git commit is blocked" "" 'git add . ; git commit -m x' 2 "secret-shaped"
+cgt "unstaged: git add of a named plain file then commit is allowed" "" 'git add a.txt && git commit -m x' 0
+cgt "unstaged: git add .env then commit is blocked" "" 'git add .env && git commit -m x' 2 "off-limits"
+cgt "unstaged: git add --forc of a key is blocked (abbreviation)" "" 'git add --forc server.pem' 2 "git add -f"
+cgt "unstaged: git -c alias.ci=commit ci with .env staged is blocked" .env 'git -c alias.ci=commit ci -m x' 2 "Blocked"
+cgt "git -C with an unresolvable dir falls back to the cwd (staged .env blocked)" .env 'git -C "$NOSUCH" commit -m x' 2 "secret-shaped"
+cgt "git -C with ~ that does not exist falls back to the cwd" .env 'git -C ~/no-such-dir-x commit -m x' 2 "secret-shaped"
+cgt "staged project .npmrc is allowed (ordinary config)" .npmrc 'git commit -m x' 0
+cgt "staged proj/.aws/config is allowed" proj/.aws/config 'git commit -m x' 0
+# fresh repos for deletion, pathspec, cd, ignored and speed cases
+CG3="$tmp/cg3"; mkdir -p "$CG3/certs" "$CG3/lane"; ( cd "$CG3" && git init -q && git config user.email t@t && git config user.name t && printf 'x\n' > a.txt && printf 'k\n' > certs/server.key && printf '.env\n' > .gitignore && printf 'S=1\n' > .env \
+  && git add -A && git -c commit.gpgsign=false commit -qm init && git init -q lane && cd lane && git config user.email t@t && git config user.name t && printf 'k\n' > id_rsa && git add -f id_rsa ) >/dev/null 2>&1
+cg3() { ( cd "$CG3" && git reset -q --hard >/dev/null 2>&1; eval "$1" >/dev/null 2>&1; run $S "$(bj "$2")"; printf '%s\n%s' "$rc" "$err" ); }
+cg3t() { local out rc2 e2; out=$(cg3 "$2" "$3"); rc2=${out%%$'\n'*}; e2=${out#*$'\n'}
+  if [ "$rc2" != "$4" ]; then bad "$1" "rc=$rc2 want $4; $e2"; elif [ -n "${5:-}" ] && ! printf '%s' "$e2" | grep -Eq "$5"; then bad "$1" "stderr lacks /$5/: $e2"; else ok "$1"; fi; }
+cg3t "deleting a tracked key (staged deletion) then commit is allowed" 'git rm -q --cached certs/server.key' 'git commit -m x' 0
+cg3t "git rm --cached key && git commit in one call is allowed" ':' 'git rm --cached certs/server.key && git commit -m x' 0
+cg3t "deleting a tracked key with commit -a is allowed" 'rm certs/server.key' 'git commit -am x' 0
+cg3t "modified tracked key: commit -a is blocked" 'printf z >> certs/server.key' 'git commit -am x' 2 "server.key"
+cg3t "modified tracked key: commit with its pathspec is blocked" 'printf z >> certs/server.key' 'git commit -m x certs/server.key' 2 "server.key"
+cg3t "modified tracked key: commit -o with its pathspec is blocked" 'printf z >> certs/server.key' 'git commit -o -m x -- certs/server.key' 2 "server.key"
+cg3t "modified tracked key: commit of another pathspec is allowed" 'printf z >> certs/server.key; printf y >> a.txt' 'git commit -m x a.txt' 0
+cg3t "modified tracked key: plain commit with nothing staged is allowed" 'printf z >> certs/server.key' 'git commit -m x' 0
+cg3t "cd into a nested repo with a staged key is judged there" ':' 'cd lane && git commit -m x' 2 "id_rsa"
+cg3t "git -C into a nested repo with a staged key is judged there" ':' 'git -C lane commit -m x' 2 "id_rsa"
+cg3t "ignored .env: git add . && git commit is allowed" ':' 'git add . && git commit -m x' 0
+cg3t "ignored .env: git add -f . && git commit is blocked" ':' 'git add -f . && git commit -m x' 2 "\.env"
+# M4: thousands of staged files stay fast
+CG4="$tmp/cg4"; mkdir -p "$CG4/d"; ( cd "$CG4" && git init -q && git config user.email t@t && git config user.name t && i=0 && while [ $i -lt 3000 ]; do printf 'x\n' > "d/file$i.txt"; i=$((i+1)); done && git add -A ) >/dev/null 2>&1
+t0=$(date +%s); out=$( cd "$CG4" && run $S "$(bj 'git commit -m x')"; printf '%s' "$rc" ); t1=$(date +%s)
+[ "$out" = 0 ] && [ $((t1 - t0)) -le 3 ] && ok "git commit with 3000 staged files is allowed in $((t1 - t0))s" || bad "3000 staged files" "rc=$out took $((t1 - t0))s"
 cgt "git commit with .env.example staged is allowed" .env.example 'git commit -m x' 0
 cgt "git commit with id_rsa.pub staged is allowed" id_rsa.pub 'git commit -m x' 0
 cgt "git commit with nothing secret staged is allowed" "" 'git commit -m x' 0

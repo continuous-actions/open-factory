@@ -72,6 +72,11 @@ want "auth middleware T3"          T3 src/auth/middleware.ts
 want "app/api/auth route T3"       T3 app/api/auth/[...nextauth]/route.ts
 want "middleware.go not a gate"    T1 internal/middleware.go
 out=$(printf 'src/middleware.ts\n' | bash "$RT" --files-from -); echo "$out" | grep -qx 'REASON=T2 src/middleware.ts: request gate: web middleware runs before every matched request' && ok "middleware reason says request gate" || bad "middleware reason" "$out"
+# release and CI pipeline config outside .github/ (T2, root and nested) and Go lint config
+for cf in .goreleaser.yaml .goreleaser.yml Jenkinsfile ci/Jenkinsfile .gitlab-ci.yml azure-pipelines.yml .circleci/config.yml bitbucket-pipelines.yml .buildkite/pipeline.yml .golangci.yml svc/.golangci.yaml; do want "release/CI config $cf T2" T2 "$cf"; done
+out=$(printf '.gitlab-ci.yml\n' | bash "$RT" --files-from -); echo "$out" | grep -qx 'REASON=T2 .gitlab-ci.yml: CI pipeline config: runs with CI secrets and can publish or deploy' && ok "CI config reason" || bad "CI config reason" "$out"
+out=$(printf '.goreleaser.yaml\n' | bash "$RT" --files-from -); echo "$out" | grep -qx 'REASON=T2 .goreleaser.yaml: release config: goreleaser builds, signs and publishes release artifacts' && ok "goreleaser reason" || bad "goreleaser reason" "$out"
+want "plain go file path T1"       T1 cmd/app/main.go
 want "package.json T2"             T2 web/package.json
 want "build.rs T2"                 T2 crates/core/build.rs
 want "lib.rs public API T2"        T2 crates/core/src/lib.rs
@@ -263,6 +268,56 @@ R9="$OF_TMP/nl"; mkrepo "$R9"; nlp=$'docs/a\nb.md'; echo x >"$R9/$nlp"; cm "$R9"
 t=$(rt_in "$R9" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "git newline in path T3" || bad "git newline in path T3" "$t"
 R10="$OF_TMP/up"; mkrepo "$R10"; echo x >"$R10/docs/My Notes.md"; echo y >"$R10/docs/.CLAUDE.md"; mkdir -p "$R10/.CLAUDE"; echo z >"$R10/.CLAUDE/x"; cm "$R10"
 t=$(rt_in "$R10" --base main | sed -n 's/^TIER=//p'); [ "$t" = T3 ] && ok "git uppercase .CLAUDE/ T3" || bad "git uppercase .CLAUDE" "$t"
+# Go content: go:generate, linkname, cgo, unsafe in changed lines of *.go raise T2; plain Go and the word unsafety stay T1
+gorepo() { # gorepo <dir> <line>: base has go.mod-free Go file, feat appends <line>
+  mkrepo "$1"; printf 'package a\n' >"$1/src/a.go"; git -C "$1" add -A >/dev/null; git -C "$1" commit -q -m go
+  printf '%s\n' "$2" >>"$1/src/a.go"; cm "$1"
+}
+GOR="Go:generate, cgo, linkname or unsafe in changed lines"
+i=0
+for gl in '//go:generate stringer -type=Pill' '//go:linkname now runtime.nanotime' '// #cgo LDFLAGS: -lfoo' 'import "C"' 'import "unsafe"' '	u "unsafe"' 'var p = unsafe.Pointer(&x)' 'n := unsafe.Sizeof(x)'; do
+  i=$((i+1)); G1="$OF_TMP/go$i"; gorepo "$G1" "$gl"
+  out=$(rt_in "$G1" --base main); echo "$out" | grep -q '^TIER=T2' && echo "$out" | grep -qx "REASON=T2 src/a.go: g${GOR#G}" && ok "go content T2: $gl" || bad "go content T2: $gl" "$out"
+done
+for gl in 'func add(a, b int) int { return a + b }' '// unsafety is avoided here' 'var unsafety = 1' 'func unsafeMode() {}'; do
+  i=$((i+1)); G1="$OF_TMP/go$i"; gorepo "$G1" "$gl"
+  t=$(rt_in "$G1" --base main | sed -n 's/^TIER=//p'); [ "$t" = T1 ] && ok "go plain stays T1: $gl" || bad "go plain stays T1: $gl" "$t"
+done
+G1="$OF_TMP/gortxt"; mkrepo "$G1"; printf '// import "unsafe" is how\n' >"$G1/docs/b.txt"; cm "$G1"
+t=$(rt_in "$G1" --base main | sed -n 's/^TIER=//p'); [ "$t" != T2 ] && ok "go patterns only in *.go files" || bad "go patterns in non-go" "$t"
+# untracked .go file in the working tree: every line is an added line
+G1="$OF_TMP/gout"; mkrepo "$G1"; printf 'package a\n//go:generate sh -c x\n' >"$G1/src/new.go"
+out=$(rt_in "$G1" --base main); echo "$out" | grep -q '^TIER=T2' && echo "$out" | grep -q 'go:generate' && ok "untracked go file content checked" || bad "untracked go" "$out"
+# go.mod replace: tier stays T2, a REASON names the replace (single line and block form)
+G1="$OF_TMP/gomod1"; mkrepo "$G1"; printf 'module x\n\ngo 1.22\n' >"$G1/go.mod"; git -C "$G1" add -A >/dev/null; git -C "$G1" commit -q -m m
+printf 'replace example.com/lib => github.com/someone/lib v1.2.3\n' >>"$G1/go.mod"; cm "$G1"
+out=$(rt_in "$G1" --base main); echo "$out" | grep -q '^TIER=T2' && echo "$out" | grep -qx 'REASON=T2 go.mod: replace directive in changed lines: replace example.com/lib => github.com/someone/lib v1.2.3' && ok "go.mod replace named, T2" || bad "go.mod replace" "$out"
+G1="$OF_TMP/gomod2"; mkrepo "$G1"; printf 'module x\n' >"$G1/go.mod"; git -C "$G1" add -A >/dev/null; git -C "$G1" commit -q -m m
+printf 'replace (\n\texample.com/a => ../a\n)\n' >>"$G1/go.mod"; cm "$G1"
+out=$(rt_in "$G1" --base main); echo "$out" | grep -q '^TIER=T2' && echo "$out" | grep -qx 'REASON=T2 go.mod: replace directive in changed lines: example.com/a => ../a' && ok "go.mod replace block named" || bad "go.mod replace block" "$out"
+G1="$OF_TMP/gomod3"; mkrepo "$G1"; printf 'module x\n' >"$G1/go.mod"; git -C "$G1" add -A >/dev/null; git -C "$G1" commit -q -m m
+printf 'require example.com/a v1.0.0\n' >>"$G1/go.mod"; cm "$G1"
+out=$(rt_in "$G1" --base main); echo "$out" | grep -q '^TIER=T2' && ! echo "$out" | grep -q 'replace directive' && ok "go.mod without replace: no replace reason" || bad "go.mod no replace" "$out"
+# more cgo forms, unchanged unsafe context, native files, more CI paths, vendor, replace comments
+for gl in '	"C"' 'x := C.system(p)' '#include <stdlib.h>'; do
+  i=$((i+1)); G1="$OF_TMP/go$i"; gorepo "$G1" "$gl"
+  out=$(rt_in "$G1" --base main); echo "$out" | grep -q '^TIER=T2' && echo "$out" | grep -q 'src/a.go: go:generate' && ok "go cgo form T2: $gl" || bad "go cgo form T2: $gl" "$out"
+done
+G1="$OF_TMP/gouns"; mkrepo "$G1"; printf 'package a\nimport "unsafe"\nvar p = unsafe.Pointer(nil)\n' >"$G1/src/a.go"; git -C "$G1" add -A >/dev/null; git -C "$G1" commit -q -m u; git -C "$G1" branch -f main HEAD
+printf 'func f() {}\n' >>"$G1/src/a.go"; cm "$G1"
+t=$(rt_in "$G1" --base main | sed -n 's/^TIER=//p'); [ "$t" = T1 ] && ok "go unchanged unsafe context stays T1" || bad "go unsafe context" "$t"
+want "syso T2"                     T2 pkg/rsrc_windows_amd64.syso
+want "asm T2"                      T2 pkg/add_amd64.s
+G1="$OF_TMP/gonat"; mkrepo "$G1"; printf 'module x\n' >"$G1/go.mod"; printf 'int x;\n' >"$G1/src/a.c"; cm "$G1"
+out=$(rt_in "$G1" --base main); echo "$out" | grep -qx 'REASON=T2 src/a.c: native code linked into the build' && ok "C next to go.mod T2" || bad "C with go.mod" "$out"
+G1="$OF_TMP/cnogo"; mkrepo "$G1"; printf 'int x;\n' >"$G1/src/a.c"; cm "$G1"
+t=$(rt_in "$G1" --base main | sed -n 's/^TIER=//p'); [ "$t" = T1 ] && ok "C without go.mod T1" || bad "C without go.mod" "$t"
+for ci in .gitea/workflows/a.yml .forgejo/workflows/a.yml .gitlab/ci/x.yml ci/build.gitlab-ci.yml .woodpecker.yaml .woodpecker.yml .woodpecker/a.yml cloudbuild.json buildspec.yml buildspec.yaml; do want "CI path T2: $ci" T2 "$ci"; done
+G1="$OF_TMP/vend"; mkrepo "$G1"; mkdir -p "$G1/vendor/x"; printf 'package x\nimport "C"\n' >"$G1/vendor/x/a.go"; cm "$G1"
+out=$(rt_in "$G1" --base main); echo "$out" | grep -q '^TIER=T2' && ! echo "$out" | grep -q 'go:generate, cgo' && ok "vendor go not content scanned (T2 by path)" || bad "vendor skip" "$out"
+G1="$OF_TMP/gomod4"; mkrepo "$G1"; printf 'module x\n' >"$G1/go.mod"; git -C "$G1" add -A >/dev/null; git -C "$G1" commit -q -m m
+printf '// replace a => ../evil\nreplace example.com/b => ../b\n' >>"$G1/go.mod"; cm "$G1"
+out=$(rt_in "$G1" --base main); echo "$out" | grep -qx 'REASON=T2 go.mod: replace directive in changed lines: replace example.com/b => ../b' && ok "go.mod replace reason ignores comments" || bad "go.mod replace comment" "$out"
 out=$(rt_in "$R10" --base nonexistent 2>/dev/null); rc=$?; [ "$rc" = 1 ] && [ "${out%%$'\n'*}" = TIER=T3 ] && ok "bad base fails closed" || bad "bad base fails closed" "rc=$rc $out"
 echo "$out" | grep -q '^NEXT=run git fetch origin, or pass --base' && ok "bad base says what to do next" || bad "bad base NEXT" "$out"
 err=$(rt_in "$R10" --base nonexistent 2>&1 >/dev/null); case "$err" in *"Next: run git fetch origin"*) ok "bad base next step on stderr";; *) bad "bad base stderr" "$err";; esac

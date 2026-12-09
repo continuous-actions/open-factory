@@ -256,12 +256,13 @@ if ($Uninstall) {
     Write-Host "unlinked $lf from the kit contract"
   }
   $gif = Join-Path $dst '.gitignore'
+  $giKeep = New-Object System.Collections.Generic.List[string]   # kit lines that stay because local data exists
   if ($oldIgnored.Count -gt 0 -and (Test-Path -LiteralPath $gif -PathType Leaf) -and (Test-PlainWrite '.gitignore')) {
     $drop = New-Object System.Collections.Generic.List[string]
     foreach ($g in $oldIgnored) {
       # local data written by the audit log and the runner stays ignored while it is on disk
       $dir = Get-KeptDir $g
-      if ($dir -and (Test-Path -LiteralPath (Join-Path $dst $dir) -PathType Container)) { Write-Host "kept $g in .gitignore: $dir still holds local data"; continue }
+      if ($dir -and (Test-Path -LiteralPath (Join-Path $dst $dir) -PathType Container)) { Write-Host "kept $g in .gitignore: $dir still holds local data"; $giKeep.Add($g); continue }
       $drop.Add($g)
     }
     Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $drop -cnotcontains $_.TrimEnd("`r") })
@@ -276,6 +277,19 @@ if ($Uninstall) {
   if ($oldEslintIgnored.Count -gt 0 -and (Test-Path -LiteralPath $eif -PathType Leaf) -and -not (Test-PlainWrite '.eslintignore')) { Write-Host 'kept .eslintignore (it is a symlink or sits under .git, so its kit lines were not removed)' }
   Remove-Item -LiteralPath $oldManifest -Force
   $md = Split-Path -Parent $oldManifest
+  $stubState = $oldGitignore; if ($stubState -ceq 'true') { $stubState = 'appended' }
+  if ($giKeep.Count -gt 0 -and (Test-Path -LiteralPath $gif -PathType Leaf) -and ($stubState -ceq 'created' -or $stubState -ceq 'appended')) {
+    # lines kept because local data exists are still the kit's: leave a stub manifest that records them (and whether the kit
+    # made .gitignore), so a reinstall restores the same state from evidence and a later uninstall removes them
+    $kl = [string[]]@($giKeep | Select-Object -Unique); [System.Array]::Sort($kl, $ordinal)
+    $sm = New-Object System.Collections.Generic.List[string]
+    $sm.Add('{'); $sm.Add('  "kit": "open-factory",'); $sm.Add('  "version": "stub",'); $sm.Add('  "tools": "",'); $sm.Add('  "settings": "none",'); $sm.Add('  "files": {'); $sm.Add('  },'); $sm.Add('  "links": [],')
+    $sm.Add("  `"gitignore`": `"$stubState`","); $sm.Add('  "ignored": [')
+    for ($i = 0; $i -lt $kl.Count; $i++) { $sm.Add("    `"$($kl[$i])`"" + $(if ($i -lt $kl.Count - 1) { ',' } else { '' })) }
+    $sm.Add('  ],'); $sm.Add('  "eslintignore": false,'); $sm.Add('  "eslintignored": []'); $sm.Add('}')
+    Write-LinesLf $oldManifest $sm.ToArray()
+    Write-Host "kept a stub $manifestRel recording the .gitignore lines above (a reinstall restores them; --uninstall again removes them once the folders are gone)"
+  }
   if (-not (Get-ChildItem -LiteralPath $md -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $md -Force }
   Write-Host "Uninstalled: removed $removed unmodified kit file(s)."
   if ($keptAny) { Write-Host 'Files you changed were kept; delete them by hand if you no longer want them.' }
@@ -608,14 +622,8 @@ if ($useClaude) {
 }
 if (Test-PlainWrite '.gitignore') {
   $giExisted = Test-Path -LiteralPath (Join-Path $dst '.gitignore')
-  # uninstall keeps ignore lines whose folder still exists; a .gitignore holding only those would look like yours on reinstall:
-  # take it back as kit-made (same file, same manifest, same line order) when every line is such a line
-  $gifA = Join-Path $dst '.gitignore'
-  if ($giExisted -and -not (Test-Path -LiteralPath $oldManifest -PathType Leaf) -and (Test-Path -LiteralPath $gifA -PathType Leaf) -and (Get-Item -LiteralPath $gifA -Force).Length -gt 0 -and -not ((Get-Item -LiteralPath $gifA -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-    $adopt = $true
-    foreach ($gl in ($utf8.GetString([System.IO.File]::ReadAllBytes($gifA)) -split "`n")) { $t = $gl.TrimEnd("`r"); if (-not $t) { continue }; $kd = Get-KeptDir $t; if (-not $kd -or -not (Test-Path -LiteralPath (Join-Path $dst $kd) -PathType Container)) { $adopt = $false; break } }
-    if ($adopt) { [System.IO.File]::WriteAllBytes($gifA, [byte[]]@()); $giExisted = $false }
-  }
+  # an earlier install (or the stub an uninstall left) already recorded whether the kit made this file: that evidence wins
+  if ($oldGitignore -ceq 'created') { $script:giState = 'created' } elseif ($oldGitignore -ceq 'appended' -or $oldGitignore -ceq 'true') { $script:giState = 'appended' }
   # only the lines the installer itself adds are recorded (and removed on uninstall)
   $stackIgn = @()
   if (Test-Path -LiteralPath (Join-Path $dst 'package.json')) { $stackIgn += 'node_modules/' }
@@ -631,13 +639,14 @@ if (Test-PlainWrite '.gitignore') {
       elseif (-not $have) { $stackIgn += "/$d/" }
     }
   }
-  if (Test-AnyCargo $dst) {   # Rust build output; anchored when Cargo.toml is at the root, same tracked/already-ignored rules as build/dist
+  if (Test-AnyCargo $dst) {   # Rust build output: only for a Cargo.toml at the root (an unanchored target/ could hide source folders named target)
     $tracked = ''
     if (Get-Command git -ErrorAction SilentlyContinue) { $pe = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $tracked = (& git -c core.fsmonitor=false -C $dst ls-files -- target 2>$null | Select-Object -First 1); $ErrorActionPreference = $pe }
     $have = $false; $gif0 = Join-Path $dst '.gitignore'
-    if (Test-Path -LiteralPath $gif0 -PathType Leaf) { foreach ($gl in ($utf8.GetString([System.IO.File]::ReadAllBytes($gif0)) -split "`n")) { $t = $gl.TrimEnd("`r"); if ($t -ceq 'target/' -or $t -ceq '/target/') { $have = $true } } }
-    if ($tracked) { Write-Host 'not ignoring target/ in .gitignore: git tracks files under target/' }
-    elseif (-not $have) { $stackIgn += $(if (Test-Path -LiteralPath (Join-Path $dst 'Cargo.toml') -PathType Leaf) { '/target/' } else { 'target/' }) }
+    if (Test-Path -LiteralPath $gif0 -PathType Leaf) { foreach ($gl in ($utf8.GetString([System.IO.File]::ReadAllBytes($gif0)) -split "`n")) { $t = $gl.TrimEnd("`r"); if (@('target/', '/target/', '/target', 'target') -ccontains $t) { $have = $true } } }
+    if (-not (Test-Path -LiteralPath (Join-Path $dst 'Cargo.toml') -PathType Leaf)) { Write-Host 'note: Cargo.toml is not at the repo root, so target/ was not added to .gitignore; add /<crate dir>/target/ for your crates' }
+    elseif ($tracked) { Write-Host 'not ignoring target/ in .gitignore: git tracks files under target/' }
+    elseif (-not $have) { $stackIgn += '/target/' }
   }
   $claudeIgn = @(); if ($useClaude) { $claudeIgn = @('.claude/settings.local.json') }
   foreach ($g in ($claudeIgn + @('.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') + $stackIgn)) {
@@ -657,12 +666,13 @@ if (Test-PlainWrite '.gitignore') {
       $trackedIgn = @()
       $giLines = @(); $gifT = Join-Path $dst '.gitignore'
       if (Test-Path -LiteralPath $gifT -PathType Leaf) { $giLines = @($utf8.GetString([System.IO.File]::ReadAllBytes($gifT)) -split "`n" | ForEach-Object { $_.TrimEnd("`r") }) }
-      foreach ($pat in 'node_modules', 'target', '.venv', '.gradle', '.factory/lanes', '.factory/runs', '.open-factory/audit') {
-        if ($pat -ceq 'target' -and -not ((Test-AnyCargo $dst) -and (($giLines -ccontains 'target/') -or ($giLines -ccontains '/target/')))) { continue }
+      foreach ($pat in 'node_modules', '.venv', '.gradle', '.factory/lanes', '.factory/runs', '.open-factory/audit') {
+        if ($pat -ceq '.venv' -and -not ($giLines -ccontains '.venv/')) { continue }
         if ($pat -ceq 'node_modules' -and -not (Test-Path -LiteralPath (Join-Path $dst 'package.json'))) { continue }
-        if (& git -c core.fsmonitor=false -C $dst ls-files -- ":(glob)**/$pat/**" 2>$null | Select-Object -First 1) { $trackedIgn += $pat }
+        if (& git -c core.fsmonitor=false -C $dst ls-files -- ":(glob)**/$pat/**" 2>$null | Select-Object -First 1) { $trackedIgn += "':(glob)**/$pat'" }
       }
-      if (& git -c core.fsmonitor=false -C $dst ls-files -- ':(glob)**/*.pyc' ':(glob)**/__pycache__/**' 2>$null | Select-Object -First 1) { $trackedIgn += "':(glob)**/*.pyc'", "':(glob)**/__pycache__'" }
+      if ((Test-Path -LiteralPath (Join-Path $dst 'Cargo.toml') -PathType Leaf) -and (@('/target/', 'target/', '/target', 'target') | Where-Object { $giLines -ccontains $_ }) -and (& git -c core.fsmonitor=false -C $dst ls-files -- target 2>$null | Select-Object -First 1)) { $trackedIgn += "'target'" }
+      if (& git -c core.fsmonitor=false -C $dst ls-files -- ':(glob)**/*.pyc' ':(glob)**/__pycache__/**' 2>$null | Select-Object -First 1) { $trackedIgn += "':(glob)**/__pycache__'", "':(glob)**/*.pyc'" }
       if ($trackedIgn.Count -gt 0) { Write-Host "note: git already tracks files the kit ignores (.gitignore does not apply to tracked files); to untrack them: git rm -r --cached --ignore-unmatch -- $($trackedIgn -join ' ')" }
     }
     $ErrorActionPreference = $pe

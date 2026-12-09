@@ -101,7 +101,7 @@ merged_without_backup() { # we merged the kit into your settings.json, but the b
 if [ "$uninstall" = 1 ]; then
   [ -f "$old_manifest" ] || { echo "nothing to uninstall: $manifest not found in $dst (installed by an older installer? remove the kit files by hand)" >&2; exit 1; }
   safe_write "$manifest" && [ ! -L "$old_manifest" ] || { echo "refusing to uninstall: $manifest is, or sits inside, a symlink that leaves the target" >&2; exit 1; }
-  removed=0; kept_any=0; keep_claude_hooks=0; keep_agent_hooks=0
+  removed=0; kept_any=0; keep_claude_hooks=0; keep_agent_hooks=0; gi_keep=""
   # a modified hook config that we keep still runs the guard scripts, so those stay too
   while read -r p h; do
     if ! { valid_rel "$p" && safe_write "$p" && [ -f "$dst/$p" ] && [ ! -L "$dst/$p" ] && parent_ok "$p"; }; then continue; fi
@@ -146,9 +146,11 @@ if [ "$uninstall" = 1 ]; then
         echo "kept ${pair%%:*} in .gitignore: ${pair#*:} still holds local data"
       fi
     done
+    gi_keep="$(manifest_ignored | LC_ALL=C sort -u | grep -vxFf "$gi_drop" || true)"   # kit lines that stay because local data exists
     tmp="$(mktemp)"; awk -v dropf="$gi_drop" 'BEGIN{while((getline x < dropf)>0) d[x]=1} {l=$0; sub(/\r$/,"",l)} !(l in d)' "$dst/.gitignore" > "$tmp"; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp" "$gi_drop"
     [ -s "$dst/.gitignore" ] || [ "$old_gitignore" != created ] || { rm -f "$dst/.gitignore"; echo "removed empty .gitignore"; }
   fi
+  gi_stub_state="$old_gitignore"; [ "$gi_stub_state" = true ] && gi_stub_state=appended
   if [ -n "$(manifest_eslintignored)" ] && plain_write .eslintignore && [ -f "$dst/.eslintignore" ]; then
     el_drop="$(mktemp)"; manifest_eslintignored | LC_ALL=C sort -u > "$el_drop"
     tmp="$(mktemp)"; awk -v dropf="$el_drop" 'BEGIN{while((getline x < dropf)>0) d[x]=1} {l=$0; sub(/\r$/,"",l)} !(l in d)' "$dst/.eslintignore" > "$tmp"; cp "$tmp" "$dst/.eslintignore"; rm -f "$tmp" "$el_drop"
@@ -156,7 +158,17 @@ if [ "$uninstall" = 1 ]; then
   fi
   { [ -n "$(manifest_ignored)" ] && [ -f "$dst/.gitignore" ] && ! plain_write .gitignore; } && echo "kept .gitignore (it is a symlink or sits under .git, so its kit lines were not removed)"
   { [ -n "$(manifest_eslintignored)" ] && [ -f "$dst/.eslintignore" ] && ! plain_write .eslintignore; } && echo "kept .eslintignore (it is a symlink or sits under .git, so its kit lines were not removed)"
-  rm -f "$old_manifest"; rmdir "$dst/.open-factory" 2>/dev/null || true
+  rm -f "$old_manifest"
+  if [ -n "$gi_keep" ] && [ -f "$dst/.gitignore" ] && { [ "$gi_stub_state" = created ] || [ "$gi_stub_state" = appended ]; }; then
+    # lines kept because local data exists are still the kit's: leave a stub manifest that records them (and whether the kit
+    # made .gitignore), so a reinstall restores the same state from evidence and a later uninstall removes them
+    mtmp="$(mktemp "$dst/.open-factory/manifest.XXXXXX")" && {
+      printf '{\n  "kit": "open-factory",\n  "version": "stub",\n  "tools": "",\n  "settings": "none",\n  "files": {\n  },\n  "links": [],\n  "gitignore": "%s",\n  "ignored": [\n' "$gi_stub_state"
+      printf '%s\n' "$gi_keep" | awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}'
+      printf '],\n  "eslintignore": false,\n  "eslintignored": []\n}\n'
+    } > "$mtmp" && chmod 644 "$mtmp" && mv "$mtmp" "$old_manifest" && echo "kept a stub $manifest recording the .gitignore lines above (a reinstall restores them; --uninstall again removes them once the folders are gone)"
+  fi
+  rmdir "$dst/.open-factory" 2>/dev/null || true
   echo "Uninstalled: removed $removed unmodified kit file(s)."
   [ "$kept_any" = 1 ] && echo "Files you changed were kept; delete them by hand if you no longer want them."
   exit 0
@@ -399,12 +411,8 @@ fi
 if ! plain_write .gitignore; then refuse .gitignore
 else
   gi_existed=0; [ -e "$dst/.gitignore" ] && gi_existed=1
-  # Uninstall keeps ignore lines whose folder still exists, and a .gitignore that held only those lines would then look like
-  # yours on reinstall: take it back as kit-made (same file, same manifest, same line order) when every line is such a line.
-  if [ "$gi_existed" = 1 ] && [ ! -f "$old_manifest" ] && [ -s "$dst/.gitignore" ] && [ ! -L "$dst/.gitignore" ]; then
-    adopt=1; while IFS= read -r l || [ -n "$l" ]; do l="${l%$'\r'}"; [ -z "$l" ] && continue; k="$(kept_dir "$l")"; { [ -n "$k" ] && [ -d "$dst/$k" ]; } || { adopt=0; break; }; done < "$dst/.gitignore"
-    if [ "$adopt" = 1 ]; then : > "$dst/.gitignore" && gi_existed=0; fi
-  fi
+  # an earlier install (or the stub an uninstall left) already recorded whether the kit made this file: that evidence wins
+  case "$old_gitignore" in created) gi_state=created;; appended|true) gi_state=appended;; esac
   touch "$dst/.gitignore" || warn ".gitignore could not be written"
   claude_ign=(); has claude && claude_ign=(.claude/settings.local.json)
   # build artifacts of the detected stack, appended only when missing (a Python or Node project should not commit them);
@@ -419,11 +427,11 @@ else
       else stack_ign+=("/$d/"); fi
     done
   fi
-  if has_cargo; then   # Rust build output; anchored when Cargo.toml is at the root, same tracked/already-ignored rules as build/dist
-    if [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- target 2>/dev/null | head -1)" ]; then echo "not ignoring target/ in .gitignore: git tracks files under target/"
-    elif has_line "$dst/.gitignore" "target/" || has_line "$dst/.gitignore" "/target/"; then :
-    elif [ -f "$dst/Cargo.toml" ]; then stack_ign+=(/target/)
-    else stack_ign+=(target/); fi
+  if has_cargo; then   # Rust build output: only for a Cargo.toml at the root (an unanchored target/ could hide source folders named target)
+    if [ ! -f "$dst/Cargo.toml" ]; then echo "note: Cargo.toml is not at the repo root, so target/ was not added to .gitignore; add /<crate dir>/target/ for your crates"
+    elif [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- target 2>/dev/null | head -1)" ]; then echo "not ignoring target/ in .gitignore: git tracks files under target/"
+    elif has_line "$dst/.gitignore" "target/" || has_line "$dst/.gitignore" "/target/" || has_line "$dst/.gitignore" "/target" || has_line "$dst/.gitignore" "target"; then :
+    else stack_ign+=(/target/); fi
   fi
   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
   for g in ${claude_ign[@]+"${claude_ign[@]}"} .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' ${stack_ign[@]+"${stack_ign[@]}"}; do
@@ -438,14 +446,16 @@ else
   if [ -s "$gi_added" ]; then echo "added to .gitignore: $(paste -sd' ' "$gi_added")"; fi
   # the kit's ignore lines do nothing for files git already tracks: suggest untracking them (no action taken)
   if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
-    tracked_ign=""
-    for pat in node_modules target .venv .gradle .factory/lanes .factory/runs .open-factory/audit; do
-      case "$pat" in target) { has_cargo && { has_line "$dst/.gitignore" "/target/" || has_line "$dst/.gitignore" "target/"; }; } || continue;; node_modules) [ -f "$dst/package.json" ] || continue;; esac
-      [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- ":(glob)**/$pat/**" 2>/dev/null | head -1)" ] && tracked_ign="$tracked_ign $pat"
+    tracked_ign=()   # fixed pathspecs only: names of files in the repo are never printed (the line is meant to be pasted)
+    for pat in node_modules .venv .gradle .factory/lanes .factory/runs .open-factory/audit; do
+      case "$pat" in node_modules) [ -f "$dst/package.json" ] || continue;; .venv) has_line "$dst/.gitignore" ".venv/" || continue;; esac
+      [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- ":(glob)**/$pat/**" 2>/dev/null | head -1)" ] && tracked_ign+=("':(glob)**/$pat'")
     done
-    [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- ':(glob)**/*.pyc' ':(glob)**/__pycache__/**' 2>/dev/null | head -1)" ] && tracked_ign="$tracked_ign __pycache__ *.pyc"
-    if [ -n "$tracked_ign" ]; then
-      echo "note: git already tracks files the kit ignores (.gitignore does not apply to tracked files); to untrack them: git rm -r --cached --ignore-unmatch --$(for t in $tracked_ign; do case "$t" in "*.pyc") printf " ':(glob)**/*.pyc'";; __pycache__) printf " ':(glob)**/__pycache__'";; *) printf ' %s' "$t";; esac; done)"
+    if [ -f "$dst/Cargo.toml" ] && { has_line "$dst/.gitignore" "/target/" || has_line "$dst/.gitignore" "target/" || has_line "$dst/.gitignore" "/target" || has_line "$dst/.gitignore" "target"; } \
+      && [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- target 2>/dev/null | head -1)" ]; then tracked_ign+=("'target'"); fi
+    [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- ':(glob)**/*.pyc' ':(glob)**/__pycache__/**' 2>/dev/null | head -1)" ] && tracked_ign+=("':(glob)**/__pycache__'" "':(glob)**/*.pyc'")
+    if [ ${#tracked_ign[@]} -gt 0 ]; then
+      echo "note: git already tracks files the kit ignores (.gitignore does not apply to tracked files); to untrack them: git rm -r --cached --ignore-unmatch -- ${tracked_ign[*]}"
     fi
   fi
 fi

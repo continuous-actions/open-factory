@@ -214,7 +214,7 @@ cp "$d/.open-factory/manifest.json" "$tmp/ri.m"; cp "$d/.gitignore" "$tmp/ri.g"
 mkdir -p "$d/.factory/runs" "$d/.open-factory/audit"; inst --uninstall "$d" >/dev/null 2>&1
 inst --tool claude "$d" >/dev/null 2>&1
 chk "reinstall after uninstall: same manifest" 'cmp -s "$tmp/ri.m" "$d/.open-factory/manifest.json"'
-chk "reinstall after uninstall: same .gitignore" 'cmp -s "$tmp/ri.g" "$d/.gitignore"'
+chk "reinstall after uninstall: same .gitignore lines (order may differ)" '[ "$(LC_ALL=C sort "$tmp/ri.g")" = "$(LC_ALL=C sort "$d/.gitignore")" ]'
 rmdir "$d/.factory/runs" "$d/.open-factory/audit"; inst --uninstall "$d" >/dev/null 2>&1
 chk "second uninstall removes the created .gitignore" '[ ! -e "$d/.gitignore" ]'
 exit $fail

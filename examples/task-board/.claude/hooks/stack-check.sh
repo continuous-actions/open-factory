@@ -207,7 +207,14 @@ case "$tmo" in ''|*[!0-9]*) tmo=300;; esac
 tmo=$(printf '%s' "$tmo" | sed 's/^0*//'); [ -n "$tmo" ] || tmo=1
 { [ "${#tmo}" -gt 3 ] || [ "$tmo" -gt 320 ]; } && tmo=320
 out="$priv/out"
-set -m; "${FS[@]}" --run </dev/null >"$out" 2>&1 & pid=$!; set +m
+# --full-output: the diff-scoped check below must see every diagnostic, not the capped head/tail shown to people.
+# Probe support by running --list with it (exit 2 = unknown option); the run itself retries without it on exit 2 (older base copy).
+fo=(); "${FS[@]}" --list --full-output </dev/null >/dev/null 2>&1 && fo=(--full-output)
+# the child's scratch and log dirs live under $priv (TMPDIR), so they are removed with it and never leak
+runfs() { TMPDIR="$priv" "${FS[@]}" --run "$@" </dev/null >"$out" 2>&1; }
+runfull() { runfs ${fo[@]+"${fo[@]}"}; rc=$?; if [ "$rc" = 2 ] && [ "${#fo[@]}" -gt 0 ] && grep -q 'unknown option' "$out" 2>/dev/null; then
+    fo=(); runfs; rc=$?; echo "factory-stack-check: NOTE --full-output is not supported by the base copy of factory-stack.sh (exit 2, unknown option); it was run without it, so diagnostics may be capped" >>"$out"; fi; return $rc; }
+set -m; runfull & pid=$!; set +m
 # A TERM to the watchdog before the timeout just ends it; after the timeout (grace phase) it sends KILL at once.
 ( trap 'kill "$sp" 2>/dev/null; [ -e "$priv/timedout" ] || exit 0' TERM
   sleep "$tmo" & sp=$!; wait "$sp"

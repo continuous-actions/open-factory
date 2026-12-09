@@ -153,7 +153,7 @@ safe_write() {
   cat > "$t" && mv -f "$t" "$dest" || { rm -f "$t"; die "cannot write $dest"; }
 }
 
-# ---- kill switch (checked before the dirty-tree test, so an untracked STOP file cannot be mistaken for dirt) (persistent-agent safety: an unattended loop must be stoppable and must not retry a failing run forever)
+# ---- kill switch (checked before the dirty-tree test, so an untracked STOP file cannot be mistaken for dirt)
 # A STOP file in this checkout, or in the main checkout when this is a lane worktree, refuses every new run. It does not interrupt a run
 # already in progress (Ctrl-C or SIGTERM to the runner does that). Delete the file to resume.
 STOPF=""

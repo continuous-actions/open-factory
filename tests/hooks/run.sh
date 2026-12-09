@@ -252,6 +252,72 @@ cgt "git add -f of .env.local is blocked" "" 'git add -f config/.env.local' 2 "o
 cgt "git add --force of a pem is blocked" "" 'git add --force certs/server.pem' 2 "git add -f"
 cgt "git add -f of .env.example is allowed" "" 'git add -f .env.example' 0
 cgt "git add -f of a source file is allowed" "" 'git add -f build/out.js' 0
+# second review: quote-aware splitting (H1), non-literal staging (M2), cwd union (M3), absolute-path judging (M4), misc
+cgt 'quoted: cd "dir" && git add -A && git commit -m "a b" is blocked' "" "cd \"$CG\" && git add -A && git commit -m \"a b\"" 2 "secret-shaped"
+cgt 'quoted: git -C "dir" commit -m "x" with .env staged is blocked' .env "git -C \"$CG\" commit -m \"x\"" 2 "secret-shaped"
+cgt 'quoted: cd and message both quoted, key staged' server.pem "cd '$CG' && git commit -m 'two words'" 2 "server.pem"
+cgt 'quoted: git add -A && git commit -m "x y" (unterminated chain shape) is blocked' "" 'git add -A && git commit -m "x y"' 2 "secret-shaped"
+cgt 'quoted: bash -c (hidden git) add + commit is blocked' "" "bash -c 'git add -A && git commit -m x'" 2 "secret-shaped"
+cgt 'quoted: g""it commit (prefilter after stripping quotes) is blocked' .env "g''it commit -m x" 2 "secret-shaped"
+cgt 'quoted: benign message with operators passes' "" 'git commit -m "fix; git add -A && rm -rf x | y"' 0
+cgt 'quoted: echo mentioning git commit passes' "" 'echo "git commit -m x"' 0
+cgt 'quoted: git log with a quoted format passes' "" 'git log --format="%h %s" -n 3' 0
+cgt 'quoted: add of a named plain file with quoted message passes' "" 'git add a.txt && git commit -m "a b"' 0
+for cmd in 'cd "/r" && git push --force origin "main"' 'git -C "/r d" push -f' "bash -c 'git push --force origin main'" "ssh host 'git push -f'" 'git commit -m "a b" && git push --force-with-lease origin "x"'; do
+  t "bash blocks push: $cmd" $S "$(bj "$cmd")" 2 "rewrites or deletes"
+done
+for cmd in 'cd "/r" && git push origin "main"' 'git commit -m "a b; git push -f" && git push' 'git commit -m "push -f" && git push -u origin "my-branch"' 'echo "git push -f"' "echo 'ssh host git push -f'"; do
+  t "bash allows push: $cmd" $S "$(bj "$cmd")" 0
+done
+# M2: staging whose paths the hook cannot see literally is broad
+cgt "xargs git add && git commit is blocked" "" 'ls | xargs git add && git commit -m x' 2 "secret-shaped"
+cgt 'git add $FILES && git commit is blocked' "" 'git add $FILES && git commit -m x' 2 "secret-shaped"
+cgt 'git add "$f" (quoted var) && git commit is blocked' "" 'git add "$f" && git commit -m x' 2 "secret-shaped"
+cgt "git add {} (find -exec) && git commit is blocked" "" 'find . -type f -exec git add {} + ; git commit -m x' 2 "secret-shaped"
+cgt "git add with a quoted-space pathspec && git commit is blocked" "" 'git add "a b.txt" && git commit -m x' 2 "secret-shaped"
+cgt "git add with no pathspec && git commit is blocked" "" 'git add && git commit -m x' 2 "secret-shaped"
+cgt "git add --pathspec-from-file && git commit is blocked" "" 'git add --pathspec-from-file=list.txt && git commit -m x' 2 "secret-shaped"
+cgt "git add of an absolute directory && git commit is blocked" "" "git add $CG && git commit -m x" 2 "secret-shaped"
+cgt "git add of a relative directory && git commit is blocked" "" 'git add proj && git commit -m x' 2 "secret-shaped"
+cgt "git update-index --add && git commit is blocked" "" 'git update-index --add a.txt && git commit -m x' 2 "secret-shaped"
+cgt "git apply --index && git commit is blocked" "" 'git apply --index p.diff && git commit -m x' 2 "secret-shaped"
+cgt "git -c alias.zz=!sh zz && git commit is blocked" "" "git -c alias.zz='!sh x.sh' zz && git commit -m x" 2 "Blocked"
+# M3 / L12: payload .cwd and hook cwd are both judged (bj sends no .cwd)
+cgp() { # cgp <name> <payload cwd or ""> <hook cwd> <staged in CG or ""> <command> <rc> [regex]
+  local out rc2 e2 js; js=$(jq -cn --arg c "$5" --arg d "$2" '{tool_name:"Bash",tool_input:{command:$c}} + (if $d == "" then {} else {cwd:$d} end)')
+  out=$( cd "$CG" && git reset -q >/dev/null 2>&1; [ -z "$4" ] || git add -f -- "$4" >/dev/null 2>&1; cd "$3" && run $S "$js"; printf '%s\n%s' "$rc" "$err" ); rc2=${out%%$'\n'*}; e2=${out#*$'\n'}
+  if [ "$rc2" != "$6" ]; then bad "$1" "rc=$rc2 want $6; $e2"; elif [ -n "${7:-}" ] && ! printf '%s' "$e2" | grep -Eq "$7"; then bad "$1" "stderr lacks /$7/: $e2"; else ok "$1"; fi
+}
+mkdir -p "$tmp/elsewhere"
+cgp "payload cwd in the repo, hook cwd elsewhere: staged .env blocked" "$CG" "$tmp/elsewhere" .env 'git commit -m x' 2 "secret-shaped"
+cgp "hook cwd in the repo, payload cwd elsewhere: staged .env blocked" "$tmp/elsewhere" "$CG" .env 'git commit -m x' 2 "secret-shaped"
+cgp "both elsewhere (not a repo): commit allowed" "$tmp/elsewhere" "$tmp/elsewhere" .env 'git commit -m x' 0
+cgp "subshell cd away, commit after it: cwd repo still judged" "$CG" "$tmp/elsewhere" .env "(cd $tmp/elsewhere && ls); git commit -m x" 2 "secret-shaped"
+cgp 'bare cd then commit: payload repo still judged' "$CG" "$tmp/elsewhere" .env 'cd && git commit -m x' 2 "secret-shaped"
+cgp 'cd - then commit: payload repo still judged' "$CG" "$tmp/elsewhere" .env 'cd /tmp; cd - ; git commit -m x' 2 "secret-shaped"
+cgp 'echo $(cd ..) then commit: payload repo still judged' "$CG/proj" "$tmp/elsewhere" .env 'echo $(cd ..); git commit -m x' 2 "secret-shaped"
+cgp "payload cwd + absolute cd to the repo: add -A && commit blocked" "$tmp/elsewhere" "$tmp/elsewhere" "" "cd \"$CG\" && git add -A && git commit -m \"a b\"" 2 "secret-shaped"
+# M4: credential matchers need the directory, so paths are judged absolute
+CG5="$tmp/cg5"; mkdir -p "$CG5/p/.aws" "$CG5/p/.kube"; ( cd "$CG5" && git init -q && git config user.email t@t && git config user.name t && printf 'x\n' > a.txt && printf '[d]\n' > p/.aws/credentials && printf 'h:1:d:u:p\n' > .pgpass && printf 'k\n' > p/.kube/config \
+  && printf 'tok\n' > .npmrc && git add a.txt && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+cg5() { local out rc2 e2; out=$( cd "$CG5" && git reset -q >/dev/null 2>&1; [ -z "$2" ] || git add -f -- "$2" >/dev/null 2>&1; run $S "$(bj "$3")" ${4:+"$4"}; printf '%s\n%s' "$rc" "$err" ); rc2=${out%%$'\n'*}; e2=${out#*$'\n'}
+  if [ "$rc2" != "$5" ]; then bad "$1" "rc=$rc2 want $5; $e2"; else ok "$1"; fi; }
+cg5 "staged p/.aws/credentials: commit blocked" p/.aws/credentials 'git commit -m x' "" 2
+cg5 "staged .pgpass: commit blocked" .pgpass 'git commit -m x' "" 2
+cg5 "staged p/.kube/config: commit blocked" p/.kube/config 'git commit -m x' "" 2
+cg5 "git add .pgpass && commit blocked" "" 'git add .pgpass && git commit -m x' "" 2
+cg5 "git add p/.kube/config && commit blocked" "" 'git add p/.kube/config && git commit -m x' "" 2
+cg5 "git add -f p/.aws/credentials blocked" "" 'git add -f p/.aws/credentials' "" 2
+cg5 "project .npmrc (repo not a home dir) still passes" .npmrc 'git commit -m x' "HOME=/nonexistent-home" 0
+cg5 "repo at \$HOME: staged .npmrc is blocked" .npmrc 'git commit -m x' "HOME=$(cd "$CG5" && pwd -P)" 2
+cg5 "repo at \$HOME: git add .npmrc && commit is blocked" "" 'git add .npmrc && git commit -m x' "HOME=$(cd "$CG5" && pwd -P)" 2
+# L8: no temp file means no verdict for a commit: fail closed
+cg5 "commit with an unwritable TMPDIR is blocked (fail closed)" a.txt 'git commit -m x' "TMPDIR=$tmp/no/such/dir" 2
+cg5 "non-commit command with an unwritable TMPDIR passes" "" 'git status' "TMPDIR=$tmp/no/such/dir" 0
+# L11: control characters in a printed name
+( cd "$CG5" && git reset -q >/dev/null 2>&1; n=$(printf 'bad\033[31mname.pem'); printf 'k\n' > "$n"; git add -f -- "$n" >/dev/null 2>&1; run $S "$(bj 'git commit -m x')"; rm -f "$n"; git reset -q >/dev/null 2>&1
+  [ "$rc" = 2 ] && ! printf '%s' "$err" | grep -q "$(printf '\033')" && printf '%s' "$err" | grep -q 'bad' && echo OKK || echo "BADD rc=$rc" ) > "$tmp/l11.out" 2>&1
+grep -q OKK "$tmp/l11.out" && ok "a staged name with an escape character is printed without it" || bad "control chars in names" "$(cat "$tmp/l11.out")"
 # round-5 review: $HOME spellings and path normalisation, /proc/<pid>/environ, gcloud words split by @, credential printers
 for cmd in 'cat "$HOME"/.npmrc' 'cat ${HOME}/.npmrc' 'cat "${HOME}/.npmrc"' 'cat "$HOME/.npmrc"' 'cat ~/./.npmrc' 'cat /home/u//.npmrc' 'cat /home/u/../u/.npmrc' \
            'cat /proc/$$/environ' 'cat /proc/$PPID/environ' 'xxd "/proc/$$/environ"' 'cat ~/.config/gcloud/legacy_credentials/me@x.com/adc.json' 'ls ~/.config/gcloud'; do

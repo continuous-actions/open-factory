@@ -2,7 +2,7 @@
 # factory-lanes.sh: parallel lanes via git worktrees, tool-neutral.
 #   init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] [--isolate=worktree|clone] FILE | run --tool T [caps] [--dry-run]
 #   | rerun LANE [--yes] [run options] | check [LANE...] | merge [gate options] [LANE...]
-#   | publish [--dry-run] [--no-checks] [--allow-baseline-failures] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]
+#   | publish [--dry-run] [--no-checks] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]
 # merge gates every lane at a pinned sha: scripts/factory-check.sh --require-checks in a fresh detached
 # worktree of that sha (after any --setup commands) and scripts/risk-tier.sh, both copied from the main
 # checkout's HEAD, against the lane's merge-base with the tip it lands on. A lane that fails checks is refused;
@@ -85,7 +85,7 @@ parse_manifest() {
     case $name in
       *.task) # `lane.task: path`: one path, may contain spaces; read as data only
         name=${name%.task}
-        case $name in ''|-*|*[!a-z0-9-]*) die "$file:$lineno: invalid lane name '$name' in task line" ;; esac
+        case $name in ''|-*|*[!a-z0-9-]*|base) die "$file:$lineno: invalid or reserved lane name '$name' in task line" ;; esac
         rest=${rest#"${rest%%[![:space:]]*}"}; rest=${rest%"${rest##*[![:space:]]}"}
         [ -n "$rest" ] || die "$file:$lineno: task line for '$name' has no path"
         for i in ${TASKL[@]+"${TASKL[@]}"}; do
@@ -94,7 +94,7 @@ parse_manifest() {
         case $rest in /*) ;; *) rest="$(dirname "$file")/$rest" ;; esac
         TASKL+=("$name"); TASKP+=("$rest"); continue ;;
     esac
-    case $name in ''|-*|*[!a-z0-9-]*) die "$file:$lineno: invalid lane name '$name' (use [a-z0-9-]+, not starting with -)" ;; esac
+    case $name in ''|-*|*[!a-z0-9-]*) die "$file:$lineno: invalid lane name '$name' (use [a-z0-9-]+, not starting with -)" ;; base) die "$file:$lineno: lane name 'base' is reserved" ;; esac
     for i in ${LANES[@]+"${LANES[@]}"}; do
       [ "$i" = "$name" ] && die "$file:$lineno: duplicate lane '$name'"
     done
@@ -866,8 +866,7 @@ gate_verify_after() { # what: the main checkout, the gate snapshot, the run stat
   state_verify "$1"
   cfg_verify "$1"
 }
-ALLOW_BASELINE=0; GATE_NOTREE=0; GATE_REPORT=""; GATE_PRE=0
-BASE_RAN=0; BASE_RC=0; BASE_LOG=""; BASE_FAILED=""
+GATE_NOTREE=0; GATE_REPORT=""
 # gate_exec NAME SHA CHECKBASE LOG: a fresh detached worktree of SHA, the setups, then factory-check.sh in it, in its own process
 # group that is killed when the check ends; returns the check's exit status. GATE_NOTREE=1 when the tree could not be created.
 gate_exec() {
@@ -912,49 +911,28 @@ gate_failed_checks() {
 gate_section() {
   awk -v n="$2" 'f&&/^== /{exit} /^== /{h=$0; sub(/^== [^:]*: /,"",h); sub(/  \[runner.*$/,"",h); if (h==n) {f=1; k=0; next}} f&&k<6{print; k++}' "$1"
 }
-# The base tree gets the same gate once per command, and only when a lane's check failed: a project whose baseline already fails
-# a check (pre-existing type errors, tests that panic as root) must say so, not just refuse. Judged per failing check and exit status.
-gate_base_run() {
-  [ "$BASE_RAN" -eq 0 ] || return 0
-  BASE_RAN=1; BASE_LOG="$GLOGS/base.check.log"
-  local b; b=$(state_get base)
-  gate_exec base "$b" "$b" "$BASE_LOG"; BASE_RC=$?
-  [ "$GATE_NOTREE" -eq 0 ] || { BASE_RC=-1; return 0; }
-  BASE_FAILED=""; [ "$BASE_RC" -eq 0 ] || BASE_FAILED=$(gate_failed_checks "$BASE_LOG")
-  gate_verify_after "$GATE_WHAT"
-}
-# gate_explain LANE LOG: after a failed lane gate, sets GATE_REPORT (what to print) and GATE_PRE=1 when every failing check also fails on the base
+# gate_explain LANE LOG: after a failed lane gate, sets GATE_REPORT: each failing check, its exit status and first lines, and the log path.
+# Advisory only: the decision to refuse was made from the gate's exit status, never from this log (lane code can write to it); every
+# line from it is stripped of control characters before it is printed.
 gate_explain() {
-  local lane=$1 log=$2 fl n e be tab st new=0 old=0 unv=0 b
-  tab=$(printf '\t'); GATE_REPORT=""; GATE_PRE=0
+  local log=$2 fl n e tab
+  tab=$(printf '\t'); GATE_REPORT=""
   fl=$(gate_failed_checks "$log")
-  grep -qE '^== (cargo |panic scan|rust test registration|project memory)' "$log" 2>/dev/null && unv=1
   if [ -z "$fl" ]; then
     GATE_REPORT="  could not tell which check failed from the log (full log: $log)"; return 0
   fi
-  b=$(state_get base)
-  gate_base_run
   while IFS="$tab" read -r n e; do
     [ -n "$n" ] || continue
-    be=$(printf '%s\n' "$BASE_FAILED" | awk -F'\t' -v n="$n" '$1==n{print $2; exit}')
-    if [ "$BASE_RC" -lt 0 ]; then st="not compared (no base tree)"; new=$((new+1))
-    elif [ -n "$be" ] && [ "$be" = "$e" ]; then st="pre-existing on base ${b:0:12} (same exit)"; old=$((old+1))
-    else st="NEW: passes on base ${b:0:12}, fails in the lane"; new=$((new+1)); fi
-    GATE_REPORT="$GATE_REPORT  failing check $n (exit $e): $st"$'\n'
+    GATE_REPORT="$GATE_REPORT  failing check $n (exit $e)"$'\n'
     GATE_REPORT="$GATE_REPORT$(gate_section "$log" "$n" | sed 's/^/    | /')"$'\n'
   done <<< "$fl"
-  GATE_REPORT="${GATE_REPORT}  log: $log"
-  [ "$BASE_RC" -lt 0 ] || GATE_REPORT="$GATE_REPORT; base log: $BASE_LOG"
-  if [ "$new" -eq 0 ] && [ "$old" -gt 0 ] && [ "$unv" -eq 0 ]; then
-    GATE_PRE=1
-    GATE_REPORT="$GATE_REPORT"$'\n'"  every failing check also fails on the base, so this lane did not break it. To accept exactly those checks and go on: add --allow-baseline-failures (it accepts only checks that also fail on the base with the same exit; a check that passes on the base but fails in a lane still refuses; T3 gating is unchanged)"
-  elif [ "$unv" -eq 1 ]; then
-    GATE_REPORT="$GATE_REPORT"$'\n'"  the log also holds Rust, panic-scan or project-memory checks, whose failures cannot be compared with the base; --allow-baseline-failures does not apply"
-  fi
+  GATE_REPORT="${GATE_REPORT}  log: $log"$'\n'"  a failing gate always refuses. If the same check also fails on main it may be pre-existing: compare the output and fix it on main first, or run merge --no-checks as a human decision"
+  GATE_REPORT=$(printf '%s' "$GATE_REPORT" | clean_text)
 }
-gate_checks() { # lane base sha -> GATE_CHECK pass|baseline|fail|skipped|missing|moved|notree; returns 1 unless pass, baseline or skipped
+clean_text() { tr -d '\000-\010\013-\037\177'; }
+gate_checks() { # lane base sha -> GATE_CHECK pass|fail|skipped|missing|moved|notree; returns 1 unless pass or skipped
   local lane=$1 base=$2 sha=$3 rc
-  GATE_LOG=""; GATE_REPORT=""; GATE_PRE=0
+  GATE_LOG=""; GATE_REPORT=""
   if [ "$NOCHECKS" -eq 1 ]; then GATE_CHECK=skipped; return 0; fi
   if [ ! -f "$GSNAP/scripts/factory-check.sh" ]; then GATE_CHECK=missing; return 1; fi
   GATE_LOG="$GLOGS/$lane.check.log"
@@ -965,11 +943,10 @@ gate_checks() { # lane base sha -> GATE_CHECK pass|baseline|fail|skipped|missing
   gate_verify_after "$GATE_WHAT"
   if [ "$GATE_CHECK" = fail ]; then
     gate_explain "$lane" "$GATE_LOG"
-    [ "$GATE_PRE" -eq 1 ] && [ "$ALLOW_BASELINE" -eq 1 ] && GATE_CHECK=baseline
   fi
   # the gate tree was the pinned sha; the lane must still be there for that result to be the lane's
   lane_at "$lane" "$sha" || { GATE_CHECK=moved; [ "$LANE_AT_CFG" -eq 0 ] || GATE_CHECK=cfg; }
-  [ "$GATE_CHECK" = pass ] || [ "$GATE_CHECK" = baseline ]
+  [ "$GATE_CHECK" = pass ]
 }
 # cfg_hint LANE: what to do when a lane's git config changed (printed by merge, publish and check refusals)
 cfg_hint() {
@@ -999,7 +976,6 @@ gate_tier() { # base sha -> GATE_TIER, GATE_REVIEW, GATE_T3WHY (the paths that m
 gate_check_desc() {
   case $GATE_CHECK in
     pass) echo "pass (scripts/factory-check.sh --require-checks)" ;;
-    baseline) echo "ACCEPTED with failures that also exist on the base (--allow-baseline-failures)" ;;
     fail) echo "FAILED (scripts/factory-check.sh --require-checks)" ;;
     moved) echo "NOT TRUSTED (the lane branch or worktree moved while it was gated)" ;;
     cfg) echo "NOT TRUSTED (lane config changed while it was gated)" ;;
@@ -1071,12 +1047,11 @@ cmd_merge() {
   while [ $# -gt 0 ]; do
     case $1 in
       --no-checks) NOCHECKS=1; shift ;;
-      --allow-baseline-failures) ALLOW_BASELINE=1; shift ;;
       --into-default) into=1; shift ;;
       --accept-t3) [ $# -ge 2 ] || die "--accept-t3 needs a lane name"; accept+=("$2"); shift 2 ;;
       --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
       --no-derive) NODERIVE=1; shift ;;
-      -*) die "usage: merge [--no-checks] [--allow-baseline-failures] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...]" ;;
+      -*) die "usage: merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -1134,7 +1109,7 @@ cmd_merge() {
       fail)
         echo "refuse $lane: checks failed in a fresh tree of ${sha:0:12} (full log: $GATE_LOG):"
         [ -z "$GATE_REPORT" ] || printf '%s\n' "$GATE_REPORT"
-        tail -n 15 "$GATE_LOG" | sed 's/^/  | /'
+        tail -n 15 "$GATE_LOG" | clean_text | sed 's/^/  | /'
         refused="$refused $lane"; continue ;;
       notree)
         echo "refuse $lane: could not create a gate worktree for ${sha:0:12} (log: $GATE_LOG)"
@@ -1293,11 +1268,10 @@ cmd_publish() {
     case $1 in
       --dry-run) dry=1; shift ;;
       --no-checks) NOCHECKS=1; shift ;;
-      --allow-baseline-failures) ALLOW_BASELINE=1; shift ;;
       --base) [ $# -ge 2 ] || die "--base needs a branch"; basebr=$2; shift 2 ;;
       --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
       --no-derive) NODERIVE=1; shift ;;
-      -*) die "usage: publish [--dry-run] [--no-checks] [--allow-baseline-failures] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...]" ;;
+      -*) die "usage: publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done

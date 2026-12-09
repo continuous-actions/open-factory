@@ -284,24 +284,267 @@ glob_guard() {
 $c
 GGEOF
 }
+# secret_path <path>: 0 when the path names a secret file by the same matchers as the file tools: .env* (not
+# .example/.sample/.template), private keys (*.pem *.key ... but not *.pub.pem, *.crt, CA bundles), id_rsa and the credential files.
+# Only exit status 2 (a deny) from check_path / key_guard is a hit: ordinary config such as a project .npmrc returns 1 there.
+secret_path() {
+  local rc
+  ( check_path "$1" ) >/dev/null 2>&1; rc=$?; [ "$rc" = 2 ] && return 0
+  ( key_guard "$1" ) >/dev/null 2>&1; rc=$?; [ "$rc" = 2 ] && return 0
+  return 1
+}
+# san <text>: a name safe to print (control characters removed, shell-quoted), for stderr messages
+san() { local s; s=$(printf '%s' "$1" | tr -d '[:cntrl:]'); printf '%q' "$s"; }
+# cg_resolve <base dir> <word>: prints the absolute directory <word> names from <base>, or fails (unset $VAR, quoted spaces, missing dir).
+cg_resolve() {
+  local d=$2 r
+  case "$d" in '~') d=${HOME:-};; '~/'*) d=${HOME:-}/${d#\~/};; esac
+  case "$d" in ''|*'$'*|*$'\003'*) return 1;; esac
+  r=$( CDPATH= cd -P -- "$1" 2>/dev/null && CDPATH= cd -P -- "$d" 2>/dev/null && pwd -P ) || return 1
+  [ -n "$r" ] || return 1
+  printf '%s\n' "${r##*$'\n'}"   # last line only
+}
+# cg_unquote <command>: sets UQ to the command with quote state tracked (' and ", backslash escapes): a quoted span that holds
+# whitespace or a shell operator (; & | ( ) < > `) becomes one placeholder (\003) so its text cannot split the command or pose as a
+# git word; other quoted spans lose their quotes ("push" -> push, g''it -> git); operators outside quotes are left for the splitter.
+# A double-quoted span holding $( or a backtick is kept as is (it runs). UQ_HID=1 when a placeholder replaced a span that follows
+# -c / eval and names git (bash -c 'git commit'): the callers then re-judge the quote-stripped text.
+cg_unquote() {
+  local s=$1 out="" i=0 n j ch q c2 span pv nx ph=$'\003' wsops=$' \t\n;&|()<>`'
+  UQ_HID=0
+  case "$s" in *[\"\'\\]*) ;; *) UQ=$s; return 0;; esac
+  n=${#s}
+  while [ "$i" -lt "$n" ]; do
+    ch=${s:i:1}
+    case "$ch" in
+      \\) i=$((i+1)); nx=${s:i:1}
+        case "$nx" in ''|$'\n') ;; ' '|$'\t'|';'|'&'|'|'|'('|')'|'<'|'>'|'`') out+=$ph;; *) out+=$nx;; esac;;
+      \'|\")
+        q=$ch; j=$((i+1))
+        while [ "$j" -lt "$n" ]; do
+          c2=${s:j:1}
+          if [ "$q" = '"' ] && [ "$c2" = '\' ]; then j=$((j+2)); continue; fi
+          [ "$c2" = "$q" ] && break
+          j=$((j+1))
+        done
+        [ "$j" -le "$n" ] || j=$n
+        span=${s:i+1:j-i-1}
+        if [ -z "$span" ]; then
+          pv=${out: -1}; nx=${s:j+1:1}
+          case "$wsops" in *"$pv"*) case "$wsops" in *"$nx"*) out+=$ph;; esac;; esac   # an empty argument ("") stays one; g''it vanishes
+        elif [ "$q" = '"' ] && case "$span" in *'$('*|*'`'*) true;; *) false;; esac; then
+          out+=$span
+        else
+          case "$span" in
+            *[[:space:]\;\&\|\(\)\<\>\`]*)
+              out+=$ph
+              case " $span " in *[!A-Za-z0-9_./-]git[!A-Za-z0-9_./-]*) case " $out" in *" -c "$ph|*" -lc "$ph|*" -cl "$ph|*" -ic "$ph|*" eval "$ph) UQ_HID=1;; esac;; esac;;
+            *) out+=$span;;
+          esac
+        fi
+        i=$j;;
+      *) out+=$ch;;
+    esac
+    i=$((i+1))
+  done
+  UQ=$out
+}
+cg_segs() { printf '%s\n' "$1" | tr ';&|()`' '\n\n\n\n\n\n'; }
+cg_adddir() { local x; for x in ${CG_DIRS[@]+"${CG_DIRS[@]}"}; do [ "$x" = "$1" ] && return 0; done; CG_DIRS+=("$1"); }
+# commit_guard <command>: block `git commit` (also -a/-am/--amend, a pathspec) while the index, the tracked changes a commit would take
+# (-a, a pathspec) or, when the same command also stages (git add/rm/mv/stash/checkout/restore/switch, update-index --add,
+# apply --index, xargs git add, a non-literal or directory pathspec), the untracked-not-ignored and modified paths hold a
+# secret-shaped path (with add -f also the ignored ones), and `git add -f/--force` of one (an ignored .env is otherwise never
+# staged). The repositories checked are the union of the payload cwd, the hook cwd and every directory a `cd DIR` / `git -C DIR`
+# word resolves to (subshells, popd, cd -, bare cd and $(cd ..) are not modelled, so every candidate is scanned; an unresolvable
+# DIR falls back to the cwd). Quotes are tracked (see cg_unquote); when nothing was recognised but the command still has a git word
+# followed by commit, the scan is broad. Judged per simple command like push_guard. Reads only path names (git diff/ls-files -z),
+# never contents. A git error (not a repository, ...) allows: git itself then fails too. Not covered: git aliases from config
+# files (only `git -c alias.x=...` is seen), paths staged by an earlier tool call that are then changed again by a script, secrets
+# inside ordinary files, commits hidden behind eval or a variable.
+commit_guard() {
+  local pcwd i d flat
+  flat=${1//[\"\'\\]/}
+  case "$flat" in *git*) ;; *) return 0;; esac   # cheap skip: no git word, even through g''it
+  CG_BROAD=0; CG_FORCE=0; CG_NAMED=""; CG_B=(); CG_A=(); CG_P=(); CG_DIRS=(); CG_SEEN=0; CG_ECHO=0; CG_XARGS=0
+  pcwd=$(printf '%s' "$in" | jq -r '.cwd // empty' 2>/dev/null)
+  d=$(cg_resolve "$PWD" "${pcwd:-.}") || d=$(cg_resolve "$PWD" .) || d=$PWD
+  CG_CUR=$d; cg_adddir "$d"
+  d=$(cg_resolve "$PWD" .) || d=$PWD; cg_adddir "$d"
+  cg_unquote "$1"
+  commit_pass "$UQ"
+  if [ "$UQ_HID" = 1 ] || [ "$CG_SEEN" = 0 ]; then CG_CUR=${CG_DIRS[0]}; commit_pass "$flat"; fi
+  if [ "${#CG_B[@]}" = 0 ] && [ "$CG_ECHO" = 0 ] && printf '%s\n' "$flat" | grep -Eq '(^|[^A-Za-z0-9_.-])git([[:space:]]+[^;&|]*)?[[:space:]]commit([^A-Za-z0-9_-]|$)'; then
+    CG_BROAD=1; CG_B+=("${CG_DIRS[0]}"); CG_A+=(1); CG_P+=("")   # fail closed: a commit we could not parse
+  fi
+  [ "${#CG_B[@]}" -gt 0 ] || return 0
+  if [ -n "$CG_NAMED" ]; then
+    rule=git-add-secret; echo "Blocked: git add of a secret-shaped path ($(san "$CG_NAMED")) in the same command as git commit; .env files, private keys and credential files must not be committed. The user must handle them themselves." >&2; exit 2
+  fi
+  i=0; while [ "$i" -lt "${#CG_B[@]}" ]; do
+    for d in "${CG_DIRS[@]}"; do cg_scan "$d" "${CG_A[$i]}" "${CG_P[$i]}"; done
+    i=$((i+1))
+  done
+}
+commit_pass() {
+  local seg w arg xg
+  while IFS= read -r seg; do
+    case "$seg" in *git*|*cd*|*pushd*) ;; *) continue;; esac
+    case "$seg" in *git*) CG_SEEN=1;; esac
+    seg=${seg//[\"\'\\]/}
+    set -f; set -- $seg; set +f
+    case "${1:-}" in echo|printf) CG_ECHO=1; continue;; esac
+    case "${1:-}" in cd|pushd)
+      shift; arg=""
+      while [ $# -gt 0 ]; do case "$1" in -) arg=-; break;; -*) shift;; *) arg=$1; break;; esac; done
+      if [ "$arg" = - ]; then :
+      elif [ -z "$arg" ]; then if w=$(cg_resolve "${HOME:-/}" .); then CG_CUR=$w; cg_adddir "$w"; fi
+      elif w=$(cg_resolve "$CG_CUR" "$arg"); then CG_CUR=$w; cg_adddir "$w"; fi
+      continue;;
+    esac
+    xg=0
+    while [ $# -gt 0 ]; do
+      w=${1##*/}; shift
+      [ "$w" = xargs ] && xg=1
+      if [ "$w" = git ]; then CG_XARGS=$xg; commit_guard_args "$@"; fi
+    done
+  done <<CGEOF
+$(cg_segs "$1")
+CGEOF
+}
+# cg_scan <dir> <all 0|1> <pathspec words, newline separated, or empty>: exits 2 when a secret-shaped path would be committed
+cg_scan() {
+  local base=$1 all=$2 ps=$3 nl f hit="" top w
+  local -a g pa
+  g=(git -c core.hooksPath=/dev/null -c core.fsmonitor= -c diff.relative=false -C "$base")
+  top=$("${g[@]}" rev-parse --show-toplevel 2>/dev/null) || return 0   # not a repository: git itself will fail
+  [ -n "$top" ] || return 0
+  nl=$(mktemp "${TMPDIR:-/tmp}/secret-guard.XXXXXX" 2>/dev/null) || { rule=git-commit-secret; echo "Blocked: the secret guard could not create a temporary file to check what git commit would include (is TMPDIR writable?)." >&2; exit 2; }
+  pa=()
+  if [ -n "$ps" ]; then
+    set -f; local IFS=$'\n'; for w in $ps; do pa+=("$w"); done; unset IFS; set +f
+    for w in ${pa[@]+"${pa[@]}"}; do case "$w" in *$'\003'*|*'$'*) pa=(); break;; esac; done
+  fi
+  {
+    "${g[@]}" diff --cached --name-only -z --diff-filter=d --no-renames 2>/dev/null
+    if [ "$all" = 1 ] || [ "$CG_BROAD" = 1 ] || [ -n "$ps" ]; then
+      if [ "$all" = 1 ] || [ "$CG_BROAD" = 1 ] || [ "${#pa[@]}" = 0 ]; then "${g[@]}" diff --name-only -z --diff-filter=d --no-renames 2>/dev/null
+      else "${g[@]}" diff --name-only -z --diff-filter=d --no-renames -- "${pa[@]}" 2>/dev/null; fi
+    fi
+    if [ "$CG_BROAD" = 1 ]; then
+      "${g[@]}" -C "$top" ls-files -z --others --exclude-standard 2>/dev/null
+      [ "$CG_FORCE" = 0 ] || "${g[@]}" -C "$top" ls-files -z --others --ignored --exclude-standard 2>/dev/null
+    fi
+  } | tr '[:upper:]' '[:lower:]' > "$nl"   # lower-cased once; the matchers lower-case again, which is cheap on the few that pass the filter
+  while IFS= read -r -d '' f; do
+    # pure-bash pre-filter (a superset of what secret_path can match): thousands of ordinary paths never fork
+    case "$f" in
+      *.env|*.env.*|.env*|*/.env*|*envrc|*id_rsa|*id_dsa|*id_ecdsa|*id_ed25519|*.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.p8|*.ppk|\
+      .ssh|.ssh/*|*/.ssh|*/.ssh/*|*/.aws/*|*/.kube/*|*/.docker/*|.aws/*|.kube/*|.docker/*|*.netrc|*.pgpass|*.git-credentials|*gradle.properties|*.pypirc|*.npmrc|\
+      *gcloud*|*/proc/*|*environ) ;;
+      *) continue;;
+    esac
+    # judged by absolute path so ~/.aws/credentials-style matchers ($home/.npmrc, */.pgpass, */.kube/config) see the directory
+    if secret_path "$top/$f"; then hit=$f; break; fi
+  done < "$nl"
+  rm -f "$nl"
+  if [ -n "$hit" ]; then rule=git-commit-secret; echo "Blocked: git commit would include a secret-shaped path ($(san "$hit"): .env, private key or credential file). Unstage it (git restore --staged -- <path>) and add it to .gitignore; the user must handle such files themselves. Contents were not read." >&2; exit 2; fi
+}
+commit_guard_args() {
+  local a c ch dir=$CG_CUR sub="" alias_n="" alias_v="" all=0 force=0 broad=0 ps="" skip=0 dd=0 w n r p np ph=$'\003'
+  while [ $# -gt 0 ]; do   # git global options
+    case "$1" in
+      -C) if [ -n "${2:-}" ] && r=$(cg_resolve "$dir" "$2"); then dir=$r; cg_adddir "$r"; fi; shift; [ $# -gt 0 ] && shift;;
+      -c) case "${2:-}" in alias.*=*) alias_n=${2#alias.}; alias_v=${alias_n#*=}; alias_n=${alias_n%%=*};; esac; shift; [ $# -gt 0 ] && shift;;
+      --git-dir|--work-tree|--namespace|--exec-path|--config-env) shift; [ $# -gt 0 ] && shift;;
+      -*) shift;;
+      *) break;;
+    esac
+  done
+  sub=${1:-}; [ -n "$sub" ] && shift
+  if [ -n "$alias_n" ] && [ "$sub" = "$alias_n" ]; then
+    case " add rm mv stash checkout restore switch commit push pull fetch status log diff show branch merge rebase reset tag clone init remote config apply update-index " in
+      *" $sub "*) case "$alias_v" in commit|commit\ *|'!git commit'*) sub=commit;; esac;;
+      *) sub=commit; all=1; CG_BROAD=1;;   # any other alias may expand to a commit that stages: judge it as commit -a, broad
+    esac
+  fi
+  case "$sub" in
+    add)
+      [ "$CG_XARGS" = 0 ] || broad=1   # xargs git add: the paths come from elsewhere
+      for a in "$@"; do
+        case "$a" in
+          --) break;;
+          --*) w=${a#--}; w=${w%%=*}   # long options may be abbreviated (--forc)
+            if [ -n "$w" ]; then
+              case force in "$w"*) force=1;; esac
+              case all in "$w"*) broad=1;; esac
+              case update in "$w"*) broad=1;; esac
+              case pathspec-from-file in "$w"*) broad=1;; esac
+              case pathspec-file-nul in "$w"*) broad=1;; esac
+            fi;;
+          -*) case "${a#-}" in *f*) force=1;; esac; case "${a#-}" in *[Au]*) broad=1;; esac;;
+        esac
+      done
+      np=0; dd=0
+      for a in "$@"; do
+        if [ "$dd" = 0 ]; then case "$a" in --) dd=1; continue;; -*) continue;; esac; fi
+        np=$((np+1))
+        case "$a" in /*) p=$a;; *) p=$dir/$a;; esac
+        if [ "$force" = 1 ] && secret_path "$p"; then rule=git-add-secret; echo "Blocked: git add -f of a secret-shaped path ($(san "$a")); .env files, private keys and credential files must not be committed. The user must handle them themselves." >&2; exit 2; fi
+        case "$a" in .|*/|*[\*\?\[]*|:*|'~'*|*'$'*|*[\{\}]*|*"$ph"*) broad=1;; *) [ ! -d "$p" ] || broad=1; secret_path "$p" && CG_NAMED=$a;; esac
+      done
+      [ "$np" -gt 0 ] || broad=1
+      [ "$broad" = 0 ] || CG_BROAD=1
+      [ "$force" = 0 ] || CG_FORCE=1;;
+    rm|mv|stash|checkout|restore|switch) CG_BROAD=1;;
+    update-index) for a in "$@"; do case "$a" in --a|--ad|--add|--info-only|--cacheinfo|--index-info|--chmod=*) CG_BROAD=1; CG_FORCE=1;; esac; done;;
+    apply) for a in "$@"; do case "$a" in --index|--cached|--ind|--inde|--cache|--cache[d]) CG_BROAD=1; CG_FORCE=1;; esac; done;;
+    commit)
+      for a in "$@"; do
+        if [ "$skip" = 1 ]; then skip=0; continue; fi
+        if [ "$dd" = 1 ]; then ps="$ps${ps:+$'\n'}$a"; continue; fi
+        case "$a" in
+          --) dd=1;;
+          --all|--al|--a) all=1;;
+          --message|--file|--reuse-message|--reedit-message|--template|--author|--date|--cleanup|--fixup|--squash|--trailer) skip=1;;
+          --*) ;;
+          -?*) c=${a#-}
+            while [ -n "$c" ]; do ch=${c:0:1}; c=${c:1}; case "$ch" in a) all=1;; m|F|c|C|t) [ -n "$c" ] || skip=1; c=;; esac; done;;
+          *) ps="$ps${ps:+$'\n'}$a";;
+        esac
+      done
+      cg_adddir "$dir"; CG_B+=("$dir"); CG_A+=("$all"); CG_P+=("$ps");;
+  esac
+}
 # push_guard <command>: block history-rewriting or remote-deleting pushes: --force, --force-with-lease, --mirror, --prune,
 # --delete / -d, a short-flag cluster holding f or d (-f, -uf), a +refspec or an empty-source :ref (delete). Judged per simple
-# command (split on ; & | ( ) and newlines) after git's own global options (-C dir, -c k=v, --git-dir x, ...) and wrappers
-# (sudo, env, command, time) are skipped. A plain git push, git push -u origin branch and git push origin HEAD:refs/heads/x pass.
+# command (split on ; & | ( ) and newlines, quotes tracked by cg_unquote) after git's own global options (-C dir, -c k=v,
+# --git-dir x, ...) and wrappers (sudo, env, command, time) are skipped. A plain git push, git push -u origin branch and
+# git push origin HEAD:refs/heads/x pass. If no git word survives the quote pass (or a -c / eval string hides one), the
+# quote-stripped text is judged as well.
 push_guard() {
+  local flat
+  flat=${1//[\"\'\\]/}
+  case "$flat" in *git*) ;; *) return 0;; esac
+  PG_SEEN=0
+  cg_unquote "$1"
+  push_pass "$UQ"
+  if [ "$UQ_HID" = 1 ] || [ "$PG_SEEN" = 0 ]; then push_pass "$flat"; fi
+}
+push_pass() {
   local seg w
   while IFS= read -r seg; do
-    case "$seg" in *git*) ;; *) continue;; esac   # cheap skip: no git word
+    case "$seg" in *git*) PG_SEEN=1;; *) continue;; esac   # cheap skip: no git word
     # remaining quotes and backslashes are dropped ("push", pu\sh, \+main)
     seg=${seg//[\"\'\\]/}
-    case "${seg# }" in echo\ *|printf\ *) continue;; esac   # text that only mentions a push
     set -f; set -- $seg; set +f
+    case "${1:-}" in echo|printf) continue;; esac   # text that only mentions a push
     while [ $# -gt 0 ]; do   # every git word in the segment (sudo -u git git push ...), not only the first
       w=${1##*/}; shift
       [ "$w" = git ] && push_guard_args "$@"
     done
   done <<EOF
-$(printf '%s\n' "$1" | sed -E -e 's/"[^"]* [^"]*"/Q/g' -e "s/'[^']* [^']*'/Q/g" | tr ';&|()`' '\n\n\n\n\n\n')
+$(cg_segs "$1")
 EOF
 }
 # push_guard_args <words after git>: exits 2 when the git command is a dangerous push
@@ -328,7 +571,7 @@ push_guard_args() {
     esac
   done
   if [ -n "$bad" ]; then
-    rule=git-force-push; echo "Blocked: git push with '$bad' rewrites or deletes remote history. Push normally (git push -u origin <branch>); if a force or delete is truly needed, the user must run it themselves. If the command only mentions it in text (a commit message or PR body), write the text to a file and use git commit -F or gh pr create --body-file." >&2; exit 2
+    rule=git-force-push; echo "Blocked: git push with '$(san "$bad")' rewrites or deletes remote history. Push normally (git push -u origin <branch>); if a force or delete is truly needed, the user must run it themselves. If the command only mentions it in text (a commit message or PR body), write the text to a file and use git commit -F or gh pr create --body-file." >&2; exit 2
   fi
 }
 # Bash: best-effort scan of the command's words for secret files (cat .env, echo > .env, source .env,
@@ -355,6 +598,7 @@ if [ -n "$cmd" ]; then
   glob_guard "$cmd"
   env_dump "$cmd"
   push_guard "$cmd"
+  commit_guard "$cmd"
 fi
 body=$(printf '%s' "$in" | jq -r '[.tool_input.content, .tool_input.new_string, .tool_input.new_source, (.tool_input.edits[]?.new_string)] | map(select(. != null)) | join("\n")')
 if printf '%s' "$body" | grep -Eq '(AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|(^|[^A-Za-z0-9_])ya29\.[0-9A-Za-z_-]{40,}|npm_[A-Za-z0-9]{36}|glpat-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|(sk|rk)_live_[A-Za-z0-9]{16,}|(^|[^A-Za-z0-9_])hf_[A-Za-z0-9]{34,}|-----BEGIN ([A-Z]+ )*PRIVATE KEY( BLOCK)?-----|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|xox[baprs]-[A-Za-z0-9-]{10,}|(^|[^A-Za-z0-9])sk-(ant-|proj-)?[A-Za-z0-9_-]{32,}'; then

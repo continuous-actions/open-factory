@@ -10,7 +10,7 @@
 # Without --setup the gate tree gets the same derived setup as `run --dry-run` shows (e.g. npm ci --ignore-scripts), unless a lane
 # changed a manifest, lockfile or package-manager config (then pass --setup) or --no-derive is given. Lanes merge into the integration branch lanes/<plan>,
 # never into the checked-out branch unless --into-default.
-# `init [FILE]` writes a starter manifest derived from the repo layout (never overwrites; default <repo-parent>/<repo>.lanes).
+# `init [FILE]` writes a starter manifest derived from the repo layout (never overwrites; default <repo-parent>/<repo>.lanes, never inside the repo).
 # run/rerun/merge/publish derive --setup and --allow-cmd defaults from the stack at HEAD (see derive_stack) unless given or --no-derive.
 # Manifest line: `lane-name: glob glob ...` (# comments and blank lines ok).
 # Optional task line: `lane-name.task: path/to/task.md` (relative to the manifest's directory),
@@ -626,6 +626,10 @@ cmd_start() {
   done
   cfg_record
   echo "started run $RUN from $base (plan $plan; merge goes to branch lanes/$plan)"
+  # lane worktrees live under .factory/lanes inside the repo: project tools that scan the tree see them
+  if g ls-files -z 2>/dev/null | tr '\0' '\n' | grep -Eq '(^|/)(package\.json|tsconfig[^/]*\.json|vitest\.config\.[^/]*|vite\.config\.[^/]*|jest\.config\.[^/]*|\.eslintrc[^/]*|eslint\.config\.[^/]*)$'; then
+    echo "WARN JS/TS tooling detected (package.json, tsconfig, vitest, jest or eslint): exclude .factory/** in your lint/test config while lanes exist (lane worktrees live there)"
+  fi
 }
 
 # Prints problems for one lane; returns 1 if any. The lane BRANCH is what merge takes,
@@ -1107,7 +1111,7 @@ cmd_merge() {
   CHECKOUT_NOTE=""
   if [ "$into" -eq 0 ] && [ "$(g symbolic-ref -q --short HEAD 2>/dev/null)" = "$target" ]; then
     a=$(state_get origbranch); [ -n "$a" ] || a=$cur
-    [ "$a" = "$target" ] || CHECKOUT_NOTE="checked out: $target (the main checkout was on $a). It stays checked out because this run's later merge, check and clean expect it (they compare against the integration tip); to go back now: git checkout $a (merge will switch to $target again); after clean, go back with: git checkout $a"
+    [ "$a" = "$target" ] || CHECKOUT_NOTE="now on $target (the main checkout was on $a); run git checkout $a when you are done with this run (after clean). It stays checked out until then because this run's later merge, check and clean compare against the integration tip"
   fi
   for i in ${ready[@]+"${!ready[@]}"}; do
     lane=${ready[$i]}; sha=${readysha[$i]}; br="factory/$run/$lane"
@@ -1380,11 +1384,8 @@ cmd_clean() {
     rm -f "${SD:?}/$lane.owned" "${SD:?}/$lane.task.md" "${PS:?}/$lane.owned"; echo "cleaned $lane"
   done
   [ "$archived" -eq 0 ] || echo "the clones' branches, stashes and HEADs are kept in this repo under refs/factory-archive/$run/ (delete them with git update-ref -d when you no longer need them)"
-  local ob hb
-  ob=$(state_get origbranch); hb=$(g symbolic-ref -q --short HEAD 2>/dev/null) || hb=""
   if [ "$left" -eq 0 ]; then
     state_remove; g worktree prune; echo "clean OK"
-    case $ob in ''|-*|*[!A-Za-z0-9._/-]*) ;; *) [ "$ob" = "$hb" ] || echo "the main checkout is on ${hb:-a detached HEAD}; go back to your branch with: git checkout $ob" ;; esac
   else exit 1; fi
 }
 
@@ -1637,6 +1638,10 @@ derive_stack() { # [setup|allow|both]: fills DERIVED_SETUP / DERIVED_ALLOW (cwd 
       fi
     done
     for inst in ${DERIVED_SETUP[@]+"${!DERIVED_SETUP[@]}"}; do plain_cmd --setup "${DERIVED_SETUP[$inst]}"; done
+    # python without a uv.lock: nothing is installed in the fresh gate tree, so pytest/ruff/mypy from PATH miss the project's .venv
+    if ! derive_blob uv.lock && { derive_blob pyproject.toml || derive_blob setup.py || derive_blob requirements.txt || derive_blob Pipfile; }; then
+      DERIVE_NOTE="${DERIVE_NOTE:+$DERIVE_NOTE; }python project without uv.lock: no setup is derived and the gate tree has no .venv, so tests fail with ModuleNotFoundError. Pass --setup 'uv sync --frozen' (needs a committed uv.lock), or --setup 'bash .factory/lanes-setup.sh' (ONE command: a script committed on main under .factory/ that creates the venv and installs; set python-venv=1 in .factory/stack.conf so checks use .venv/bin tools); --setup takes one plain command, never a compound or sh -c"
+    fi
     [ "$n" -eq 0 ] || DERIVE_NOTE="${DERIVE_NOTE:+$DERIVE_NOTE; }$n yarn berry sub-project install(s) skipped (no --cwd); pass --setup"
   fi
   [ "$skipped" -eq 0 ] || DERIVE_NOTE="${DERIVE_NOTE:+$DERIVE_NOTE; }$skipped allow-list line(s) dropped (unexpected character)"
@@ -1711,6 +1716,7 @@ cmd_init() {
   cwd0=$PWD; cd "$TOP" || die "cannot enter $TOP"
   if [ -z "$out" ]; then out="$(dirname "$TOP")/$(basename "$TOP").lanes"; fi
   case $out in /*|-) ;; *) out="$cwd0/$out" ;; esac
+  case $out in "$TOP"/*) g check-ignore -q -- "$out" 2>/dev/null || die "$out is inside the repo; start needs a clean main checkout and would refuse it. Omit FILE (default $(dirname "$TOP")/$(basename "$TOP").lanes), pass a path outside the repo, or '-' to print it" ;; esac
   if [ "$out" != - ] && { [ -e "$out" ] || [ -L "$out" ]; }; then die "$out already exists; init never overwrites (pass another FILE)"; fi
   # unit keys: top-level dirs, and members one level down (top/sub) for every dir that has 2+ of them
   g ls-files -z > "$TMPF" || die "git ls-files failed"
@@ -1829,8 +1835,9 @@ cmd_init() {
   fi
   rm -f "$tmp"
   echo "wrote $out: ${#LN[@]} lane(s): ${LN[*]}"
-  case $out in "$TOP"/*) echo "note: $out is inside the repo; start needs a clean main checkout, so move or ignore it" ;; esac
-  echo "next: edit it, add lane.task lines, then factory-lanes.sh plan $out"
+  case $out in "$TOP"/*) echo "note: $out is inside the repo but git-ignored, so start does not count it as a change; keep it ignored" ;; esac
+  local qo; qo=$(printf '%q' "$out")
+  echo "next: edit it, add lane.task lines, then: bash scripts/factory-lanes.sh plan $qo && bash scripts/factory-lanes.sh start $qo"
 }
 
 PIDS=(); STATE=(); TASKSHA=(); INTR=0; SIG=""; RERUN_LANE=""; RERUN_YES=0

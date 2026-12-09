@@ -158,6 +158,27 @@ def real_dir(p):
     return stat.S_ISDIR(st.st_mode) and getattr(st, "st_reparse_tag", 0) not in (0xA000000C, 0xA0000003)
 
 
+OUTCOME_STATES = ("merged", "closed", "open", "none")
+
+
+def read_outcomes(d):
+    """Count the states in <id>.outcome.json files (written by factory-outcomes.sh). Untrusted: only a fixed set of
+    state words is counted, anything else is ignored; at most MAX_FILES files, each read through safe_read."""
+    c = Counter()
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".outcome.json"))[:MAX_FILES]
+    except OSError:
+        return c
+    for name in names:
+        try:
+            v = json.loads(safe_read(os.path.join(d, name), MAX_FILE).decode("utf-8", "replace"))
+        except (OSError, ValueError, NotRegular, Oversize):
+            continue
+        if isinstance(v, dict) and isinstance(v.get("state"), str) and v["state"] in OUTCOME_STATES:
+            c[v["state"]] += 1
+    return c
+
+
 def new_skipped():
     return {"malformed": 0, "oversize": 0, "nonregular": 0, "duplicate": 0, "capped": 0}
 
@@ -486,6 +507,11 @@ def render_report(rep, sk):
     for b in rep["blocked_on"]:
         L.append("  %dx %s" % (b["count"], b["text"]))
     L.append("")
+    oc = rep.get("outcomes")
+    if oc:
+        L.append("== Outcomes (what happened to completed runs' pull requests; from factory-outcomes.sh) ==")
+        L.append("  " + ", ".join("%s %d" % (k, oc.get(k, 0)) for k in OUTCOME_STATES))
+        L.append("")
     u = rep["usage"]
     L.append("== Usage ==")
     L.append("  reviewers_started: %d" % u["reviewers_started"])
@@ -549,6 +575,10 @@ def run(a):
         print("factory-insights: cannot read %s: %s" % (esc(runs), esc(e.strerror or e)), file=sys.stderr)
         return 2
     n = rep["runs"]["total"]
+    if os.path.lexists(runs) and not os.path.islink(runs) and real_dir(runs):
+        oc = read_outcomes(runs)
+        if oc:
+            rep["outcomes"] = {k: oc.get(k, 0) for k in OUTCOME_STATES}
     if note is None and n == 0:
         note = "no run records found in %s" % esc(runs)
     if a.command == "report":

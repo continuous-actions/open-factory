@@ -183,6 +183,10 @@ if [ "$with_rust" = 0 ] && [ -f "$src/scripts/factory-stack.sh" ] && ! has_cargo
   # same detection as `factory-stack.sh --list` (read-only: it only looks at root files); custom rows come from stack.conf, not detection
   other_stacks="$(stack_run --list --no-rust 2>/dev/null | awk -F'\t' '$1!="" && $1!="custom" && $1!="rust" && $1!="docs"{print $1}' | LC_ALL=C sort -u | tr '\n' ' ')" || other_stacks=""
   [ -n "${other_stacks// /}" ] && skip_rust=1
+  if [ -z "${other_stacks// /}" ]; then   # a manifest with no configured tools (a bare pyproject.toml, a package.json without scripts) is still not a Rust repo
+    pm=$(find "$dst" -maxdepth 3 \( -name node_modules -o -name target -o -name .git -o -name .venv \) -prune -o \( -name pyproject.toml -o -name 'requirements*.txt' -o -name setup.py -o -name setup.cfg -o -name package.json -o -name go.mod -o -name pom.xml -o -name 'build.gradle*' \) -print 2>/dev/null | head -1)
+    [ -n "$pm" ] && { other_stacks="${pm##*/}"; skip_rust=1; }
+  fi
 fi
 copy() { # kit-relative source path, target-relative path
   local rel="$1" out="$dst/$2" want old have
@@ -362,7 +366,7 @@ if has claude; then
   else
     gi_existed=0; [ -e "$dst/.gitignore" ] && gi_existed=1
     touch "$dst/.gitignore"
-    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/; do   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
+    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example'; do   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
       if ! has_line "$dst/.gitignore" "$g"; then
         append_line "$dst/.gitignore" "$g"; echo "$g" >> "$gi_added"   # only lines the installer itself adds are recorded, and removed on uninstall
         if [ "$g" = .claude/settings.local.json ]; then if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi; fi

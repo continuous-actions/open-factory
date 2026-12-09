@@ -14,7 +14,7 @@ python3 -I scripts/factory-insights.py [--runs DIR] [--lessons DIR] [--json] [re
 - `blocked_on` questions that repeat;
 - usage totals: `reviewers_started`, tokens and cost where reported, and how many runs did not report them.
 
-`suggest` prints candidate lessons. A pattern becomes a proposal only when it appears in at least 2 distinct runs: the same check UNVERIFIED with the same `why`, the same `blocked_on`, or the same rejected-finding reason. Texts are compared after Unicode NFKC, case folding, whitespace collapsing and trimming of edge punctuation; nothing else is stripped or cut. Each proposal is a ready command of this shape (the heredoc body is the pattern itself, one line):
+`suggest` prints candidate lessons. A pattern becomes a proposal only when it appears in at least 2 distinct runs: the same check UNVERIFIED with the same `why`, the same `blocked_on`, the same rejected-finding reason, or the same line under the agent's "Harness problems" heading (`harness_problems` in the record). Texts are compared after Unicode NFKC, case folding, whitespace collapsing and trimming of edge punctuation; nothing else is stripped or cut. Each proposal is a ready command of this shape (the heredoc body is the pattern itself, one line):
 
 ```
 python3 -I scripts/factory-memory.py add --id insight-<kind>-<10 hex> --kind hypothesis --source agent-observation --confidence low --evidence="<run files>" --scope "*" --tags "insight,<kind>" --body-file - <<'EOF'

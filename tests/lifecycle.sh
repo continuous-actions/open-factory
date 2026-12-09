@@ -229,4 +229,8 @@ chk "uninstall: no .env warning without a .env" '! echo "$out" | grep -q "no lon
 d="$tmp/envw3"; mkdir -p "$d"; git -C "$d" init -q; printf '.env\n' > "$d/.gitignore"; inst --tool claude "$d" >/dev/null 2>&1
 echo SECRET=1 > "$d/.env"; out=$(inst --uninstall "$d" 2>&1)
 chk "uninstall: no .env warning when the user's own .env line stays" '! echo "$out" | grep -q "no longer ignored"'
+d="$tmp/envw4"; mkdir -p "$d"; git -C "$d" init -q; inst --tool claude "$d" >/dev/null 2>&1
+echo S=1 > "$d/.env.local"; echo S=1 > "$d/.env.example"; out=$(inst --uninstall "$d" 2>&1)
+chk "uninstall warns for .env.local" 'echo "$out" | grep -q "^WARNING: .env.local is no longer ignored"'
+chk "uninstall: no warning for .env.example" '! echo "$out" | grep -q ".env.example is no longer"'
 exit $fail

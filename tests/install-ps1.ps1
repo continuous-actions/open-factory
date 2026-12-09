@@ -407,7 +407,7 @@ $q1out = (& $inst $q1 -Tool codex *>&1 | Out-String)
 $q1m = [System.IO.File]::ReadAllText((Join-Path $q1 '.open-factory\manifest.json'))
 Check 'linters: note lists the kit paths and eclint hint' ($q1out.Contains('eclint/editorconfig') -and $q1out.Contains('.eclintignore') -and $q1out.Contains('scripts/factory-*'))
 Check 'prettierignore appended and recorded' (((Get-Content (Join-Path $q1 '.prettierignore')) -contains '.claude/') -and $q1m.Contains('"prettierignore": "appended"') -and $null -ne ($q1m | ConvertFrom-Json))
-Check 'secret-commit guard is stated for a non-Claude install' ($q1out.Contains("secret-commit guard is a Claude Code hook only") -and $q1out.Contains('factory-check.sh --install-hook'))
+Check 'secret guard wording: agent tool calls, nothing blocks a human commit' ($q1out.Contains('the secret guard covers agent tool calls only') -and $q1out.Contains('Nothing blocks a human') -and $q1out.Contains('not a secret check') -and -not $q1out.Contains('Claude Code hook only'))
 & $inst $q1 -Uninstall *>&1 | Out-Null
 Check 'uninstall removes the added .prettierignore lines, keeps yours' (@(Get-Content (Join-Path $q1 '.prettierignore')).Count -eq 1)
 $q2 = NewDir; & git -C $q2 init -q 2>$null; & $inst $q2 -Tool claude *>&1 | Out-Null

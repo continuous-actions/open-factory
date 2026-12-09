@@ -292,14 +292,16 @@ if ($Uninstall) {
   if ($oldPrettierIgnored.Count -gt 0 -and (Test-Path -LiteralPath $pif -PathType Leaf) -and -not (Test-PlainWrite '.prettierignore')) { Write-Host 'kept .prettierignore (it is a symlink or sits under .git, so its kit lines were not removed)' }
   Remove-Item -LiteralPath $oldManifest -Force
   # the kit's .gitignore lines covered .env; with them gone a plain `git add -A` would stage it
-  $envF = Join-Path $dst '.env'
-  if ((Test-Path -LiteralPath $envF -PathType Leaf) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+  if (Get-Command git -ErrorAction SilentlyContinue) {
     $pe0 = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     & git -C $dst rev-parse --git-dir *>$null
     if ($LASTEXITCODE -eq 0) {
-      & git -c core.fsmonitor=false -C $dst check-ignore -q .env *>$null; $ign = ($LASTEXITCODE -eq 0)
-      & git -c core.fsmonitor=false -C $dst ls-files --error-unmatch .env *>$null; $trk = ($LASTEXITCODE -eq 0)
-      if (-not $ign -and -not $trk) { [Console]::Error.WriteLine('WARNING: .env is no longer ignored; add it to .gitignore before git add -A') }
+      foreach ($envFile in @(Get-ChildItem -LiteralPath $dst -Force -File -ErrorAction SilentlyContinue | Where-Object { ($_.Name -ceq '.env' -or $_.Name -clike '.env.*') -and $_.Name -cnotin @('.env.example', '.env.sample', '.env.template') -and -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) })) {
+        $envN = $envFile.Name
+        & git --no-pager -c core.fsmonitor=false -C $dst check-ignore -q -- $envN *>$null; $ign = ($LASTEXITCODE -eq 0)
+        & git --no-pager -c core.fsmonitor=false -C $dst ls-files --error-unmatch -- $envN *>$null; $trk = ($LASTEXITCODE -eq 0)
+        if (-not $ign -and -not $trk) { [Console]::Error.WriteLine("WARNING: $envN is no longer ignored; add it to .gitignore before git add -A") }
+      }
     }
     $ErrorActionPreference = $pe0
   }
@@ -729,7 +731,7 @@ if ($hasFlat) {
 # Other tracked-file linters (see install.sh): list the kit paths to exclude; .prettierignore is appended idempotently when it exists or prettier is a dependency.
 function Test-PkgHas([string]$needle) { $pkgText.Contains($needle) }
 $lintTools = New-Object System.Collections.Generic.List[string]
-$hasEditorcfg = (Test-Path -LiteralPath (Join-Path $dst '.editorconfig')) -or (Test-PkgHas '"eclint"')
+$hasEditorcfg = (Test-Path -LiteralPath (Join-Path $dst '.ecrc')) -or (Test-PkgHas '"eclint"') -or (Test-PkgHas 'editorconfig-checker')
 if ($hasEditorcfg) { $lintTools.Add('eclint/editorconfig') }
 $hasPrettier = [bool](Get-ChildItem -LiteralPath $dst -Filter '.prettierrc*' -File -Force -ErrorAction SilentlyContinue) -or [bool](Get-ChildItem -LiteralPath $dst -Filter 'prettier.config.*' -File -Force -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $dst '.prettierignore')) -or (Test-PkgHas '"prettier')
 if ($hasPrettier) { $lintTools.Add('prettier') }
@@ -743,14 +745,14 @@ if ($hasPrettier) {
       try { $addedLine = Add-Line (Join-Path $dst '.prettierignore') $g } catch { $warnings.Add(".prettierignore: could not add $g"); continue }
       if ($addedLine) { $script:prAdded.Add($g); if (-not $script:prState) { $script:prState = $(if ($prExisted) { 'appended' } else { 'created' }) } }
     }
-    if ($script:prAdded.Count -gt 0) { Write-Host "note: added to .prettierignore so prettier skips the kit: $($script:prAdded -join ' ')" }
+    if ($script:prAdded.Count -gt 0) { Write-Host "note: added the kit's files under these paths to .prettierignore: $($script:prAdded -join ' ')" }
   } else { Block-Write '.prettierignore' }
 }
 if ($lintTools.Count -gt 0) {
   Write-Host "note: found $($lintTools -join ', '): these may check every tracked file, and the kit's files (hooks, skills, scripts) are not your code, so exclude: .claude/ .agents/ .open-factory/ scripts/factory-* .factory/"
   Write-Host "      hints: eclint: add the paths to your eclint glob (for example a '!.claude/**' pattern in the script) or an .eclintignore if your wrapper reads one; prettier: .prettierignore (done above); lint-staged: narrow the globs in its config; pre-commit: add them to 'exclude:' in .pre-commit-config.yaml. The install does not fail either way."
 }
-if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -and -not (Test-Path -LiteralPath (Join-Path $dst '.venv')) -and -not (Test-Path -LiteralPath (Join-Path $dst 'venv')) -and $env:OPEN_FACTORY_VENV -ne '1' -and -not ((Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) -and (Select-String -LiteralPath (Join-Path $dst '.factory\stack.conf') -Pattern '^python-venv=' -Quiet))) { Write-Host "note: Python checks run the tools on PATH, not the project's .venv; to use a virtualenv set python-venv=1 in .factory/stack.conf or OPEN_FACTORY_VENV=1 (docs/stacks.md)." }
+if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -and -not (Test-Path -LiteralPath (Join-Path $dst '.venv')) -and -not (Test-Path -LiteralPath (Join-Path $dst 'venv')) -and $env:OPEN_FACTORY_VENV -ne '1' -and -not ((Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) -and (Select-String -LiteralPath (Join-Path $dst '.factory\stack.conf') -Pattern '^python-venv=' -Quiet))) { Write-Host "note: Python checks run the tools on PATH; to run them from a project virtualenv instead, set python-venv=1 in .factory/stack.conf or OPEN_FACTORY_VENV=1 (docs/stacks.md in the kit)." }
 if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -or (Test-Path -LiteralPath (Join-Path $dst '.flake8')) -or (Test-Path -LiteralPath (Join-Path $dst '.golangci.yml'))) { Write-Host 'note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/, .open-factory/ and .factory/lanes/ so the kit does not fail your lint.' }
 if (Test-Path -LiteralPath (Join-Path $dst 'package.json')) { Write-Host "note: lane worktrees live in .factory/lanes/ while lanes exist: add '.factory/**' to the exclude of vitest/jest (exclude: ['.factory/**']) and to tsconfig `"exclude`", or they run and compile the lane copies." }
 if ($sel -contains 'codex')   { Copy-Tree 'dist\codex\.codex' '.codex' }
@@ -866,7 +868,7 @@ if ($instLog.Count -gt 0 -or $script:unchanged -gt 0) {
 Write-Host 'Also installed scripts/safe-merge.sh: a guarded PR merge (head contains base, CI green on that exact head, merge pinned to the SHA).'
 Write-Host "Done ($($sel -join ',')). Hook guards installed for: $(if ($guarded) { $guarded } else { '(none)' }) (see adapters/README.md for what each enforces)."
 Write-Host 'Note: hooks are bash scripts; on Windows they need Git Bash on PATH.'
-if ($sel -cnotcontains 'claude') { Write-Host "NOTE: the secret-commit guard is a Claude Code hook only; with the tool(s) you installed ($($sel -join ',')), 'git add -f .env && git commit' is NOT blocked. Run: bash scripts/factory-check.sh --install-hook (git pre-commit)." }
+if ($sel -cnotcontains 'claude') { Write-Host "NOTE: the secret guard covers agent tool calls only (with $($sel -join ',') via .agents/hooks, runtime UNVERIFIED; see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'." }
 $inGit = $false
 if (Get-Command git -ErrorAction SilentlyContinue) {
   $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -907,10 +909,8 @@ if ($inGit) {
   Write-Host '  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there.'
   if (Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) { Write-Host '  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review).' }
   Write-Host '  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md in the kit). The secret guard is a regex guardrail, not a security boundary or sandbox.'
-  Write-Host "  Secret-commit guard: it exists only as a Claude Code hook. With Codex, Cursor, Gemini, Copilot or plain git, 'git add -f .env && git commit' still succeeds."
-  if ($sel -ccontains 'claude') { Write-Host "  Also run 'bash scripts/factory-check.sh --install-hook' (git pre-commit) so commits made outside Claude Code are checked too." }
-  else { Write-Host '  Recommended for your tool(s): bash scripts/factory-check.sh --install-hook (writes a git pre-commit hook; never overwrites an existing one).' }
-  if ($prEdited) { Write-Host '  .prettierignore was edited (kit paths added so prettier skips them).' }
+  Write-Host "  Secret guard: agent tool calls are guarded (Claude Code natively; other tools via .agents/hooks, runtime UNVERIFIED, see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'; --install-hook runs panic/fmt/stack checks only, not a secret check."
+  if ($prEdited) { Write-Host '  .prettierignore was edited (the kit's files under .claude/, .agents/, .open-factory/, .factory/ and scripts/factory-* were added; other kit folders for your tools are not covered).' }
   if ($elEdited) { Write-Host "  .eslintignore was edited (kit paths added so 'npm run lint' skips them)." }
   if ($giEdited) { Write-Host '  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them.' }
 } else {

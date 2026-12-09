@@ -172,10 +172,16 @@ if [ "$uninstall" = 1 ]; then
   { [ -n "$(manifest_eslintignored)" ] && [ -f "$dst/.eslintignore" ] && ! plain_write .eslintignore; } && echo "kept .eslintignore (it is a symlink or sits under .git, so its kit lines were not removed)"
   rm -f "$old_manifest"
   # the kit's .gitignore lines covered .env; with them gone a plain `git add -A` would stage it
-  if [ -f "$dst/.env" ] && [ ! -L "$dst/.env" ] && git -C "$dst" rev-parse --git-dir >/dev/null 2>&1 \
-    && ! git -c core.fsmonitor=false -C "$dst" check-ignore -q .env 2>/dev/null \
-    && ! git -c core.fsmonitor=false -C "$dst" ls-files --error-unmatch .env >/dev/null 2>&1; then
-    echo "WARNING: .env is no longer ignored; add it to .gitignore before git add -A" >&2
+  if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
+    for envf in "$dst"/.env "$dst"/.env.*; do
+      [ -f "$envf" ] && [ ! -L "$envf" ] || continue
+      envn="${envf##*/}"
+      case "$envn" in .env.example|.env.sample|.env.template) continue;; esac
+      if ! git --no-pager -c core.fsmonitor=false -C "$dst" check-ignore -q -- "$envn" >/dev/null 2>&1 \
+        && ! git --no-pager -c core.fsmonitor=false -C "$dst" ls-files --error-unmatch -- "$envn" >/dev/null 2>&1; then
+        echo "WARNING: $envn is no longer ignored; add it to .gitignore before git add -A" >&2
+      fi
+    done
   fi
   if [ -n "$gi_keep" ] && [ -f "$dst/.gitignore" ] && { [ "$gi_stub_state" = created ] || [ "$gi_stub_state" = appended ]; }; then
     # lines kept because local data exists are still the kit's: leave a stub manifest that records them (and whether the kit
@@ -505,7 +511,7 @@ fi
 # when it exists or prettier is a dependency; nothing here fails the install.
 pkg_has() { [ -f "$dst/package.json" ] && grep -q "$1" "$dst/package.json" 2>/dev/null; }
 lint_tools=""
-{ [ -e "$dst/.editorconfig" ] || pkg_has '"eclint"'; } && lint_tools="$lint_tools eclint/editorconfig"
+{ [ -e "$dst/.ecrc" ] || pkg_has '"eclint"' || pkg_has 'editorconfig-checker'; } && lint_tools="$lint_tools eclint/editorconfig"
 has_prettier=0; { has_glob "$dst"/.prettierrc* "$dst"/prettier.config.* || [ -e "$dst/.prettierignore" ] || pkg_has '"prettier'; } && has_prettier=1
 [ "$has_prettier" = 1 ] && lint_tools="$lint_tools prettier"
 { has_glob "$dst"/.lintstagedrc* "$dst"/lint-staged.config.* || pkg_has '"lint-staged"'; } && lint_tools="$lint_tools lint-staged"
@@ -520,7 +526,7 @@ if [ "$has_prettier" = 1 ]; then
         echo "$g" >> "$pr_added"; [ -n "$pr_state" ] || { if [ "$pr_existed" = 1 ]; then pr_state=appended; else pr_state=created; fi; }
       else warn ".prettierignore: could not add $g"; fi
     done
-    [ -s "$pr_added" ] && echo "note: added to .prettierignore so prettier skips the kit: $(paste -sd' ' "$pr_added")"
+    [ -s "$pr_added" ] && echo "note: added the kit's files under these paths to .prettierignore: $(paste -sd' ' "$pr_added")"
   else refuse .prettierignore; fi
 fi
 if [ -n "$lint_tools" ]; then
@@ -528,7 +534,7 @@ if [ -n "$lint_tools" ]; then
   echo "      hints: eclint: add the paths to your eclint glob (for example a '!.claude/**' pattern in the script) or an .eclintignore if your wrapper reads one; prettier: .prettierignore (done above); lint-staged: narrow the globs in its config; pre-commit: add them to 'exclude:' in .pre-commit-config.yaml. The install does not fail either way."
 fi
 if [ -f "$dst/package.json" ]; then echo "note: lane worktrees live in .factory/lanes/ while lanes exist: add '.factory/**' to the exclude of vitest/jest (exclude: ['.factory/**']) and to tsconfig \"exclude\", or they run and compile the lane copies."; fi
-if [ -f "$dst/pyproject.toml" ] && [ ! -d "$dst/.venv" ] && [ ! -d "$dst/venv" ] && ! grep -qs '^python-venv=' "$dst/.factory/stack.conf" && [ "${OPEN_FACTORY_VENV:-}" != 1 ]; then echo "note: Python checks run the tools on PATH, not the project's .venv; to use a virtualenv set python-venv=1 in .factory/stack.conf or OPEN_FACTORY_VENV=1 (docs/stacks.md)."; fi
+if [ -f "$dst/pyproject.toml" ] && [ ! -d "$dst/.venv" ] && [ ! -d "$dst/venv" ] && ! grep -qs '^python-venv=' "$dst/.factory/stack.conf" && [ "${OPEN_FACTORY_VENV:-}" != 1 ]; then echo "note: Python checks run the tools on PATH; to run them from a project virtualenv instead, set python-venv=1 in .factory/stack.conf or OPEN_FACTORY_VENV=1 (docs/stacks.md in the kit)."; fi
 if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/.flake8" ] || [ -f "$dst/.golangci.yml" ]; then echo "note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/, .open-factory/ and .factory/lanes/ so the kit does not fail your lint."; fi
 has codex   && copy_tree dist/codex/.codex ".codex/"
 has cursor  && copy_tree dist/cursor/.cursor ".cursor/"
@@ -613,7 +619,7 @@ if [ "$n_inst" -gt 0 ] || [ "$unch" -gt 0 ]; then
 fi
 echo "Also installed scripts/safe-merge.sh: a guarded PR merge (head contains base, CI green on that exact head, merge pinned to the SHA)."
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
-has claude || echo "NOTE: the secret-commit guard is a Claude Code hook only; with the tool(s) you installed ($tools), 'git add -f .env && git commit' is NOT blocked. Run: bash scripts/factory-check.sh --install-hook (git pre-commit)."
+has claude || echo "NOTE: the secret guard covers agent tool calls only (with $tools via .agents/hooks, runtime UNVERIFIED; see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'."
 if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   # pathspecs derived from the manifest (files and link entries; each validated, since an old manifest is untrusted): top-level kit folders,
   # the workflow file by itself, top-level files; scripts/ is named as a folder, so the commit may also pick up scripts of your own
@@ -642,10 +648,8 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   echo "  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there."
   if [ -e "$dst/.factory/stack.conf" ]; then echo "  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review)."; fi
   echo "  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md in the kit). The secret guard is a regex guardrail, not a security boundary or sandbox."
-  echo "  Secret-commit guard: it exists only as a Claude Code hook. With Codex, Cursor, Gemini, Copilot or plain git, 'git add -f .env && git commit' still succeeds."
-  if has claude; then echo "  Also run 'bash scripts/factory-check.sh --install-hook' (git pre-commit) so commits made outside Claude Code are checked too."
-  else echo "  Recommended for your tool(s): bash scripts/factory-check.sh --install-hook (writes a git pre-commit hook; never overwrites an existing one)."; fi
-  if [ "$pr_edited" = 1 ]; then echo "  .prettierignore was edited (kit paths added so prettier skips them)."; fi
+  echo "  Secret guard: agent tool calls are guarded (Claude Code natively; other tools via .agents/hooks, runtime UNVERIFIED, see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'; --install-hook runs panic/fmt/stack checks only, not a secret check."
+  if [ "$pr_edited" = 1 ]; then echo "  .prettierignore was edited (the kit's files under .claude/, .agents/, .open-factory/, .factory/ and scripts/factory-* were added; other kit folders for your tools are not covered)."; fi
   if [ "$el_edited" = 1 ]; then echo "  .eslintignore was edited (kit paths added so 'npm run lint' skips them)."; fi
   if [ "$gi_edited" = 1 ]; then echo "  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them."; fi
 else

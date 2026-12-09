@@ -284,6 +284,63 @@ glob_guard() {
 $c
 GGEOF
 }
+# secret_path <path>: 0 when the path names a secret file by the same matchers as the file tools: .env* (not
+# .example/.sample/.template), private keys (*.pem *.key ... but not *.pub.pem, *.crt, CA bundles), id_rsa and the credential files.
+secret_path() {
+  ( check_path "$1" ) >/dev/null 2>&1 && ( key_guard "$1" ) >/dev/null 2>&1 && return 1
+  return 0
+}
+# commit_guard <command>: block `git commit` (also -a/-am/--amend) while the index, or with -a the tracked changes, holds a secret-shaped
+# path, and `git add -f/--force` of one (an ignored .env is otherwise never staged). Judged per simple command like push_guard. Reads only
+# path names (`git diff --cached --name-only -z`), never contents. A git error (not a repository, ...) allows: git itself then fails too.
+commit_guard() {
+  local seg w
+  while IFS= read -r seg; do
+    case "$seg" in *git*) ;; *) continue;; esac
+    seg=${seg//[\"\'\\]/}
+    case "${seg# }" in echo\ *|printf\ *) continue;; esac
+    set -f; set -- $seg; set +f
+    while [ $# -gt 0 ]; do
+      w=${1##*/}; shift
+      [ "$w" = git ] && commit_guard_args "$@"
+    done
+  done <<CGEOF
+$(printf '%s\n' "$1" | sed -E -e 's/"[^"]* [^"]*"/Q/g' -e "s/'[^']* [^']*'/Q/g" | tr ';&|()`' '\n\n\n\n\n\n')
+CGEOF
+}
+commit_guard_args() {
+  local a dir="" sub="" all=0 force=0 f hit="" nl
+  local -a cmd
+  while [ $# -gt 0 ]; do   # git global options
+    case "$1" in
+      -C) dir=${2:-}; shift; shift;;
+      -c|--git-dir|--work-tree|--namespace|--exec-path|--config-env) shift; shift;;
+      -*) shift;;
+      *) break;;
+    esac
+  done
+  sub=${1:-}; [ -n "$sub" ] && shift
+  case "$sub" in
+    add)
+      for a in "$@"; do case "$a" in --force) force=1;; --*) ;; -*) case "${a#-}" in *f*) force=1;; esac;; esac; done
+      [ "$force" = 1 ] || return 0
+      for a in "$@"; do
+        case "$a" in -*) continue;; esac
+        if secret_path "$a"; then rule=git-add-secret; echo "Blocked: git add -f of a secret-shaped path ($a); .env files, private keys and credential files must not be committed. The user must handle them themselves." >&2; exit 2; fi
+      done;;
+    commit)
+      for a in "$@"; do case "$a" in --all) all=1;; --*) ;; -*) case "${a#-}" in *a*) all=1;; esac;; esac; done
+      [ -z "$dir" ] || [ -d "$dir" ] || return 0
+      cmd=(git -c core.hooksPath=/dev/null -c core.fsmonitor=); [ -z "$dir" ] || cmd+=(-C "$dir")
+      nl=$(mktemp "${TMPDIR:-/tmp}/secret-guard.XXXXXX" 2>/dev/null) || return 0
+      { "${cmd[@]}" diff --cached --name-only -z 2>/dev/null; [ "$all" = 0 ] || "${cmd[@]}" diff --name-only -z 2>/dev/null; } > "$nl" || true
+      while IFS= read -r -d '' f; do
+        if secret_path "$f"; then hit=$f; break; fi
+      done < "$nl"
+      rm -f "$nl"
+      if [ -n "$hit" ]; then rule=git-commit-secret; echo "Blocked: git commit would include a secret-shaped path ($hit: .env, private key or credential file). Unstage it (git restore --staged -- <path>) and add it to .gitignore; the user must handle such files themselves. Contents were not read." >&2; exit 2; fi;;
+  esac
+}
 # push_guard <command>: block history-rewriting or remote-deleting pushes: --force, --force-with-lease, --mirror, --prune,
 # --delete / -d, a short-flag cluster holding f or d (-f, -uf), a +refspec or an empty-source :ref (delete). Judged per simple
 # command (split on ; & | ( ) and newlines) after git's own global options (-C dir, -c k=v, --git-dir x, ...) and wrappers
@@ -355,6 +412,7 @@ if [ -n "$cmd" ]; then
   glob_guard "$cmd"
   env_dump "$cmd"
   push_guard "$cmd"
+  commit_guard "$cmd"
 fi
 body=$(printf '%s' "$in" | jq -r '[.tool_input.content, .tool_input.new_string, .tool_input.new_source, (.tool_input.edits[]?.new_string)] | map(select(. != null)) | join("\n")')
 if printf '%s' "$body" | grep -Eq '(AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|(^|[^A-Za-z0-9_])ya29\.[0-9A-Za-z_-]{40,}|npm_[A-Za-z0-9]{36}|glpat-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|(sk|rk)_live_[A-Za-z0-9]{16,}|(^|[^A-Za-z0-9_])hf_[A-Za-z0-9]{34,}|-----BEGIN ([A-Z]+ )*PRIVATE KEY( BLOCK)?-----|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|xox[baprs]-[A-Za-z0-9-]{10,}|(^|[^A-Za-z0-9])sk-(ant-|proj-)?[A-Za-z0-9_-]{32,}'; then

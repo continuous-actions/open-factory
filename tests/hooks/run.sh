@@ -196,6 +196,29 @@ done
 for cmd in "git push" "git push -u origin claude/x" "git push origin HEAD:refs/heads/x" "git push --follow-tags" "git push --dry-run" "git commit -m 'x -f' && git push" "echo git push -f" "git -C sub push -u origin b"; do
   t "bash allows push: $cmd" $S "$(bj "$cmd")" 0
 done
+# git commit/add of secret-shaped paths (index check by path name, never contents); hook cwd = a fresh repo
+CG="$tmp/cg"; mkdir -p "$CG"; ( cd "$CG" && git init -q && git config user.email t@t && git config user.name t && printf 'x\n' > a.txt && printf 'S=1\n' > .env \
+  && printf 'k\n' > server.pem && printf 'x\n' > .env.example && printf 'x\n' > id_rsa.pub && git add a.txt && git -c commit.gpgsign=false commit -qm init ) >/dev/null 2>&1
+cg() { ( cd "$CG" && git reset -q >/dev/null 2>&1; [ -z "${1:-}" ] || git add -f -- "$1" >/dev/null 2>&1; run $S "$(bj "$2")"; printf '%s\n%s' "$rc" "$err" ) ; }
+cgt() { # cgt <name> <staged path or ""> <command> <want_rc> [regex]
+  local out rc2 e2; out=$(cg "$2" "$3"); rc2=${out%%$'\n'*}; e2=${out#*$'\n'}
+  if [ "$rc2" != "$4" ]; then bad "$1" "rc=$rc2 want $4; $e2"
+  elif [ -n "${5:-}" ] && ! printf '%s' "$e2" | grep -Eq "$5"; then bad "$1" "stderr lacks /$5/: $e2"
+  else ok "$1"; fi
+}
+cgt "git commit with .env staged is blocked" .env 'git commit -m x' 2 "secret-shaped"
+cgt "git commit -a with .env staged is blocked" .env 'git commit -am x' 2 "secret-shaped"
+cgt "git commit --amend with .env staged is blocked" .env 'git commit --amend --no-edit' 2 "secret-shaped"
+cgt "git -C dir commit with a key staged is blocked" server.pem "git -C $CG commit -m x" 2 "server.pem"
+cgt "chained add and commit with a key staged is blocked" server.pem 'git status && git commit -m x' 2 "server.pem"
+cgt "git commit with .env.example staged is allowed" .env.example 'git commit -m x' 0
+cgt "git commit with id_rsa.pub staged is allowed" id_rsa.pub 'git commit -m x' 0
+cgt "git commit with nothing secret staged is allowed" "" 'git commit -m x' 0
+cgt "git commit in a non-repo is allowed" "" "git -C $tmp/nonexistent commit -m x" 0
+cgt "git add -f of .env.local is blocked" "" 'git add -f config/.env.local' 2 "off-limits|git add -f"
+cgt "git add --force of a pem is blocked" "" 'git add --force certs/server.pem' 2 "git add -f"
+cgt "git add -f of .env.example is allowed" "" 'git add -f .env.example' 0
+cgt "git add -f of a source file is allowed" "" 'git add -f build/out.js' 0
 # round-5 review: $HOME spellings and path normalisation, /proc/<pid>/environ, gcloud words split by @, credential printers
 for cmd in 'cat "$HOME"/.npmrc' 'cat ${HOME}/.npmrc' 'cat "${HOME}/.npmrc"' 'cat "$HOME/.npmrc"' 'cat ~/./.npmrc' 'cat /home/u//.npmrc' 'cat /home/u/../u/.npmrc' \
            'cat /proc/$$/environ' 'cat /proc/$PPID/environ' 'xxd "/proc/$$/environ"' 'cat ~/.config/gcloud/legacy_credentials/me@x.com/adc.json' 'ls ~/.config/gcloud'; do

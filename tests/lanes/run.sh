@@ -286,9 +286,9 @@ grep -q '^skip alpha' "$T/out" && grep -q '^merged sec into lanes/g1' "$T/out" &
 expect_ok "merge a single lane after its checks pass" lc "$R" merge beta
 grep -q '^merged beta into lanes/g1' "$T/out" && grep -q 'merge OK on lanes/g1' "$T/out" && ok "merge LANE merges only that lane" || bad "merge LANE merges only that lane" "$(tr '\n' '|' <"$T/out")"
 [ "$(git -C "$R" log --merges --oneline lanes/g1 | wc -l | tr -d ' ')" = 3 ] && [ "$(git -C "$R" rev-parse refs/heads/main)" = "$BASE" ] && ok "three no-ff merges on the integration branch, none on main" || bad "three merges on integration branch"
-grep -q '^checked out: lanes/g1 (the main checkout was on main)' "$T/out" && tail -n 1 "$T/out" | grep -q 'git checkout main' && ok "merge ends by saying which branch is checked out and how to go back" || bad "merge checkout note" "$(tr '\n' '|' <"$T/out")"
+grep -q '^now on lanes/g1 (the main checkout was on main); run git checkout main' "$T/out" && tail -n 1 "$T/out" | grep -q 'git checkout main' && ok "merge ends by saying which branch is checked out and how to go back" || bad "merge checkout note" "$(tr '\n' '|' <"$T/out")"
 expect_ok "clean after gated merge" lc "$R" clean
-grep -q 'go back to your branch with: git checkout main' "$T/out" && ok "clean reminds how to return to the original branch" || bad "clean checkout hint" "$(tr '\n' '|' <"$T/out")"
+! grep -q 'main checkout is on\|git checkout' "$T/out" && ok "clean does not repeat the checkout hint (merge said it once)" || bad "clean checkout hint" "$(tr '\n' '|' <"$T/out")"
 
 # nothing passes: the main checkout stays on its branch; --no-checks warns and skips the checks
 R=$(newrepo g2)
@@ -1278,6 +1278,35 @@ lc "$R" init "$T/fl.lanes" >"$T/out" 2>&1
 grep -q 'WARNING: this project looks flat' "$T/out" && ok "init warns that a flat project may not parallelise" || bad "init flat warning" "$(tr '\n' '|' <"$T/out")"
 R=$(newrepo nf); lc "$R" init "$T/nf.lanes" >"$T/out" 2>&1
 ! grep -q 'looks flat' "$T/out" && ok "init does not warn for a project with several top-level directories" || bad "init no warning" "$(tr '\n' '|' <"$T/out")"
+
+# init: FILE inside the repo is refused (start needs a clean checkout); an ignored path is allowed
+R=$(newrepo ii)
+expect_fail "init FILE inside the repo is refused" 'inside the repo' lc "$R" init lanes.md
+[ ! -e "$R/lanes.md" ] && ok "init wrote nothing inside the repo" || bad "init wrote inside repo"
+echo '/ign.lanes' > "$R/.git/info/exclude"
+expect_ok "init into an ignored path inside the repo is allowed" lc "$R" init ign.lanes
+expect_ok "init next-step line shows plan and start" lc "$R" init "$T/ii2.lanes"
+grep -q 'factory-lanes.sh start' "$T/out" && ok "init prints the exact start command" || bad "init next" "$(cat "$T/out")"
+
+# start warns about JS/TS tooling; clean does not repeat the checkout hint
+R=$(newrepo js1); printf '{}\n' > "$R/package.json"; git -C "$R" add -A; git -C "$R" commit -qm pkg
+expect_ok "start in a JS repo" lc "$R" start "$(m js1 $'a: a/\nb: b/')"
+grep -q 'exclude .factory/\*\* in your lint/test config' "$T/out" && ok "start warns to exclude .factory/** when JS tooling is detected" || bad "start js warning" "$(cat "$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+R=$(newrepo nojs1)
+expect_ok "start in a repo without JS tooling" lc "$R" start "$(m nojs1 $'a: a/\nb: b/')"
+! grep -q 'exclude .factory' "$T/out" && ok "start does not warn without JS tooling" || bad "start no js warning"
+lc "$R" clean --force >/dev/null 2>&1
+
+# python without uv.lock: the gate says exactly what to pass; with uv.lock the uv sync is derived
+R=$(newrepo py2); mkdir -p "$T/py2t"; echo task > "$T/py2t/a.md"; echo task > "$T/py2t/b.md"
+cp "$PWD/scripts/factory-stack.sh" "$PWD/scripts/factory-allowlist.sh" "$R/scripts/"
+printf '[project]\nname="x"\n[tool.pytest.ini_options]\n' > "$R/pyproject.toml"
+git -C "$R" add -A; git -C "$R" commit -qm py
+expect_ok "start py2" lc "$R" start --tasks "$T/py2t" "$(m py2 $'a: a/\nb: b/')"
+echo new > "$R/.factory/lanes/a/a/n.txt"; git -C "$R/.factory/lanes/a" add -A; git -C "$R/.factory/lanes/a" commit -qm a
+lc "$R" run --tool claude --dry-run >"$T/out" 2>&1
+grep -q "python project without uv.lock" "$T/out" && grep -q "uv sync --frozen" "$T/out" && grep -q "bash .factory/lanes-setup.sh" "$T/out" && ok "python without uv.lock: the note says what to pass" || bad "python note" "$(tr '\n' '|' <"$T/out")"
 
 [ "$fail" -eq 0 ] && echo "all lanes tests passed"
 exit "$fail"

@@ -1168,6 +1168,60 @@ for tp in src/tests.rs src/parser/tests.rs web/app.test.ts test_x.py; do
   pgit checkout -q --detach base; mkdir -p "$pgr/$(dirname "$tp")"; echo a > "$pgr/$tp"; pgit add -A; pgit commit -qm "t0 $tp"; pgit tag -f basetp >/dev/null
   echo b >> "$pgr/$tp"; pgit commit -qam "t1 $tp"; PGBASE=basetp pgcase "editing existing $tp is flagged" 1 'existing test modified'
 done
+# issue #92: chains, protected dirs holding links elsewhere, symlinked parents, `..` through links
+pgsym() { # pgsym <tag> <expected-rc> <regex> <edited-file>; base built by the caller as tag, edit applied here
+  local out rc; pgit checkout -q --detach "$1"; echo e >> "$pgr/$4"; pgit commit -qam "edit $4"
+  out=$(cd "$pgr" && bash "$PG" "$1" HEAD 2>&1); rc=$?
+  if [ "$rc" = "$2" ] && [[ "$out" =~ $3 ]]; then ok "pr-guard-paths: $5"; else bad "pr-guard-paths: $5" "rc=$rc out=$out"; fi
+}
+pgbase() { pgit checkout -q --detach base; rm -rf "$pgr/.claude" "$pgr/tools" "$pgr/vendor" "$pgr/payload" "$pgr/t" "$pgr/tests" "$pgr/docs" "$pgr/a" "$pgr/dir"; }
+pgbase; mkdir -p "$pgr/vendor/claude"; echo c > "$pgr/vendor/claude/settings.json"; ln -s vendor "$pgr/tools"; ln -s tools/claude "$pgr/.claude"
+pgit add -A; pgit commit -qm chain2; pgit tag -f b92a >/dev/null
+pgsym b92a 1 'PROTECTED' vendor/claude/settings.json "chain tools -> vendor, .claude -> tools/claude is followed"
+pgbase; mkdir -p "$pgr/payload" "$pgr/.claude"; echo p > "$pgr/payload/f"; echo g > "$pgr/.claude/g"; ln -s ../payload "$pgr/.claude/x"
+pgit add -A; pgit commit -qm dirlink2; pgit tag -f b92b >/dev/null
+pgsym b92b 1 'PROTECTED' payload/f "link inside a protected dir to elsewhere is followed"
+pgbase; mkdir -p "$pgr/payload" "$pgr/tools/claude"; echo p > "$pgr/payload/f"; ln -s ../../payload "$pgr/tools/claude/x"; ln -s tools/claude "$pgr/.claude"
+pgit add -A; pgit commit -qm dirlink3; pgit tag -f b92b2 >/dev/null
+pgsym b92b2 1 'PROTECTED' payload/f "link inside a symlinked protected dir to elsewhere is followed"
+pgbase; mkdir -p "$pgr/t"; echo r > "$pgr/t/run.sh"; ln -s t "$pgr/tests"
+pgit add -A; pgit commit -qm parentlink; pgit tag -f b92c >/dev/null
+pgsym b92c 1 'PROTECTED' t/run.sh "symlinked parent (tests -> t) exposes tests/run.sh"
+pgbase; mkdir -p "$pgr/a/b" "$pgr/payload"; echo p > "$pgr/payload/f"; echo q > "$pgr/a/b/z"; ln -s a/b "$pgr/dir"; ln -s dir/../payload "$pgr/.claude"
+pgit add -A; pgit commit -qm dotdot; pgit tag -f b92d >/dev/null
+pgsym b92d 2 'human must review' payload/f "'..' after a symlinked component fails closed"
+pgidx() { # pgidx <mode> <path:content>...: index-only entries (replacing what is there); the caller commits and tags
+  local m=$1 e; shift
+  for e in "$@"; do
+    git -C "$pgr" rm -r --cached -q --ignore-unmatch -- "${e%%:*}"
+    git -C "$pgr" update-index --add --replace --cacheinfo "$m,$(printf '%s' "${e#*:}" | git -C "$pgr" hash-object -w --stdin),${e%%:*}"
+  done
+}
+# index-only: a loop on disk would break the checkouts that follow
+pgbase; git -C "$pgr" rm -r --cached -q .claude; pgidx 120000 "a/b:b" ".claude:a/b"
+pgit commit -qm loop; pgit tag -f b92e >/dev/null
+pgsym b92e 2 'too deep' src/lib.rs "self-referential symlink loop fails closed"
+pgbase; mkdir -p "$pgr/vendor/docs"; echo ok > "$pgr/vendor/docs/x.md"; ln -s vendor "$pgr/tools"
+pgit add -A; pgit commit -qm benign; pgit tag -f b92f >/dev/null
+pgsym b92f 0 'files 1' vendor/docs/x.md "unprotected chain target passes"
+pgbase; pgidx 120000 "site:."; pgit commit -qm rootlink; pgit tag -f b92g >/dev/null
+pgsym b92g 2 'repo root' src/lib.rs "link to the repo root under an unprotected name fails closed"
+pgbase; pgidx 120000 "aa:." "docs:aa/site/docs"; pgit commit -qm rootchain; pgit tag -f b92h >/dev/null
+pgsym b92h 2 'repo root' src/lib.rs "chain through a root link (aa -> ., docs -> aa/site/docs) fails closed"
+pgbase; pgidx 120000 "lnk:a b"; pgit commit -qm oddtgt; pgit tag -f b92i >/dev/null
+pgsym b92i 2 'unusual bytes' src/lib.rs "odd-byte link target under an unprotected name fails closed"
+pgbase; pgidx 120000 "esc:../x"; pgit commit -qm esc; pgit tag -f b92i2 >/dev/null
+pgsym b92i2 2 'leaves the repo' src/lib.rs "link escaping the repo under an unprotected name fails closed"
+pgbase; pgidx 100644 "Foo.txt:a" "foo.txt:b"; pgit commit -qm case; pgit tag -f b92j >/dev/null
+pgsym b92j 2 'only in case' src/lib.rs "base paths colliding after lowercasing fail closed"
+pgbase; mkdir -p "$pgr/t"; echo r > "$pgr/t/integration.rs"; ln -s t "$pgr/tests"
+pgit add -A; pgit commit -qm testparent; pgit tag -f b92k >/dev/null
+pgsym b92k 1 'existing test modified' t/integration.rs "existing test edited through a symlinked parent (tests -> t) is flagged"
+pgbase; ov=(); for l in 1 2 3 4; do for k in 1 2 3 4 5 6; do ov+=("d$l/p$k:../d$((l + 1))"); done; done
+for k in 1 2 3 4 5 6; do ov+=("t$k:d1"); done
+pgidx 120000 "${ov[@]}"; pgit commit -qm overflow; pgit tag -f b92l >/dev/null
+pgsym b92l 2 'too many symlink aliases' src/lib.rs "alias closure over the limit fails closed"
+pgit checkout -q --detach base
 # criss-cross history: a PR that merges both sides and reverts a guard must not pass
 pgit checkout -q --detach base; echo A > "$pgr/.claude/hooks/secret-guard.sh"; pgit commit -qam a1; pgit tag a1
 pgit checkout -q --detach base; echo B > "$pgr/src/b.rs"; pgit add -A; pgit commit -qm b1; pgit tag b1

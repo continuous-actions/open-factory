@@ -35,14 +35,17 @@ old_gitignore="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed
 # ignore lines the installer added, one per line; older manifests that say "created" (it made the whole file) own all five
 manifest_ignored() {
   [ -f "$old_manifest" ] || return 0
-  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split(".claude/settings.local.json|.open-factory/audit/|.open-factory/trust/|.factory/lanes/|.factory/runs/|__pycache__/|*.pyc|.gradle/|.env|.env.*|!.env.example|node_modules/|*.egg-info/|.venv/|/build/|/dist/|build/|dist/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
+  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split(".claude/settings.local.json|.open-factory/audit/|.open-factory/trust/|.factory/lanes/|.factory/runs/|__pycache__/|*.pyc|.gradle/|.env|.env.*|!.env.example|node_modules/|*.egg-info/|.venv/|/build/|/dist/|build/|dist/|/target/|target/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
     /^  "ignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); if (l in k) print l}'
   if [ "$old_gitignore" = created ] && ! grep -q '"ignored"' "$old_manifest"; then printf '%s\n' .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/; fi
 }
+kept_dir() { # ignore line -> folder whose presence keeps the line on uninstall (empty: the line never needs keeping)
+  case "$1" in .open-factory/audit/) echo .open-factory/audit;; .factory/runs/) echo .factory/runs;; .gradle/) echo .gradle;; node_modules/) echo node_modules;; .venv/) echo .venv;;
+    build/|/build/) echo build;; dist/|/dist/) echo dist;; target/|/target/) echo target;; esac; }
 old_eslintignore="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^  "eslintignore": \(.*\)$/\1/p' | head -1 | tr -d '",'; } || true)"   # created | appended | false
 manifest_eslintignored() { # .eslintignore lines the installer added, one per line
   [ -f "$old_manifest" ] || return 0
-  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split("scripts/factory-*|.claude/|.agents/|.open-factory/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
+  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split("scripts/factory-*|.claude/|.agents/|.open-factory/|.factory/lanes/|.factory/runs/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
     /^  "eslintignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); if (l in k) print l}'
 }
 manifest_links() { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^    "\([^"]*:[a-z]*\)",\{0,1\}$/\1/p'; return 0; }
@@ -137,7 +140,7 @@ if [ "$uninstall" = 1 ]; then
   if [ -n "$(manifest_ignored)" ] && plain_write .gitignore && [ -f "$dst/.gitignore" ]; then
     gi_drop="$(mktemp)"; manifest_ignored | LC_ALL=C sort -u > "$gi_drop"
     # local data written by the audit log and the runner stays ignored while it is on disk
-    for pair in ".open-factory/audit/:.open-factory/audit" ".factory/runs/:.factory/runs" ".gradle/:.gradle" "node_modules/:node_modules" ".venv/:.venv" "build/:build" "/build/:build" "dist/:dist" "/dist/:dist"; do
+    for pair in ".open-factory/audit/:.open-factory/audit" ".factory/runs/:.factory/runs" ".gradle/:.gradle" "node_modules/:node_modules" ".venv/:.venv" "build/:build" "/build/:build" "dist/:dist" "/dist/:dist" "target/:target" "/target/:target"; do
       if [ -d "$dst/${pair#*:}" ] && grep -qxF "${pair%%:*}" "$gi_drop"; then
         grep -vxF "${pair%%:*}" "$gi_drop" > "$gi_drop.n" || true; mv "$gi_drop.n" "$gi_drop"
         echo "kept ${pair%%:*} in .gitignore: ${pair#*:} still holds local data"
@@ -392,33 +395,58 @@ if has claude; then
   merge_settings
   for d in agents skills hooks rules; do copy_tree ".claude/$d" ".claude/$d/"; done
   for h in "$dst"/.claude/hooks/*.sh; do safe_exec ".claude/hooks/${h##*/}"; done
-  if ! plain_write .gitignore; then refuse .gitignore
-  else
-    gi_existed=0; [ -e "$dst/.gitignore" ] && gi_existed=1
-    touch "$dst/.gitignore" || warn ".gitignore could not be written"
-    # build artifacts of the detected stack, appended only when missing (a Python or Node project should not commit them);
-    # a quoted array, so a pattern like *.egg-info/ is never expanded against the current directory
-    stack_ign=()
-    if [ -f "$dst/package.json" ]; then stack_ign+=(node_modules/); fi
-    if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/setup.py" ] || [ -f "$dst/setup.cfg" ] || has_glob "$dst"/requirements*.txt; then
-      stack_ign+=('*.egg-info/' .venv/)
-      for d in build dist; do   # anchored to the root; skipped when the folder holds tracked files (it is not build output then) or the user already ignores it
-        if [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- "$d" 2>/dev/null | head -1)" ]; then echo "not ignoring /$d/ in .gitignore: git tracks files under $d/"
-        elif has_line "$dst/.gitignore" "$d/" || has_line "$dst/.gitignore" "/$d/"; then :
-        else stack_ign+=("/$d/"); fi
-      done
-    fi
-    # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
-    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' ${stack_ign[@]+"${stack_ign[@]}"}; do
-      case "$g" in *$'\n'*|*$'\r'*) continue;; esac
-      if ! has_line "$dst/.gitignore" "$g"; then
-        if append_line "$dst/.gitignore" "$g"; then
-          echo "$g" >> "$gi_added"   # only lines the installer itself adds are recorded, and removed on uninstall
-          if [ "$g" = .claude/settings.local.json ]; then if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi; fi
-        else warn ".gitignore: could not add $g"; fi
-      fi
+fi
+if ! plain_write .gitignore; then refuse .gitignore
+else
+  gi_existed=0; [ -e "$dst/.gitignore" ] && gi_existed=1
+  # Uninstall keeps ignore lines whose folder still exists, and a .gitignore that held only those lines would then look like
+  # yours on reinstall: take it back as kit-made (same file, same manifest, same line order) when every line is such a line.
+  if [ "$gi_existed" = 1 ] && [ ! -f "$old_manifest" ] && [ -s "$dst/.gitignore" ] && [ ! -L "$dst/.gitignore" ]; then
+    adopt=1; while IFS= read -r l || [ -n "$l" ]; do l="${l%$'\r'}"; [ -z "$l" ] && continue; k="$(kept_dir "$l")"; { [ -n "$k" ] && [ -d "$dst/$k" ]; } || { adopt=0; break; }; done < "$dst/.gitignore"
+    if [ "$adopt" = 1 ]; then : > "$dst/.gitignore" && gi_existed=0; fi
+  fi
+  touch "$dst/.gitignore" || warn ".gitignore could not be written"
+  claude_ign=(); has claude && claude_ign=(.claude/settings.local.json)
+  # build artifacts of the detected stack, appended only when missing (a Python or Node project should not commit them);
+  # a quoted array, so a pattern like *.egg-info/ is never expanded against the current directory
+  stack_ign=()
+  if [ -f "$dst/package.json" ]; then stack_ign+=(node_modules/); fi
+  if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/setup.py" ] || [ -f "$dst/setup.cfg" ] || has_glob "$dst"/requirements*.txt; then
+    stack_ign+=('*.egg-info/' .venv/)
+    for d in build dist; do   # anchored to the root; skipped when the folder holds tracked files (it is not build output then) or the user already ignores it
+      if [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- "$d" 2>/dev/null | head -1)" ]; then echo "not ignoring /$d/ in .gitignore: git tracks files under $d/"
+      elif has_line "$dst/.gitignore" "$d/" || has_line "$dst/.gitignore" "/$d/"; then :
+      else stack_ign+=("/$d/"); fi
     done
-    if [ -s "$gi_added" ]; then echo "added to .gitignore: $(paste -sd' ' "$gi_added")"; fi
+  fi
+  if has_cargo; then   # Rust build output; anchored when Cargo.toml is at the root, same tracked/already-ignored rules as build/dist
+    if [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- target 2>/dev/null | head -1)" ]; then echo "not ignoring target/ in .gitignore: git tracks files under target/"
+    elif has_line "$dst/.gitignore" "target/" || has_line "$dst/.gitignore" "/target/"; then :
+    elif [ -f "$dst/Cargo.toml" ]; then stack_ign+=(/target/)
+    else stack_ign+=(target/); fi
+  fi
+  # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
+  for g in ${claude_ign[@]+"${claude_ign[@]}"} .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' ${stack_ign[@]+"${stack_ign[@]}"}; do
+    case "$g" in *$'\n'*|*$'\r'*) continue;; esac
+    if ! has_line "$dst/.gitignore" "$g"; then
+      if append_line "$dst/.gitignore" "$g"; then
+        echo "$g" >> "$gi_added"   # only lines the installer itself adds are recorded, and removed on uninstall
+        [ -n "$gi_state" ] || { if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi; }
+      else warn ".gitignore: could not add $g"; fi
+    fi
+  done
+  if [ -s "$gi_added" ]; then echo "added to .gitignore: $(paste -sd' ' "$gi_added")"; fi
+  # the kit's ignore lines do nothing for files git already tracks: suggest untracking them (no action taken)
+  if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
+    tracked_ign=""
+    for pat in node_modules target .venv .gradle .factory/lanes .factory/runs .open-factory/audit; do
+      case "$pat" in target) { has_cargo && { has_line "$dst/.gitignore" "/target/" || has_line "$dst/.gitignore" "target/"; }; } || continue;; node_modules) [ -f "$dst/package.json" ] || continue;; esac
+      [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- ":(glob)**/$pat/**" 2>/dev/null | head -1)" ] && tracked_ign="$tracked_ign $pat"
+    done
+    [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- ':(glob)**/*.pyc' ':(glob)**/__pycache__/**' 2>/dev/null | head -1)" ] && tracked_ign="$tracked_ign __pycache__ *.pyc"
+    if [ -n "$tracked_ign" ]; then
+      echo "note: git already tracks files the kit ignores (.gitignore does not apply to tracked files); to untrack them: git rm -r --cached --ignore-unmatch --$(for t in $tracked_ign; do case "$t" in "*.pyc") printf " ':(glob)**/*.pyc'";; __pycache__) printf " ':(glob)**/__pycache__'";; *) printf ' %s' "$t";; esac; done)"
+    fi
   fi
 fi
 # Lint isolation: the kit's scripts/*.mjs and tool folders are not the project's code and may not satisfy a strict eslint
@@ -430,11 +458,11 @@ has_legacy=0; has_glob "$dst"/.eslintrc* && has_legacy=1
 [ -e "$dst/.eslintignore" ] && has_legacy=1
 if [ -f "$dst/package.json" ] && { grep -q '"eslint' "$dst/package.json" 2>/dev/null || grep -Eq '"lint"[[:space:]]*:[[:space:]]*"[^"]*eslint' "$dst/package.json" 2>/dev/null; }; then has_legacy=1; fi
 if [ "$has_flat" = 1 ]; then
-  lint_note="eslint flat config detected: add ignores for scripts/factory-*, .claude/, .agents/, .open-factory/ (ignores: [...] in eslint.config.*) so 'npm run lint' does not lint the kit."
+  lint_note="eslint flat config detected: add ignores for scripts/factory-*, .claude/, .agents/, .open-factory/, .factory/lanes/, .factory/runs/ (ignores: [...] in eslint.config.*) so 'npm run lint' does not lint the kit."
 elif [ "$has_legacy" = 1 ]; then
   if plain_write .eslintignore; then
     el_existed=0; [ -e "$dst/.eslintignore" ] && el_existed=1
-    for g in 'scripts/factory-*' .claude/ .agents/ .open-factory/; do
+    for g in 'scripts/factory-*' .claude/ .agents/ .open-factory/ .factory/lanes/ .factory/runs/; do
       has_line "$dst/.eslintignore" "$g" && continue
       if append_line "$dst/.eslintignore" "$g"; then
         echo "$g" >> "$el_added"; [ -n "$el_state" ] || { if [ "$el_existed" = 1 ]; then el_state=appended; else el_state=created; fi; }
@@ -444,7 +472,8 @@ elif [ "$has_legacy" = 1 ]; then
   else refuse .eslintignore; fi
 fi
 [ -n "$lint_note" ] && echo "note: $lint_note"
-if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/.flake8" ] || [ -f "$dst/.golangci.yml" ]; then echo "note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/ and .open-factory/ so the kit does not fail your lint."; fi
+if [ -f "$dst/package.json" ]; then echo "note: lane worktrees live in .factory/lanes/ while lanes exist: add '.factory/**' to the exclude of vitest/jest (exclude: ['.factory/**']) and to tsconfig \"exclude\", or they run and compile the lane copies."; fi
+if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/.flake8" ] || [ -f "$dst/.golangci.yml" ]; then echo "note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/, .open-factory/ and .factory/lanes/ so the kit does not fail your lint."; fi
 has codex   && copy_tree dist/codex/.codex ".codex/"
 has cursor  && copy_tree dist/cursor/.cursor ".cursor/"
 has gemini  && { copy dist/gemini/GEMINI.md GEMINI.md; link_contract GEMINI.md import; copy_tree dist/gemini/.gemini ".gemini/"; }

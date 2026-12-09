@@ -130,7 +130,9 @@ Check 'codex files' (Test-Path (Join-Path $w6 '.codex\agents'))
 Check 'cursor rules' (Test-Path (Join-Path $w6 '.cursor\rules'))
 Check 'gemini files' ((Test-Path (Join-Path $w6 'GEMINI.md')) -and (Test-Path (Join-Path $w6 '.gemini\agents')))
 Check 'copilot files' (Test-Path (Join-Path $w6 '.github\agents'))
-Check 'no .gitignore entry without claude' (-not (Test-Path (Join-Path $w6 '.gitignore')))
+$w6g = @(Get-Content (Join-Path $w6 '.gitignore'))
+Check 'gitignore secrets/local data without claude' (($w6g -contains '.env') -and ($w6g -contains '.factory/runs/') -and ($w6g -contains '.open-factory/audit/') -and ($w6g -contains '.factory/lanes/'))
+Check 'no claude-only gitignore line without claude' (-not ($w6g -contains '.claude/settings.local.json'))
 $w8 = NewDir
 & $inst $w8 -Tool all *>&1 | Out-Null
 Check '-Tool all installs everything' ((Test-Path (Join-Path $w8 '.claude\settings.json')) -and (Test-Path (Join-Path $w8 '.codex')) -and (Test-Path (Join-Path $w8 '.github\instructions')))

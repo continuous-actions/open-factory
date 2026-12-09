@@ -207,4 +207,14 @@ inst --uninstall "$d" >/dev/null 2>&1
 chk "uninstall keeps an empty .gitignore that was yours" '[ -e "$d/.gitignore" ] && [ ! -s "$d/.gitignore" ]'
 d="$tmp/gi2"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1; inst --tool claude "$d" >/dev/null 2>&1
 chk "manifest keeps gitignore created across a re-run" 'grep -q "\"gitignore\": \"created\"" "$d/.open-factory/manifest.json"'
+
+# 18. uninstall then reinstall gives the same files and manifest, even while local data keeps ignore lines (created state and runs/ stay tracked)
+d="$tmp/ri"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1
+cp "$d/.open-factory/manifest.json" "$tmp/ri.m"; cp "$d/.gitignore" "$tmp/ri.g"
+mkdir -p "$d/.factory/runs" "$d/.open-factory/audit"; inst --uninstall "$d" >/dev/null 2>&1
+inst --tool claude "$d" >/dev/null 2>&1
+chk "reinstall after uninstall: same manifest" 'cmp -s "$tmp/ri.m" "$d/.open-factory/manifest.json"'
+chk "reinstall after uninstall: same .gitignore" 'cmp -s "$tmp/ri.g" "$d/.gitignore"'
+rmdir "$d/.factory/runs" "$d/.open-factory/audit"; inst --uninstall "$d" >/dev/null 2>&1
+chk "second uninstall removes the created .gitignore" '[ ! -e "$d/.gitignore" ]'
 exit $fail

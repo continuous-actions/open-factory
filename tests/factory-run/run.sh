@@ -22,7 +22,7 @@ case "${STUB_MODE:-ok}" in
   zerofail) printf '%s' '{"type":"result","is_error":true,"result":"","total_cost_usd":0,"num_turns":1,"usage":{"input_tokens":0,"output_tokens":0}}'; exit 1;;
   cache) printf '%s' '{"type":"result","result":"ok","total_cost_usd":0.5,"num_turns":3,"usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":200,"cache_read_input_tokens":1000}}'; exit 0;;
   zerook) printf '%s' '{"type":"result","result":"","total_cost_usd":0,"num_turns":1,"usage":{"input_tokens":0,"output_tokens":0}}'; exit 0;;
-  hold) : > "$STUB_DIR/held"; exec sleep 30;;
+  hold) : > "$STUB_DIR/held"; echo $$ >> "$STUB_DIR/held.pids"; exec sleep 30;;
   codexjson) printf '%s\n' 'not json' '{"type":"thread.started"}' '"str"' '{"type":"item.completed","item":"y"}' '{"type":"item.completed","item":{"type":"agent_message","text":"PLAN: from json"}}' \
       '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}' '{"type":"turn.completed","usage":{"input_tokens":"bad"}}' \
       '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}'; exit 0;;
@@ -432,7 +432,7 @@ newrepo; rm -f "$T/held" "$T/claude.calls"
 ( cd "$T/repo" && STUB_MODE=hold bash "$SCRIPT" b --tool claude >/dev/null 2>&1 ) & r2=$!
 sleep 4; n=0; for d in "$T"/repo/.factory/runs/*.json; do [ -f "$d" ] && n=$((n+1)); done
 kill -TERM $r1 $r2 2>/dev/null; wait $r1 $r2 2>/dev/null
-pkill -f "sleep 30" 2>/dev/null
+{ [ -f "$T/held.pids" ] && xargs kill < "$T/held.pids"; rm -f "$T/held.pids"; } 2>/dev/null
 [ "$n" -le 1 ]; check $? "racing runners: at most one record created ($n)"
 
 # lane worktree: own branch, own records, independent of the main checkout
@@ -455,7 +455,7 @@ JQ_SHIM_FAIL=1 PATH="$T/shim:$PATH" run "x" --tool claude >"$T/o" 2>&1; rc=$?
 for f in "$T"/repo/.factory/runs/*.json; do [ -e "$f" ] && { [ -s "$f" ] && jq -e . "$f" >/dev/null 2>&1; check $? "no empty or invalid record is left"; }; done
 newrepo; STUB_MODE=hold bash -c 'cd "$1" && exec bash "$2" x --tool claude' _ "$T/repo" "$SCRIPT" >/dev/null 2>&1 & hp=$!
 for _ in $(seq 1 60); do jq -e '.outcome=="running"' "$T"/repo/.factory/runs/*.json >/dev/null 2>&1 && break; sleep 0.5; done; jq -e '.outcome=="running"' "$T"/repo/.factory/runs/*.json >/dev/null; check $? "running marker is written before the tool starts"
-kill -TERM $hp 2>/dev/null; wait $hp 2>/dev/null; pkill -f "sleep 30" 2>/dev/null
+kill -TERM $hp 2>/dev/null; wait $hp 2>/dev/null; { [ -f "$T/held.pids" ] && xargs kill < "$T/held.pids"; rm -f "$T/held.pids"; } 2>/dev/null
 
 # dirty-tree scope: only untracked .factory/runs/, .open-factory/audit.enabled and .open-factory/audit/ are ignored
 newrepo; mkdir -p "$T/repo/.open-factory"; : > "$T/repo/.open-factory/audit.enabled"
@@ -625,6 +625,35 @@ run --usage-total --since nonsense >/dev/null 2>&1; [ $? = 2 ]; check $? "usage-
 run --usage-total "task" >/dev/null 2>&1; [ $? = 2 ]; check $? "usage-total refuses a task"
 [ "$(ls -A "$T/repo/.factory/runs" | sort | tr '\n' ' ')" = "$before" ] && [ ! -e "$T/cursor-agent.argv" ]; check $? "usage-total writes nothing and runs no tool"
 newrepo; out=$(run --usage-total 2>&1); [ $? = 0 ] && echo "$out" | grep -q "no run records"; check $? "usage-total with no records is fine"
+
+# --- kill switch and retry breaker
+newrepo; mkdir -p "$T/repo/.factory"; : > "$T/repo/.factory/STOP"
+out=$(run "x" --tool claude 2>&1); rc=$?
+[ $rc = 2 ] && echo "$out" | grep -q "kill switch" && [ ! -e "$T/claude.argv" ]; check $? "STOP file refuses a run"
+out=$(run "x" --tool claude --dry-run 2>&1); [ $? = 2 ]; check $? "STOP file refuses even a dry run"
+rm -f "$T/repo/.factory/STOP"; run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "run allowed once STOP is removed"
+newrepo; ( cd "$T/repo" && git worktree add -q -b lane "$T/lane" ) ; mkdir -p "$T/repo/.factory"; : > "$T/repo/.factory/STOP"
+( cd "$T/lane" && bash "$SCRIPT" "x" --tool claude --dry-run ) >/dev/null 2>&1; rc=$?; [ $rc = 2 ]; check $? "STOP in the main checkout stops a lane worktree"
+rm -rf "$T/lane"
+newrepo; mkdir -p "$T/repo/.factory/runs"
+mk() { echo "{\"id\":\"$1\",\"started\":\"2026-01-0$2T00:00:00Z\",\"outcome\":\"$3\"}" > "$T/repo/.factory/runs/$1.json"; }
+mk a 1 failed; mk b 2 timed_out; mk c 3 main_modified
+out=$(run "x" --tool claude 2>&1); rc=$?
+[ $rc = 2 ] && echo "$out" | grep -q "retry breaker" && [ ! -e "$T/claude.argv" ]; check $? "three failures in a row trip the breaker"
+run "x" --tool claude --dry-run --ignore-breaker >/dev/null 2>&1; check $? "--ignore-breaker overrides it"
+mk d 4 completed
+run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "a success resets the breaker"
+# files named against start order: only the sort by started makes the three latest a2 (completed) b..., so the run is allowed
+rm -f "$T"/repo/.factory/runs/*.json
+mk z1 1 failed; mk y2 2 completed; mk x3 3 failed; mk w4 4 interrupted; mk v5 5 plan_ready
+run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "interrupted and plan_ready are not counted (a completed run is still in the last three)"
+mk u6 6 failed; mk t7 7 failed
+out=$(run "x" --tool claude 2>&1); [ $? = 2 ] && echo "$out" | grep -q "retry breaker"; check $? "only the latest three finished runs count (older success ignored)"
+echo '{"id":"s8","started":"9999-01-01T00:00:00Z","outcome":"completed"}' > "$T/repo/.factory/runs/s8.json"
+out=$(run "x" --tool claude 2>&1); [ $? = 2 ] && echo "$out" | grep -q "retry breaker"; check $? "a forged future-dated success does not switch the breaker off"
+rm -f "$T/repo/.factory/runs/s8.json"
+echo 'not json' > "$T/repo/.factory/runs/z.json"; mk f 8 completed
+run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "garbage record is ignored, success resets"
 
 [ "$fail" = 0 ] && echo "factory-run tests passed" || echo "factory-run tests FAILED"
 exit "$fail"

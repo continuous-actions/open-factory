@@ -164,7 +164,7 @@ def new_skipped():
 
 def iter_runs(d, sk):
     """Yield (name, record), newest names first, streaming; at most MAX_FILES files / MAX_TOTAL bytes."""
-    names = sorted((n for n in os.listdir(d) if n.endswith(".json")), reverse=True)
+    names = sorted((n for n in os.listdir(d) if n.endswith(".json") and not n.endswith(".outcome.json")), reverse=True)
     if len(names) > MAX_FILES:
         sk["capped"] += len(names) - MAX_FILES
         names = names[:MAX_FILES]

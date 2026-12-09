@@ -286,7 +286,9 @@ grep -q '^skip alpha' "$T/out" && grep -q '^merged sec into lanes/g1' "$T/out" &
 expect_ok "merge a single lane after its checks pass" lc "$R" merge beta
 grep -q '^merged beta into lanes/g1' "$T/out" && grep -q 'merge OK on lanes/g1' "$T/out" && ok "merge LANE merges only that lane" || bad "merge LANE merges only that lane" "$(tr '\n' '|' <"$T/out")"
 [ "$(git -C "$R" log --merges --oneline lanes/g1 | wc -l | tr -d ' ')" = 3 ] && [ "$(git -C "$R" rev-parse refs/heads/main)" = "$BASE" ] && ok "three no-ff merges on the integration branch, none on main" || bad "three merges on integration branch"
+grep -q '^checked out: lanes/g1 (the main checkout was on main)' "$T/out" && tail -n 1 "$T/out" | grep -q 'git checkout main' && ok "merge ends by saying which branch is checked out and how to go back" || bad "merge checkout note" "$(tr '\n' '|' <"$T/out")"
 expect_ok "clean after gated merge" lc "$R" clean
+grep -q 'go back to your branch with: git checkout main' "$T/out" && ok "clean reminds how to return to the original branch" || bad "clean checkout hint" "$(tr '\n' '|' <"$T/out")"
 
 # nothing passes: the main checkout stays on its branch; --no-checks warns and skips the checks
 R=$(newrepo g2)
@@ -699,6 +701,18 @@ expect_ok "init kit/migrations repo" lc "$R" init "$T/i3.lanes"
 ! grep -q '^scripts:' "$T/i3.lanes" && ok "init skips the kit's own scripts" || bad "init kit scripts" "$(cat "$T/i3.lanes")"
 [ "$(grep -cE '^[a-z0-9-]+: .*(migrations|alembic)/' "$T/i3.lanes")" = 1 ] && grep -qE '^migrations-alembic: migrations/ alembic/$' "$T/i3.lanes" && ok "init folds migrations and alembic into one lane" || bad "init migrations lane" "$(cat "$T/i3.lanes")"
 expect_ok "init kit/migrations manifest plans" lc "$R" plan "$T/i3.lanes"
+# scripts/ mixing kit files with the project's own: the project's files are listed, the kit's (and *.factory-new) never owned
+R=$(newrepo i6); mkdir -p "$R/scripts/ci" "$R/app"
+echo 1 > "$R/scripts/factory-run.sh"; echo 1 > "$R/scripts/factory-check.sh.factory-new"; echo 1 > "$R/scripts/deploy.sh"; echo 1 > "$R/scripts/ci/x.sh"; echo 1 > "$R/app/a.py"
+git -C "$R" add -A; git -C "$R" commit -qm mixed
+expect_ok "init mixed scripts/" lc "$R" init "$T/i6.lanes"
+grep -qE '^scripts: scripts/ci/ scripts/deploy.sh$' "$T/i6.lanes" && ! grep -qE '^[a-z0-9-]+: (.* )?scripts/( |$)' "$T/i6.lanes" && ! grep -v '^#' "$T/i6.lanes" | grep -q 'factory-' && ok "init lists only the project's own scripts, never scripts/ whole" || bad "init mixed scripts" "$(cat "$T/i6.lanes")"
+expect_ok "init mixed scripts/ manifest plans" lc "$R" plan "$T/i6.lanes"
+# an installed-kit repo whose scripts/ holds only kit files (and the newrepo risk-tier/check stubs) gets no scripts lane
+R=$(newrepo i7); echo 1 > "$R/scripts/factory-lanes.sh"; echo 1 > "$R/scripts/safe-merge.sh"; echo 1 > "$R/scripts/risk-tier.sh.factory-new"
+git -C "$R" add -A; git -C "$R" commit -qm kitonly
+expect_ok "init kit-only scripts/" lc "$R" init "$T/i7.lanes"
+! grep -v '^#' "$T/i7.lanes" | grep -q 'scripts' && ok "init proposes no lane for a kit-only scripts/" || bad "init kit-only scripts" "$(cat "$T/i7.lanes")"
 # many top-level dirs: capped at MAXLANES, still valid, no overlap
 R=$(newrepo i2); for k in 1 2 3 4 5 6 7 8 9 10 11 12; do mkdir -p "$R/d$k"; echo 1 > "$R/d$k/f"; done
 mkdir -p "$R/Foo_Bar" "$R/foo-bar"; echo 1 > "$R/Foo_Bar/f"; echo 1 > "$R/foo-bar/f"
@@ -713,10 +727,10 @@ expect_ok "init with a misc directory" lc "$R" init "$T/i5.lanes"
 expect_ok "init output with a misc directory plans" lc "$R" plan "$T/i5.lanes"
 [ "$(grep -E '^[a-z0-9-]+: ' "$T/i5.lanes" | cut -d: -f1 | sort | uniq -d | wc -l | tr -d ' ')" = 0 ] && grep -qE '^misc: misc/$' "$T/i5.lanes" && grep -qE '^misc-2: ' "$T/i5.lanes" && ok "overflow lane is misc-2, not a duplicate misc" || bad "misc collision" "$(cat "$T/i5.lanes")"
 # colliding lane names ("Foo_Bar" and "foo-bar") and a root file that prefixes a dir name
-R=$(newrepo i3); mkdir -p "$R/Foo_Bar" "$R/foo-bar" "$R/docs"; echo 1 > "$R/Foo_Bar/f"; echo 1 > "$R/foo-bar/f"; echo 1 > "$R/docs/f"; echo 1 > "$R/doc"
+R=$(newrepo i8); [ -n "$R" ] || exit 2; mkdir -p "$R/Foo_Bar" "$R/foo-bar" "$R/docs"; echo 1 > "$R/Foo_Bar/f"; echo 1 > "$R/foo-bar/f"; echo 1 > "$R/docs/f"; echo 1 > "$R/doc"
 git -C "$R" add -A; git -C "$R" commit -qm odd
-expect_ok "init with colliding names" lc "$R" init "$T/i3.lanes"
-expect_ok "init output with colliding names plans" lc "$R" plan "$T/i3.lanes"
+expect_ok "init with colliding names" lc "$R" init "$T/i8.lanes"
+expect_ok "init output with colliding names plans" lc "$R" plan "$T/i8.lanes"
 R=$(newrepo i4); git -C "$R" rm -rq a b "dir with space" shared.txt scripts; git -C "$R" commit -qm empty
 expect_fail "init with nothing to own is refused" 'no lane-able' lc "$R" init "$T/i4.lanes"
 [ ! -e "$T/i4.lanes" ] && ok "failed init writes nothing" || bad "failed init wrote a file"
@@ -988,6 +1002,44 @@ expect_ok "d5 dry-run with an ignored planted file" lc "$R" run --tool claude --
 grep -q 'derivation skipped: lane a has uncommitted, untracked or ignored files' "$T/out" && ! grep -q 'pnpm install' "$T/out" && ok "an ignored file in a lane stops setup derivation" || bad "ignored file derivation" "$(tr '\n' '|' <"$T/out")"
 grep -q 'lg "\$RERUN_LANE" clean -ffdxq' scripts/factory-lanes.sh && ok "rerun cleans ignored files too (clean -ffdxq; the reset itself is not exercised without a runner)" || bad "rerun clean flags"
 git -C "$R/.factory/lanes/a" clean -ffdxq && [ ! -e "$R/.factory/lanes/a/.yarnrc.yml" ] && ok "clean -ffdxq removes the ignored planted file" || bad "clean -x"
+lc "$R" clean --force >/dev/null 2>&1
+# derived sub-project commands are lane-scoped (go.work monorepo): a lane gets only its own modules' commands; explicit ones untouched
+R=$(newrepo gw); mkdir -p "$R/orders" "$R/payments" "$T/gwt"
+cp "$PWD/scripts/factory-stack.sh" "$PWD/scripts/factory-allowlist.sh" "$R/scripts/"
+printf 'go 1.22\nuse ./orders\nuse ./payments\n' > "$R/go.work"
+for k in orders payments; do printf 'module example.com/%s\ngo 1.22\n' "$k" > "$R/$k/go.mod"; printf 'package %s\n' "$k" > "$R/$k/a.go"; echo task > "$T/gwt/$k.md"; done
+echo task > "$T/gwt/whole.md"
+git -C "$R" add -A; git -C "$R" commit -qm gowork
+expect_ok "start gw" lc "$R" start --tasks "$T/gwt" "$(m gw $'orders: orders/\npayments: payments/')"
+expect_ok "gw dry-run derives lane-scoped commands" lc "$R" run --tool claude --dry-run
+sed -n '/^lane orders /,/^lane payments /{/^lane payments /!p;}' "$T/out" > "$T/gw-orders"; sed -n '/^lane payments /,$p' "$T/out" > "$T/gw-pay"
+grep -qF -- '--allow-cmd go\ -C\ orders\ test\ ./...' "$T/gw-orders" && ! grep -q 'payments' "$T/gw-orders" \
+  && grep -qF 'setup: go -C orders mod download' "$T/gw-orders" \
+  && grep -qF -- '--allow-cmd go\ -C\ payments\ vet\ ./...' "$T/gw-pay" && ! grep -qE 'C\\ orders|gofmt\\ -l\\ orders|C orders' "$T/gw-pay" \
+  && grep -q 'scoped per lane' "$T/out" && ok "orders lane gets only orders' derived commands, payments only payments'" || bad "lane-scoped allow-cmds" "$(tr '\n' '|' <"$T/out")"
+expect_ok "gw explicit allow-cmd is not scoped" lc "$R" run --tool claude --allow-cmd 'go -C payments test ./...' --dry-run
+sed -n '/^lane orders /,/^lane payments /{/^lane payments /!p;}' "$T/out" > "$T/gw-orders"
+grep -qF -- '--allow-cmd go\ -C\ payments\ test\ ./...' "$T/gw-orders" && ok "explicit --allow-cmd reaches every lane unchanged" || bad "explicit allow-cmd scoped" "$(tr '\n' '|' <"$T/out")"
+grep -qF -- 'repo-wide allow list' "$T/out" && ok "scoping output says factory-run still adds its repo-wide list" || bad "honest scoping note" "$(tr '\n' '|' <"$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+# explicit --setup stays unscoped
+expect_ok "start gw3" lc "$R" start --tasks "$T/gwt" "$(m gw3 $'orders: orders/\npayments: payments/')"
+expect_ok "gw3 explicit setup" lc "$R" run --tool claude --setup 'go -C payments mod download' --dry-run
+sed -n '/^lane orders /,/^lane payments /{/^lane payments /!p;}' "$T/out" > "$T/gw-orders"
+grep -qF 'go -C payments mod download' "$T/gw-orders" && ok "explicit --setup reaches every lane unscoped" || bad "explicit setup scoped" "$(tr '\n' '|' <"$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+# unit: cmd_subdir normalisation, root-level commands, pay vs payments
+SRC=$(mktemp "$T/fl.XXXXXX"); sed -n '/^cmd_subdir() {/,/^SCOPED=()/p' scripts/factory-lanes.sh | sed '$d' > "$SRC"
+cat >> "$SRC" <<'EOS'
+PS=$PSD
+EOS
+PSD=$(mktemp -d "$T/ps.XXXXXX"); printf 'pay\n' > "$PSD/p.owned"; printf 'payments/\n' > "$PSD/q.owned"
+LPSRC=$(sed -n '/^literal_prefix() {/,/^}/p' scripts/factory-lanes.sh)
+res=$(PSD=$PSD bash -c 'set -f; eval "$1"; . "$2"; a=$(cmd_subdir "go -C .//payments//x test"); b=$(cmd_subdir "go -C payments/./x test"); c=$(cmd_subdir "go test ./..."); lane_owns_dir p payments && echo pBAD; lane_owns_dir p pay && echo pOK; lane_owns_dir q payments && echo qOK; lane_owns_dir p . && echo rootOK; echo "$a|$b|$c"' _ "$LPSRC" "$SRC")
+[ "$res" = $'pOK\nqOK\nrootOK\npayments/x|payments/x|.' ] && ok "pay != payments/, ./ // /./ normalised, root-level commands kept" || bad "scope unit" "$res"
+expect_ok "start gw2 (a lane owning the whole tree)" lc "$R" start --tasks "$T/gwt" "$(m gw2 'whole: *')"
+expect_ok "gw2 dry-run" lc "$R" run --tool claude --dry-run
+grep -qF -- 'go\ -C\ orders\ test' "$T/out" && grep -qF -- 'go\ -C\ payments\ test' "$T/out" && ok "a lane owning everything keeps every derived command" || bad "whole-repo lane" "$(tr '\n' '|' <"$T/out")"
 lc "$R" clean --force >/dev/null 2>&1
 # a repo without the kit scripts derives nothing and says so
 expect_ok "no stack scripts at HEAD: nothing derived" lc "$(newrepo d2)" plan "$(m d2 $'a: a/')"

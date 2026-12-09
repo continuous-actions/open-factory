@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stack detection for the Open Factory gate: finds the non-Rust (and Rust) stacks in the current directory and lists or runs their checks.
-# Usage: scripts/factory-stack.sh --list|--run [--no-rust] [--quick] [--require-complete] [--config PATH] | --init
+# Usage: scripts/factory-stack.sh --list|--run [--no-rust] [--quick] [--require-complete] [--full-output] [--config PATH] | --init
 #   --init      write a commented .factory/stack.conf template if none exists (never overwrites)
 #   --list      print one line per check: stack<TAB>name<TAB>command
 #   --run       run every check; a missing tool or a failing command is a FAIL (exit 1), never a silent skip
@@ -8,16 +8,17 @@
 #   --quick     leave out slow checks (tests, mvn verify, gradle check); Java compile checks run in their place only when opted in
 #               (java-quick=1 in the config, or OPEN_FACTORY_JAVA_QUICK=1): they run the project's build code, with network
 #   --require-complete  exit 3 when detection was incomplete (projects over the cap, skipped directories or symlinked manifests)
+#   --full-output  with --run: print a failing check's whole output (default: first 10 + last 15 lines and a saved log; in CI the full log in a group)
 #   --config PATH  read overrides from PATH instead of .factory/stack.conf (which is then ignored); PATH must be a regular file
 # Detection looks at the root and manifests up to 2 directories deep, at most 12 projects (see docs/stacks.md). `.factory/stack.conf` (`name=command` lines) overrides or extends the
 # built-in checks. In CI that file must come from the default branch, never from the PR under test: its commands run through `bash -c`.
 set -u
-mode=""; norust=0; quick=0; reqcomplete=0; incomplete=0; conf=.factory/stack.conf; confset=0
+mode=""; fullout=0; norust=0; quick=0; reqcomplete=0; incomplete=0; conf=.factory/stack.conf; confset=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;;
+    --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;; --full-output) fullout=1;;
     --config) [ $# -ge 2 ] && [ -n "$2" ] || { echo "factory-stack: --config needs a file path" >&2; exit 2; }; conf=$2; confset=1; shift;;
-    -h|--help) sed -n 2,13p "$0"; exit 0;;
+    -h|--help) sed -n 2,14p "$0"; exit 0;;
     *) echo "factory-stack: unknown option: $1" >&2; exit 2;;
   esac; shift
 done
@@ -56,11 +57,14 @@ cur=.
 add() { st+=("$1"); nm+=("$2"); cm+=("$3"); sl+=("${4:-0}"); dr+=("$cur"); rw+=("$3"); ov+=(0); }
 # Java compile checks under --quick are opt-in: they run agent-editable build code (gradle scripts, maven plugins) with network
 javaquick=0; [ "${OPEN_FACTORY_JAVA_QUICK:-}" = 1 ] && javaquick=1
+# Python virtualenv preference at --run time: opt-in (python-venv=1 in the config, or OPEN_FACTORY_VENV=1)
+pyvenv=0; [ "${OPEN_FACTORY_VENV:-}" = 1 ] && pyvenv=1
+clog=""; logdir=""
 # Manifests at depth 1-2 (skipping dependency and build dirs). Cargo.toml is not a stack-script project.
 # NUL-separated so a newline in a name cannot split it; unsupported names and dirs we skip on purpose are reported, never silent.
 start=$PWD; list=""
 fdir=$(mktemp -d "${TMPDIR:-/tmp}/factory-stack.XXXXXX" 2>/dev/null) || fdir=""
-trap '[ -z "$fdir" ] || rm -rf "$fdir"' EXIT
+trap '[ -z "$fdir" ] || rm -rf "$fdir"; [ "${failed:-0}" != 0 ] || [ -z "${logdir:-}" ] || rm -rf "$logdir"' EXIT
 if [ -z "$fdir" ]; then echo "factory-stack: WARNING no scratch directory (mktemp failed): sub-project detection skipped" >&2; incomplete=1; fi
 # find runs to a file so its exit status and errors are seen: an unreadable directory means detection is incomplete, never silently empty
 if [ -n "$fdir" ]; then
@@ -113,19 +117,14 @@ nodepm() { # nearest lockfile up to the repo root, else packageManager (this pac
   p=$(fieldpm package.json); [ -n "$p" ] || [ "$cur" = . ] || p=$(fieldpm "$start/package.json")
   echo "${p:-npm}"
 }
-hasvenv() { [ -d "$1/.venv/bin" ] || [ -d "$1/venv/bin" ]; }
-# pytool NAME: the project's own virtualenv tool (here or up to the repo root) when it exists, else the bare name from PATH.
-# (with uv the tool runs through `uv run`, so the bare name is right)
-pytool() {
-  local pre d
-  if [ -n "${uvr:-}" ]; then echo "$1"; return; fi
-  for d in .venv venv; do
-    [ -x "./$d/bin/$1" ] && { echo "./$d/bin/$1"; return; }
+# Python tools are listed by their bare name (the canonical form). With python-venv=1 (stack.conf) or OPEN_FACTORY_VENV=1, --run uses the
+# project's own virtualenv tool when one exists (see pyresolve); it is never preferred by default because the repo controls that file.
+pyresolve() { # DIR TOOL: the virtualenv tool for a project dir (here, then each parent up to the repo root), absolute path; nothing if none
+  local d=$1 t=$2 x v
+  while :; do
+    for v in .venv venv; do x=$start; [ "$d" = . ] || x="$start/$d"; [ -x "$x/$v/bin/$t" ] && [ -f "$x/$v/bin/$t" ] && { echo "$x/$v/bin/$t"; return; }; done
+    case "$d" in .|"") return;; */*) d=${d%/*};; *) d=.;; esac
   done
-  if pre=$(upfind hasvenv) && [ -n "$pre" ]; then
-    for d in .venv venv; do [ -x "$pre$d/bin/$1" ] && { echo "$pre$d/bin/$1"; return; }; done
-  fi
-  echo "$1"
 }
 hasuvlock() { [ -f "$1/uv.lock" ]; }
 hasgradlew() { [ -x "$1/gradlew" ] && [ -f "$1/gradlew" ]; }
@@ -174,14 +173,14 @@ if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; the
   # uv projects (uv.lock here or in a parent up to the repo root, or [tool.uv] in pyproject.toml) run the tools through `uv run`
   # --frozen: use uv.lock as it is, never resolve or rewrite it (uv run still creates .venv and installs the locked packages and the project)
   uvr=""; if upfind hasuvlock >/dev/null || has pyproject.toml '^\[tool\.uv'; then uvr="uv run --frozen "; fi
-  if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "${uvr}$(pytool ruff) check .${kitruff:+ $kitruff}"; fi
+  if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "${uvr}ruff check .${kitruff:+ $kitruff}"; fi
   # mypy runs only when the project configures it: a bare `mypy .` fails on ordinary projects (duplicate modules under build/, files found twice)
   if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy'; then
-    add python python-mypy "${uvr}$(pytool mypy) . --exclude '(^|/)(build|dist|\.venv|venv|node_modules|\.tox)(/|\$)'${kitmypy:+ $kitmypy}"
+    add python python-mypy "${uvr}mypy . --exclude '(^|/)(build|dist|\.venv|venv|node_modules|\.tox)(/|\$)'${kitmypy:+ $kitmypy}"
   elif inreq mypy; then
     [ "$mode" != run ] || echo "NOTE: python-mypy skipped in $cur: mypy is listed in requirements but not configured ([tool.mypy], mypy.ini or setup.cfg [mypy]); add a config to enable it." >&2
   fi
-  if [ -f pytest.ini ] || [ -f conftest.py ] || { [ -d tests ] && [ ! -f Cargo.toml ]; } || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest "${uvr}$(pytool pytest)" 1; fi
+  if [ -f pytest.ini ] || [ -f conftest.py ] || { [ -d tests ] && [ ! -f Cargo.toml ]; } || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest "${uvr}pytest" 1; fi
 fi
 
 # Go
@@ -253,6 +252,11 @@ if [ -f "$conf" ]; then
     case "$n" in ''|-*|*[!A-Za-z0-9_.:/@+-]*) echo "factory-stack: $conf:$ln: bad check name" >&2; exit 2;; esac
     case "$c" in *$'\t'*) echo "factory-stack: $conf:$ln: tabs are not allowed in a command" >&2; exit 2;; esac
     [ -n "$c" ] || { echo "factory-stack: $conf:$ln: empty command for '$n' (a check cannot be silently disabled)" >&2; exit 2; }
+    # reserved option: python-venv=1 lets --run prefer the project's own .venv/venv tools (off by default: the repo controls that file)
+    if [ "$n" = python-venv ]; then
+      case "$c" in 1|on|true|yes) pyvenv=1;; 0|off|false|no) pyvenv=0;; *) echo "factory-stack: $conf:$ln: python-venv must be 1 or 0" >&2; exit 2;; esac
+      continue
+    fi
     # reserved option, not a check: java-quick=1 (or 0) turns the Java compile checks under --quick on (off is the default)
     if [ "$n" = java-quick ]; then
       case "$c" in 1|on|true|yes) javaquick=1;; 0|off|false|no) javaquick=0;; *) echo "factory-stack: $conf:$ln: java-quick must be 1 or 0" >&2; exit 2;; esac
@@ -306,18 +310,27 @@ while [ "$i" -lt "${#nm[@]}" ]; do
   total=$((total+1))
   if [ "$mode" = list ]; then printf '%s\t%s\t%s\n' "${st[$i]}" "${nm[$i]}" "${cm[$i]}"
   else
-    runner=""
+    runner=""; runcmd=${rw[$i]}
     if [ "${st[$i]}" = python ]; then
       case "${rw[$i]}" in
         "uv run"*) runner="uv run --frozen";;
-        *) tool=${rw[$i]%% *}
-           case "$tool" in */*) runner="virtualenv $tool";; *) runner="$tool from PATH ($(command -v "$tool" 2>/dev/null || echo not found))";; esac;;
+        *) tool=${rw[$i]%% *}; vt=""
+           # opt-in only: a repo-controlled .venv/bin/<tool> would otherwise run in place of the tool on PATH; owner overrides are left as written
+           if [ "$pyvenv" = 1 ] && [ "${ov[$i]}" = 0 ]; then vt=$(pyresolve "${dr[$i]}" "$tool"); fi
+           if [ -n "$vt" ]; then runner="virtualenv $vt (python-venv opt-in)"; runcmd="$(printf '%q' "$vt")${rw[$i]#"$tool"}"
+           else runner="$tool from PATH ($(command -v "$tool" 2>/dev/null || echo not found))"; fi;;
       esac
     fi
     echo "== ${st[$i]}: ${nm[$i]}${runner:+  [runner: $runner]}" >&2
-    clog="${fdir:-${TMPDIR:-/tmp}}/check.$i.log"
-    if [ "${dr[$i]}" = . ]; then bash -c "${cm[$i]}" </dev/null >"$clog" 2>&1; rc=$?
-    else (cd -- "./${dr[$i]}" && bash -c "${rw[$i]}" </dev/null) >"$clog" 2>&1; rc=$?; fi
+    # output goes to a log (collision-free name: check index); when no scratch dir exists it streams straight to stderr
+    clog=""; [ -z "$fdir" ] || clog="$fdir/check.$i.log"
+    if [ -n "$clog" ]; then
+      if [ "${dr[$i]}" = . ]; then bash -c "$runcmd" </dev/null >"$clog" 2>&1; rc=$?
+      else (cd -- "./${dr[$i]}" && bash -c "$runcmd" </dev/null) >"$clog" 2>&1; rc=$?; fi
+    else
+      if [ "${dr[$i]}" = . ]; then bash -c "$runcmd" </dev/null >&2 2>&1; rc=$?
+      else (cd -- "./${dr[$i]}" && bash -c "$runcmd" </dev/null) >&2 2>&1; rc=$?; fi
+    fi
     # pytest exits 5 when it collects no tests: a fresh project has none yet, so that is a note, not a failure
     # only the built-in check, and only when no test file exists (a collection error with tests present stays a failure)
     if [ "$rc" = 5 ] && [ "${st[$i]}" = python ] && [ "${ov[$i]}" = 0 ]; then case "${nm[$i]}" in python-pytest|python-pytest:*)
@@ -326,28 +339,39 @@ while [ "$i" -lt "${#nm[@]}" ]; do
       fi;; esac; fi
     if [ "$rc" -eq 0 ]; then
       # a passing check's output is kept to the last lines only, so a long test run does not flood the log
-      tail -n 5 "$clog" >&2; rm -f "$clog"
+      [ -z "$clog" ] || tail -n 5 "$clog" >&2
     else
-      # persist the full log (the scratch dir is removed on exit) and show only its first lines
-      if [ -z "${logdir:-}" ]; then logdir=$(mktemp -d "${TMPDIR:-/tmp}/factory-stack-logs.XXXXXX" 2>/dev/null) || logdir=""; fi
-      keep=""; [ -z "$logdir" ] || { cp "$clog" "$logdir/${nm[$i]//[\/:]/_}.log" 2>/dev/null && keep="$logdir/${nm[$i]//[\/:]/_}.log"; }
-      head -n 15 "$clog" >&2
-      tot=$(wc -l < "$clog" | tr -d ' ')
-      [ "$tot" -le 15 ] || echo "... ($((tot-15)) more line(s)${keep:+; full log: $keep})" >&2
+      lg=/dev/null; keep=""
+      if [ -n "$clog" ]; then
+        lg=$clog
+        # persist the full log (the scratch dir is removed on exit); logs of failed checks only, removed again when the whole run passes
+        if [ -z "$logdir" ]; then logdir=$(mktemp -d "${TMPDIR:-/tmp}/factory-stack-logs.XXXXXX" 2>/dev/null) || logdir=""; fi
+        [ -z "$logdir" ] || { lname="$i.${nm[$i]//[\/:]/_}.log"; cp "$clog" "$logdir/$lname" 2>/dev/null && keep="$logdir/$lname"; }
+        tot=$(wc -l < "$clog" | tr -d ' ')
+        if [ "$fullout" = 1 ]; then cat "$clog" >&2
+        elif [ -n "${GITHUB_ACTIONS:-}${CI:-}" ]; then
+          echo "::group::full output of ${nm[$i]}" >&2; cat "$clog" >&2; echo "::endgroup::" >&2
+        elif [ "$tot" -le 25 ]; then cat "$clog" >&2
+        else
+          head -n 10 "$clog" >&2
+          echo "... ($((tot-25)) line(s) omitted${keep:+; full log: $keep}) ..." >&2
+          tail -n 15 "$clog" >&2
+        fi
+      fi
       [ "$rc" = 127 ] && echo "FAIL: ${nm[$i]}: command or tool not found (a missing tool is a failure, not a skip)" >&2 || echo "FAIL: ${nm[$i]} exited $rc" >&2
       case "${nm[$i]}" in
-        node-*) if [ "$rc" = 127 ] || grep -qiE "cannot find (module|package)|module not found|ERR_MODULE_NOT_FOUND|command not found|not found: |node_modules|ENOENT" "$clog"; then
-                  echo "HINT: ${nm[$i]}: the output above looks like missing dependencies: run the project's install first (npm install, pnpm install, yarn install or bun install), or run factory-check.sh --bootstrap (root Node project only)." >&2
+        node-*) if [ "$rc" = 127 ] || grep -qE "Error: Cannot find (module|package)|ERR_MODULE_NOT_FOUND|npm ERR! missing|command not found|(^|[: ])[A-Za-z0-9_.@/-]+: not found\$" "$lg"; then
+                  echo "HINT: ${nm[$i]}: the output looks like missing dependencies: run the project's install first (npm install, pnpm install, yarn install or bun install), or run factory-check.sh --bootstrap (root Node project only)." >&2
                 else echo "HINT: ${nm[$i]}: the check itself reported the problem shown above; fix it and re-run (full output: ${keep:-not saved})." >&2; fi;;
-        python-*) if [ "$rc" = 127 ] || grep -qE "No module named|ModuleNotFoundError|ImportError" "$clog"; then
-                    echo "HINT: ${nm[$i]}: ran with ${runner:-the bare tool}; a missing tool or module usually means the wrong interpreter. Create or sync the project environment (for example 'uv sync' or 'python -m venv .venv && .venv/bin/pip install -e .[dev]'), then re-run; a ./.venv or ./venv is picked up automatically." >&2
+        python-*) if [ "$rc" = 127 ] || grep -qE "No module named|ModuleNotFoundError|ImportError" "$lg"; then
+                    echo "HINT: ${nm[$i]}: ran with ${runner:-the bare tool}; a missing tool or module usually means the wrong interpreter. Create or sync the project environment (for example 'uv sync' or 'python -m venv .venv && .venv/bin/pip install -e .[dev]') and activate it, or set python-venv=1 in .factory/stack.conf (or OPEN_FACTORY_VENV=1) to use a ./.venv or ./venv tool, then re-run." >&2
                   else case "${nm[$i]}" in python-ruff*) echo "HINT: ${nm[$i]}: a new project often fails import sorting (I001) or formatting; try 'ruff check --fix .'." >&2;; *) echo "HINT: ${nm[$i]}: ran with ${runner:-the bare tool}; the problem is in the output above (full output: ${keep:-not saved})." >&2;; esac; fi;;
         *) echo "HINT: ${nm[$i]}: see the output above (full output: ${keep:-not saved})." >&2;;
       esac
       failed=$((failed+1))
     fi
+    [ -z "$clog" ] || rm -f "$clog"
   fi
-  rm -f "${clog:-}" 2>/dev/null
   i=$((i+1))
 done
 [ "$mode" = run ] && [ "$failed" -gt 0 ] && exit 1

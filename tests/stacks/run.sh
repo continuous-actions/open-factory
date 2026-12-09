@@ -383,11 +383,11 @@ echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; case "$(cd "$p" && stack --
 rm "$p/package.json"; mkdir -p "$p/a/b/c/d"; echo '{}' > "$p/a/b/c/d/package.json"; eq kb-deep-manifest "$(cd "$p" && stack --list)" ""
 rm -r "$p/a"; echo x > "$p/tool.rb"; touch "$p/Cargo.toml"; eq kb-cargo-norust "$(cd "$p" && stack --list --no-rust)" ""; rm "$p/Cargo.toml"; eq kb-ruby "$(cd "$p" && stack --list)" ""; rm "$p/tool.rb"
 mkdir -p "$p/.factory"; echo 'mine=true' > "$p/.factory/stack.conf"; has kb-conf "$(cd "$p" && stack --list)" "mine"; case "$(cd "$p" && stack --list)" in *docs-links*) bad kb-conf-docs;; *) ok;; esac; rm -r "$p/.factory"
-rm "$p/README.md"; eq kb-no-md "$(cd "$p" && stack --list)" ""
+eq kb-no-md "$(cd "$p" && stack --list)" ""
 
-p=newproj pyexit5neg; echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; echo 'def test_a(): pass' > "$p/test_a.py"
+p=$(newproj pyexit5neg); echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; echo 'def test_a(): pass' > "$p/test_a.py"
 out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-with-tests-rc $? 1
-p=newproj pyexit5ovr; echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; mkdir "$p/.factory"; echo 'python-pytest=pytest -q' > "$p/.factory/stack.conf"
+p=$(newproj pyexit5ovr); echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; mkdir "$p/.factory"; echo 'python-pytest=pytest -q' > "$p/.factory/stack.conf"
 out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-override-rc $? 1
 
 # --- r1 stack fixes ---
@@ -395,15 +395,33 @@ out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-override-rc 
 p=$(newproj mypycfg); printf '[tool.mypy]\n' > "$p/pyproject.toml"
 out=$(cd "$p" && stack --list); has mypy-cfg "$out" "python-mypy"; has mypy-excl-build "$out" "build|dist|"; has mypy-excl-venv "$out" "node_modules|\\.tox"
 p=$(newproj mypyini); echo 'x==1' > "$p/requirements.txt"; printf '[mypy]\n' > "$p/setup.cfg"; has mypy-setupcfg "$(cd "$p" && stack --list)" "python-mypy"
-# venv preference and runner reporting
+# venv: the listed form stays bare; --run uses the venv only when opted in (python-venv=1 or OPEN_FACTORY_VENV=1)
 p=$(newproj venvp); printf '[tool.pytest.ini_options]\n' > "$p/pyproject.toml"; mkdir -p "$p/.venv/bin"
 printf '#!/bin/bash\necho venv-pytest "$@" >> "${STUB_LOG:-/dev/null}"\n' > "$p/.venv/bin/pytest"; chmod +x "$p/.venv/bin/pytest"
-has venv-list "$(cd "$p" && stack --list)" "python-pytest	./.venv/bin/pytest"
-: > "$tmp/vlog"; out=$(cd "$p" && STUB_LOG="$tmp/vlog" stack --run 2>&1); eq venv-run $? 0; has venv-used "$(cat "$tmp/vlog")" "venv-pytest"; has venv-runner "$out" "runner: virtualenv ./.venv/bin/pytest"
-rm -r "$p/.venv"; mkdir -p "$p/venv/bin"; printf '#!/bin/bash\nexit 0\n' > "$p/venv/bin/pytest"; chmod +x "$p/venv/bin/pytest"
-has venv2-list "$(cd "$p" && stack --list)" "python-pytest	./venv/bin/pytest"
-rm -r "$p/venv"; has path-runner "$(cd "$p" && stack --run 2>&1)" "pytest from PATH"
-# failing python check: shows output head, caps it, names the log, hints on missing module
+eq venv-list-bare "$(cd "$p" && stack --list | cut -f3)" "pytest"
+: > "$tmp/vlog"; out=$(cd "$p" && STUB_LOG="$tmp/vlog" stack --run 2>&1); eq venv-default-rc $? 0
+case "$(cat "$tmp/vlog")" in *venv-pytest*) bad venv-default-not-used;; *) ok;; esac; has venv-default-runner "$out" "pytest from PATH"
+: > "$tmp/vlog"; out=$(cd "$p" && OPEN_FACTORY_VENV=1 STUB_LOG="$tmp/vlog" stack --run 2>&1); eq venv-env-rc $? 0; has venv-env-used "$(cat "$tmp/vlog")" "venv-pytest"; has venv-env-runner "$out" "virtualenv $p/.venv/bin/pytest"
+eq venv-env-list-bare "$(cd "$p" && OPEN_FACTORY_VENV=1 stack --list | cut -f3)" "pytest"
+mkdir -p "$p/.factory"; echo 'python-venv=1' > "$p/.factory/stack.conf"
+: > "$tmp/vlog"; out=$(cd "$p" && STUB_LOG="$tmp/vlog" stack --run 2>&1); has venv-conf-used "$(cat "$tmp/vlog")" "venv-pytest"
+eq venv-conf-not-a-check "$(cd "$p" && stack --list | cut -f2)" "python-pytest"
+echo 'python-venv=maybe' > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq venv-conf-bad $? 2
+rm -r "$p/.factory"
+# allow-list: with a venv present the listed command is still the canonical bare form, so the allow-list keeps it
+printf '[tool.ruff]\n' >> "$p/pyproject.toml"; printf '#!/bin/bash\nexit 0\n' > "$p/.venv/bin/ruff"; chmod +x "$p/.venv/bin/ruff"
+al=$(cd "$p" && stack --list | bash "$repo/scripts/factory-allowlist.sh" 2>/dev/null); has allow-ruff "$al" "ruff check ."; has allow-pytest "$al" "pytest"
+case "$al" in *.venv*) bad allow-no-venv;; *) ok;; esac
+# uv projects are unchanged
+p=$(newproj uvp); printf '[tool.ruff]\n[tool.uv]\n' > "$p/pyproject.toml"; mkdir -p "$p/.venv/bin"; printf '#!/bin/bash\nexit 0\n' > "$p/.venv/bin/ruff"; chmod +x "$p/.venv/bin/ruff"
+has uv-list "$(cd "$p" && OPEN_FACTORY_VENV=1 stack --list | cut -f3)" "uv run --frozen ruff check ."
+has uv-runner "$(cd "$p" && OPEN_FACTORY_VENV=1 stack --run 2>&1)" "runner: uv run --frozen"
+# opt-in venv in a sub-project falls back to the parent's venv
+p=$(newproj venvsub); mkdir -p "$p/.venv/bin" "$p/svc"; printf '[tool.pytest.ini_options]\n' > "$p/svc/pyproject.toml"
+printf '#!/bin/bash\necho parent-venv >> "${STUB_LOG:-/dev/null}"\n' > "$p/.venv/bin/pytest"; chmod +x "$p/.venv/bin/pytest"
+: > "$tmp/vlog"; (cd "$p" && OPEN_FACTORY_VENV=1 STUB_LOG="$tmp/vlog" stack --run >/dev/null 2>&1); has venv-parent "$(cat "$tmp/vlog")" "parent-venv"
+# failing python check: head + tail of the output, the log named, hint on missing module
+p=$(newproj noisyp); printf '[tool.pytest.ini_options]\n' > "$p/pyproject.toml"
 mkdir -p "$tmp/noisy"; cat > "$tmp/noisy/pytest" <<'STUB'
 #!/bin/bash
 for n in $(seq 1 40); do echo "noise line $n"; done
@@ -411,20 +429,50 @@ echo "ModuleNotFoundError: No module named text_unidecode"
 exit 1
 STUB
 chmod +x "$tmp/noisy/pytest"
-out=$(cd "$p" && PATH="$tmp/noisy:$PATH" stack --run 2>&1); eq noisy-rc $? 1
-has noisy-head "$out" "noise line 15"; case "$out" in *"noise line 16"*) bad "noisy-cap: line 16 shown";; *) ok;; esac
-has noisy-more "$out" "more line(s); full log:"; has noisy-hint "$out" "wrong interpreter"
-lg=$(printf '%s\n' "$out" | sed -n 's/.*full log: \(.*\))$/\1/p' | head -1); [ -f "$lg" ] && grep -q "No module named" "$lg" && ok || bad "noisy-log [$lg]"; rm -f "$lg"
+out=$(cd "$p" && env -u CI -u GITHUB_ACTIONS PATH="$tmp/noisy:$PATH" bash "$repo/scripts/factory-stack.sh" --run 2>&1); eq noisy-rc $? 1
+has noisy-head "$out" "noise line 10"; case "$out" in *"noise line 11"*) bad "noisy-cap: line 11 shown";; *) ok;; esac
+has noisy-tail "$out" "No module named text_unidecode"; has noisy-omitted "$out" "line(s) omitted; full log:"; has noisy-hint "$out" "wrong interpreter"
+lg=$(printf '%s\n' "$out" | sed -n 's/.*full log: \(.*\)) \.\.\.$/\1/p' | head -1); [ -f "$lg" ] && grep -q "noise line 20" "$lg" && ok || bad "noisy-log [$lg]"
+case "$lg" in */0.python-pytest.log) ok;; *) bad "log name has the check index [$lg]";; esac
+rm -rf "$(dirname "$lg")"
+# --full-output: nothing is cut
+out=$(cd "$p" && env -u CI -u GITHUB_ACTIONS PATH="$tmp/noisy:$PATH" bash "$repo/scripts/factory-stack.sh" --run --full-output 2>&1); has full-mid "$out" "noise line 20"; case "$out" in *omitted*) bad full-no-omit;; *) ok;; esac
+# CI: the whole log inside a group
+out=$(cd "$p" && CI=true PATH="$tmp/noisy:$PATH" stack --run 2>&1); has ci-group "$out" "::group::"; has ci-endgroup "$out" "::endgroup::"; has ci-mid "$out" "noise line 20"
+# a passing run leaves no log directories behind; a failing one keeps them (and says where)
+ltmp=$(mktemp -d); p2=$(newproj okp); printf '[tool.pytest.ini_options]\n' > "$p2/pyproject.toml"
+(cd "$p2" && TMPDIR=$ltmp stack --run >/dev/null 2>&1); eq pass-no-leftovers "$(ls "$ltmp" | wc -l | tr -d ' ')" 0
+(cd "$p" && env -u CI -u GITHUB_ACTIONS TMPDIR=$ltmp PATH="$tmp/noisy:$PATH" bash "$repo/scripts/factory-stack.sh" --run >/dev/null 2>&1); eq fail-keeps-log "$(ls "$ltmp" | grep -c factory-stack-logs)" 1
+rm -rf "$ltmp"
+# two failing checks never share a log name
+p=$(newproj twofail); printf '[tool.ruff]\n[tool.pytest.ini_options]\n' > "$p/pyproject.toml"; ltmp=$(mktemp -d)
+mkdir -p "$tmp/allfail"; for t in ruff pytest; do printf '#!/bin/bash\necho %s-out\nexit 1\n' $t > "$tmp/allfail/$t"; chmod +x "$tmp/allfail/$t"; done
+(cd "$p" && TMPDIR=$ltmp PATH="$tmp/allfail:$PATH" stack --run >/dev/null 2>&1); eq two-logs "$(ls "$ltmp"/factory-stack-logs.*/ | wc -l | tr -d ' ')" 2; rm -rf "$ltmp"
+# mktemp failing: output still reaches stderr, no fixed /tmp name
+mkdir -p "$tmp/nomk"; printf '#!/bin/bash\nexit 1\n' > "$tmp/nomk/mktemp"; chmod +x "$tmp/nomk/mktemp"
+out=$(cd "$p" && PATH="$tmp/nomk:$tmp/allfail:$PATH" stack --run 2>&1); has nomktemp-out "$out" "ruff-out"; has nomktemp-fail "$out" "FAIL: python-ruff exited 1"
+# node hint: a TypeScript 'Cannot find module' diagnostic is a code error, not missing dependencies
+mkdir -p "$tmp/tsc"; printf '#!/bin/bash\necho "src/a.ts(1,8): error TS2307: Cannot find module ./b or its type declarations."\nexit 2\n' > "$tmp/tsc/npm"; chmod +x "$tmp/tsc/npm"
+p=$(newproj tshint); echo '{"scripts":{"typecheck":"tsc"}}' > "$p/package.json"
+out=$(cd "$p" && PATH="$tmp/tsc:$PATH" stack --run 2>&1); case "$out" in *"missing dependencies"*) bad node-hint-ts;; *) ok;; esac
+printf '#!/bin/bash\necho "Error: Cannot find module typescript"\nexit 1\n' > "$tmp/tsc/npm"
+out=$(cd "$p" && PATH="$tmp/tsc:$PATH" stack --run 2>&1); has node-hint-real "$out" "missing dependencies"
 # a lint failure is not blamed on dependencies
 mkdir -p "$tmp/lint"; printf '#!/bin/bash\necho "src/a.py:1:1: E501 line too long"\nexit 1\n' > "$tmp/lint/ruff"; chmod +x "$tmp/lint/ruff"
 p=$(newproj lintfail); printf '[tool.ruff]\n' > "$p/pyproject.toml"
 out=$(cd "$p" && PATH="$tmp/lint:$PATH" stack --run 2>&1); has lint-shown "$out" "E501 line too long"; case "$out" in *"not installed"*|*"wrong interpreter"*) bad "lint-misleading-hint";; *) ok;; esac
-# go: optional analyzers only when on PATH; stack.conf template documents them
+# go: optional analyzers only when on PATH; stack.conf template documents them. The host's own staticcheck/govulncheck are hidden:
+# a PATH of the stubs plus symlinks to every other tool the host has.
+clean="$tmp/clean"; mkdir -p "$clean"
+IFS=: read -r -a pdirs <<< "/usr/bin:/bin:$PATH"
+for d in "${pdirs[@]}"; do [ "$d" = "$stubs" ] && continue; for f in "$d"/*; do b=${f##*/}; case "$b" in staticcheck|govulncheck|gosec) continue;; esac; [ -x "$f" ] && [ ! -e "$clean/$b" ] && ln -s "$f" "$clean/$b"; done; done 2>/dev/null
+cpath="$stubs:$clean"
 p=$(newproj goopt); echo 'module x' > "$p/go.mod"
-out=$(cd "$p" && stack --run 2>&1); has go-skip-note "$out" "go-staticcheck skipped"; has go-skip-note2 "$out" "go-govulncheck skipped"
+out=$(cd "$p" && PATH="$cpath" stack --run 2>&1); has go-skip-note "$out" "go-staticcheck skipped"; has go-skip-note2 "$out" "go-govulncheck skipped"
 mkdir -p "$tmp/goa"; for t in staticcheck govulncheck; do printf '#!/bin/bash\necho %s >> "${STUB_LOG:-/dev/null}"\n' $t > "$tmp/goa/$t"; chmod +x "$tmp/goa/$t"; done
-out=$(cd "$p" && PATH="$tmp/goa:$PATH" stack --list | cut -f2 | tr '\n' ' '); eq go-optional "$out" "go-fmt go-vet go-test go-staticcheck go-govulncheck "
-out=$(cd "$p" && PATH="$tmp/goa:$PATH" stack --list --quick | cut -f2 | tr '\n' ' '); eq go-optional-quick "$out" "go-fmt go-vet go-staticcheck "
+out=$(cd "$p" && PATH="$tmp/goa:$cpath" stack --list | cut -f2 | tr '\n' ' '); eq go-optional "$out" "go-fmt go-vet go-test go-staticcheck go-govulncheck "
+out=$(cd "$p" && PATH="$tmp/goa:$cpath" stack --list --quick | cut -f2 | tr '\n' ' '); eq go-optional-quick "$out" "go-fmt go-vet go-staticcheck "
+out=$(cd "$p" && PATH="$cpath" stack --list | cut -f2 | tr '\n' ' '); eq go-hidden "$out" "go-fmt go-vet go-test "
 (cd "$p" && stack --init >/dev/null); has conf-template "$(cat "$p/.factory/stack.conf")" "go-gosec"; has conf-race "$(cat "$p/.factory/stack.conf")" "-race"
 
 echo "stacks: $pass passed, $fails failed"

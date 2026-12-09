@@ -207,7 +207,9 @@ case "$tmo" in ''|*[!0-9]*) tmo=300;; esac
 tmo=$(printf '%s' "$tmo" | sed 's/^0*//'); [ -n "$tmo" ] || tmo=1
 { [ "${#tmo}" -gt 3 ] || [ "$tmo" -gt 320 ]; } && tmo=320
 out="$priv/out"
-set -m; "${FS[@]}" --run </dev/null >"$out" 2>&1 & pid=$!; set +m
+# --full-output: the diff-scoped check below must see every diagnostic, not the capped head/tail shown to people (a base copy without the option runs as it is)
+fo=(); grep -q -e '--full-output' "$priv/factory-stack.sh" 2>/dev/null && fo=(--full-output)
+set -m; "${FS[@]}" --run ${fo[@]+"${fo[@]}"} </dev/null >"$out" 2>&1 & pid=$!; set +m
 # A TERM to the watchdog before the timeout just ends it; after the timeout (grace phase) it sends KILL at once.
 ( trap 'kill "$sp" 2>/dev/null; [ -e "$priv/timedout" ] || exit 0' TERM
   sleep "$tmo" & sp=$!; wait "$sp"

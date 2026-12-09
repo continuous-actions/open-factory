@@ -550,6 +550,9 @@ STUB
   sysm "stack: the unrelated failure reaches the user as systemMessage" "names none of the files.*FAIL: node-lint"
   printf '%s' "$err" | grep -Eq 'exited [0-9]+ Run bash' && ! printf '%s' "$err" | grep -Eq 'exited [0-9]+Run' && ok "stack: the FAIL list and the Run hint are spaced apart" || bad "stack: message spacing" "$err"
   sck "stack: error in new.ts blocks" 2 "stack checks failed on files you changed" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/new.ts:1:14 error bad"
+  # the output cap shown to people must not hide a changed file's diagnostic from the diff-scoped check: 20 old lines, the new one, 20 more
+  big=$(for n in $(seq 1 20); do echo "src/a$n.ts:$n:1 error old $n"; done; echo "src/new.ts:5:5 error fresh problem"; for n in $(seq 21 40); do echo "src/z$n.ts:$n:1 error old $n"; done)
+  sck "stack: a changed file's diagnostic in the middle of >40 lines still blocks" 2 "stack checks failed on files you changed \\(first: src/new.ts" "$sp" "" STUB_FAIL=1 "STUB_OUT=$big"
   sck "stack: an absolute path to new.ts blocks" 2 "stack checks failed" "$sp" "" STUB_FAIL=1 "STUB_OUT=$sp/src/new.ts"
   sck "stack: a longer name (src/new.tsx) is not new.ts" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/new.tsx:1:1 error"
   sck "stack: a missing tool (no file named) does not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=sh: eslint: not found"

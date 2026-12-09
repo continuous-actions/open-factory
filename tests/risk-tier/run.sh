@@ -509,6 +509,15 @@ sy_case "link inside its own target" x src/a.rs T3 'fail closed.*cycle' 120000:i
 nr=$(mktemp -d); out=$(cd "$nr" && bash "$RT" 2>&1); echo "$out" | grep -q "not a git repository" && echo "$out" | grep -qx 'TIER=T3' && ok "outside a repo says not a git repository" || bad "not-a-repo message" "$out"
 fake=$(mktemp -d); printf '#!/bin/bash\necho "fatal: detected dubious ownership in repository at /x" >&2\nexit 128\n' > "$fake/git"; chmod +x "$fake/git"
 out=$(cd "$nr" && PATH="$fake:$PATH" bash "$RT" 2>&1); echo "$out" | grep -q "dubious ownership" && echo "$out" | grep -q "git config --global --add safe.directory" && echo "$out" | grep -qx 'TIER=T3' && ok "dubious ownership suggests safe.directory" || bad "dubious ownership message" "$out"
+echo "$out" | grep -q "git reports /x" && echo "$out" | grep -q "human should verify" && ! echo "$out" | grep -q "^NEXT=.*run: git config" && ok "dubious ownership: path quoted, human verifies, no run instruction" || bad "dubious ownership wording" "$out"
+# a different git failure does not get the safe.directory hint
+printf '#!/bin/bash\necho "fatal: something else broke" >&2\nexit 128\n' > "$fake/git"
+out=$(cd "$nr" && PATH="$fake:$PATH" bash "$RT" 2>&1); echo "$out" | grep -q "something else broke" && ! echo "$out" | grep -q "safe.directory" && ok "non-ownership git error: no safe.directory hint" || bad "non-ownership hint" "$out"
+# a git that warns on stderr but succeeds: the warning must not become part of the repo path
+rr=$(mktemp -d); ( cd "$rr" && git init -q . && git config user.email t@t && git config user.name t && echo a > a.txt && git add -A && git commit -qm i && echo b >> a.txt )
+rg=$(command -v git); printf '#!/bin/bash\necho "warning: noisy stderr from git" >&2\nexec %s "$@"\n' "$rg" > "$fake/git"
+out=$(cd "$rr" && PATH="$fake:$PATH" bash "$RT" 2>&1); echo "$out" | grep -q "^TIER=T" && ! echo "$out" | grep -q "not a git repository\|could not read" && ok "git stderr warning on success is ignored" || bad "git stderr warning merged" "$out"
+rm -rf "$rr"
 rm -rf "$nr" "$fake"
 
 [ "$fail" = 0 ] && echo "all risk-tier tests passed" || echo "risk-tier tests FAILED"

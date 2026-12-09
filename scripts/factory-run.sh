@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tool-neutral headless runner: caps, plan approval, wall-clock timeout and a run record.
 # Usage: scripts/factory-run.sh (TASK_TEXT | - | --task-file FILE) --tool claude|codex|gemini|cursor [--max-turns N] [--max-budget-usd N]
-#          [--timeout-min N] [--plan-first] [--approve ID [--plan-sha SHA]] [--dry-run] [--allow-high] [--allow-cmd 'EXACT COMMAND']...
+#          [--timeout-min N] [--plan-first] [--approve ID [--plan-sha SHA]] [--dry-run] [--allow-high] [--ignore-breaker] [--allow-cmd 'EXACT COMMAND']...
 #        scripts/factory-run.sh --usage-total [--since YYYY-MM-DD]   (read-only totals over .factory/runs/*.json)
 # See docs/factory-run.md. Task text is data: it goes to the tool on stdin from a file, never into a command line,
 # a shell string or an eval. Needs bash, git and jq (Bash 3.2 compatible). Never merges, never pushes to main.
@@ -21,7 +21,7 @@ isint() { case "$1" in ''|*[!0-9]*) return 1;; *) [ "$1" -gt 0 ] 2>/dev/null;; e
 isnum() { case "$1" in ''|.|*[!0-9.]*|*.*.*) return 1;; esac; awk -v n="$1" 'BEGIN{exit !(n+0>0)}'; }
 num_gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>b+0)}'; }
 
-TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""; ALLOW_CMDS=(); USAGE_TOTAL=0; SINCE=""
+TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""; ALLOW_CMDS=(); USAGE_TOTAL=0; SINCE=""; IGNORE_BREAKER=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0;;
@@ -40,6 +40,7 @@ while [ $# -gt 0 ]; do
     --plan-first) PLAN_FIRST=1; shift;;
     --dry-run) DRY=1; shift;;
     --allow-high) HIGH=1; shift;;
+    --ignore-breaker) IGNORE_BREAKER=1; shift;;
     --) shift; if [ $# -gt 0 ] && [ "$HAVE_TASK" = 0 ]; then TASK_ARG=$1; HAVE_TASK=1; shift; fi; [ $# -eq 0 ] || die "unexpected extra arguments";;
     -) [ "$HAVE_TASK" = 0 ] || die "more than one task given"; TASK_ARG=-; HAVE_TASK=1; shift;;
     -*) die "unknown option: $1 (see --help)";;
@@ -152,6 +153,17 @@ safe_write() {
   cat > "$t" && mv -f "$t" "$dest" || { rm -f "$t"; die "cannot write $dest"; }
 }
 
+# ---- kill switch (checked before the dirty-tree test, so an untracked STOP file cannot be mistaken for dirt)
+# A STOP file in this checkout, or in the main checkout when this is a lane worktree, refuses every new run. It does not interrupt a run
+# already in progress (Ctrl-C or SIGTERM to the runner does that). Delete the file to resume.
+STOPF=""
+CDIR=$(git rev-parse --git-common-dir 2>/dev/null) && case $CDIR in /*) ;; *) CDIR="$ROOT/$CDIR";; esac
+MAINTOP=""; [ -z "${CDIR:-}" ] || MAINTOP=$(CDPATH='' cd "$CDIR/.." 2>/dev/null && pwd)
+for d in "$ROOT" "$MAINTOP"; do
+  [ -n "$d" ] && { [ -e "$d/.factory/STOP" ] || [ -L "$d/.factory/STOP" ]; } && { STOPF="$d/.factory/STOP"; break; }
+done
+[ -z "$STOPF" ] || die "kill switch is on ($STOPF exists); delete it to allow runs again"
+
 # ---- protected branches: the remote default plus the usual trunk names
 DEFBR=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); DEFBR=${DEFBR#origin/}
 if [ -z "$DEFBR" ]; then
@@ -217,6 +229,14 @@ if [ "$HIGH" = 0 ]; then
   [ "$TURNS" -le "$MAX_TURNS" ] || die "--max-turns $TURNS is above the hard maximum $MAX_TURNS (pass --allow-high to override)"
   ! num_gt "$USD" "$MAX_USD" || die "--max-budget-usd $USD is above the hard maximum $MAX_USD (pass --allow-high to override)"
   [ "$MIN" -le "$MAX_MIN" ] || die "--timeout-min $MIN is above the hard maximum $MAX_MIN (pass --allow-high to override)"
+fi
+# Breaker: the last 3 finished runs (by start time) all failed, timed out or touched main: refuse until a human looks, or pass --ignore-breaker.
+if [ "$IGNORE_BREAKER" = 0 ] && [ -d "$RUNS" ] && [ ! -L "$RUNS" ] && [ ! -L "$ROOT/.factory" ]; then
+  nfail=$(for f in "$RUNS"/*.json; do [ -f "$f" ] && [ ! -L "$f" ] || continue
+      jq -c 'select(type=="object") | select((.outcome // "") as $o | $o=="completed" or $o=="failed" or $o=="timed_out" or $o=="main_modified")
+        | {s:((.started // "")|tostring), o:.outcome}' "$f" 2>/dev/null; done \
+    | jq -rs --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 'map(select(.s <= $now)) | sort_by(.s) | .[-3:] | if length==3 and all(.[]; .o!="completed") then "3" else "0" end' 2>/dev/null)
+  [ "$nfail" != 3 ] || die "retry breaker: the last 3 runs all failed, timed out or modified main; read their records in .factory/runs, fix the cause, then re-run with --ignore-breaker"
 fi
 SECS=$((MIN * 60))
 # test hooks are honoured only under OPEN_FACTORY_RUN_TEST=1; otherwise the timeout is always --timeout-min

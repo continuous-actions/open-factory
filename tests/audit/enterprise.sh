@@ -17,6 +17,8 @@ out=$(bash "$SEAL" seal --key "$K" 2>&1); check "seal ok" 0 $?
 out=$(bash "$SEAL" verify --pub "$P" 2>&1); check "verify ok" 0 $?
 case "$out" in *"WARNING"*"--expect-seq"*) ok "verify without --expect-seq warns";; *) bad "verify warns" "$out";; esac
 o2=$(bash "$SEAL" verify --pub "$P" --expect-seq 1 2>&1); case "$o2" in *WARNING*) bad "no warn with expect-seq" "$o2";; *) ok "no warn with --expect-seq";; esac
+bash "$SEAL" verify --pub "$P" --expect-seq "" >/dev/null 2>&1; check "seal verify --expect-seq empty is a usage error" 2 $?
+bash "$SEAL" verify --pub "$P" --expect-seq 99999999999999999999 >/dev/null 2>&1; check "seal verify --expect-seq overflow fails closed" 3 $?
 o2=$(bash "$SEAL" seal --key "$tmp/PRIVATE.pem" 2>&1); case "$o2" in *audit-seal.key.pem*) ok "seal bad --key names keygen filename";; *) bad "seal key message" "$o2";; esac
 o2=$(OPEN_FACTORY_AUDIT_SEAL_DIR="$tmp/fresh/seals" bash "$SEAL" seal --key "$K" 2>&1); check "seal creates missing seal dir" 0 $?
 check "seal dir mode 700" 700 "$(stat -c %a "$tmp/fresh/seals" 2>/dev/null || stat -f %Lp "$tmp/fresh/seals")"

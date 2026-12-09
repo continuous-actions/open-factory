@@ -15,10 +15,10 @@ scripts/audit-seal.sh keygen --key-dir /secure/keys               # once, operat
 scripts/audit-seal.sh seal --key /secure/keys/audit-seal.key.pem  # on a timer; creates the seal dir (0700) if missing
 # note the printed "sealed seq N" off-host (ticket, CI variable, another machine)
 scripts/audit-seal.sh verify --pub /secure/keys/audit-seal.pub.pem --expect-seq N
-scripts/audit-report.sh --verify --strict --expect-seq N          # chain-only check against the same N
+scripts/audit-report.sh --verify --expect-seq N                   # chain-only check against the same N
 ```
 
-Only lines up to the newest seal are protected, and only `--expect-seq` catches deletion of the newest seals. `audit-seal.sh verify` warns the same way when `--expect-seq` is omitted. If `audit-report.sh` finds no audit directory the log is probably not enabled: see Opt-in above.
+`--strict` is not for routine verification: it exits 3 whenever earlier files are absent, so it fails after normal retention pruning; use it only on a log you expect to be complete. `--strict` and `--expect-seq` need `--verify`. `--expect-seq N` catches rollback below N (tail truncation or deleted newest files/seals below a seq you know was sealed); it says nothing about lines after the last seal. Only lines up to the newest seal are protected, and only `--expect-seq` catches deletion of the newest seals. `audit-seal.sh verify` warns the same way when `--expect-seq` is omitted. If `audit-report.sh` finds no audit directory the log is probably not enabled: see Opt-in above.
 
 ## What is logged, and what is not
 

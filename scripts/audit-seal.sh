@@ -20,7 +20,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -ge 1 ] || usage
 cmd=$1; shift
-key="" pub="" dir="" sdir="" keydir="" expect=""
+key="" pub="" dir="" sdir="" keydir="" expect="" expect_set=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --key) [ $# -ge 2 ] || usage; key=$2; shift;;
@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
     --dir) [ $# -ge 2 ] || usage; dir=$2; shift;;
     --seal-dir) [ $# -ge 2 ] || usage; sdir=$2; shift;;
     --key-dir) [ $# -ge 2 ] || usage; keydir=$2; shift;;
-    --expect-seq) [ $# -ge 2 ] || usage; expect=$2; shift;;
+    --expect-seq) [ $# -ge 2 ] || usage; expect=$2; expect_set=1; shift;;
     -h|--help) usage;;
     *) echo "audit-seal: unknown argument $1" >&2; usage;;
   esac
@@ -38,7 +38,8 @@ command -v openssl >/dev/null || { echo "audit-seal: requires openssl (3.x, Ed25
 command -v jq >/dev/null || { echo "audit-seal: requires jq" >&2; exit 2; }
 dir=${dir:-${OPEN_FACTORY_AUDIT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}/.open-factory/audit}}
 sdir=${sdir:-${OPEN_FACTORY_AUDIT_SEAL_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/open-factory/audit-seals}}
-case "$expect" in ""|*[!0-9]*) [ -z "$expect" ] || { echo "audit-seal: --expect-seq must be a number" >&2; exit 2; };; esac
+if [ "$expect_set" = 1 ]; then case "$expect" in ""|*[!0-9]*) echo "audit-seal: --expect-seq must be a number" >&2; exit 2;; esac; fi
+if [ "$expect_set" = 1 ] && [ "$cmd" != verify ]; then echo "audit-seal: --expect-seq needs the verify command" >&2; exit 2; fi
 sha() {
   if command -v sha256sum >/dev/null; then sha256sum | cut -d' ' -f1
   elif command -v shasum >/dev/null; then shasum -a 256 | cut -d' ' -f1
@@ -113,10 +114,10 @@ verify)
     last=$seq
   done
   [ "$n" -gt 0 ] || { echo "audit-seal: no seals in $sdir" >&2; exit 2; }
-  if [ -n "$expect" ] && [ "$last" -lt "$expect" ]; then echo "BROKEN newest seal is seq $last, expected at least $expect (newest seals deleted or rolled back)"; exit 3; fi
+  if [ "$expect_set" = 1 ] && ! [ "$last" -ge "$expect" ] 2>/dev/null; then echo "BROKEN newest seal is seq $last, expected at least $expect (newest seals deleted or rolled back)"; exit 3; fi
   tail_n=0
   while IFS= read -r f; do c=$(raw_chained "$f" | jq -rR --argjson q "$last" 'select((fromjson | .["chain.seq"]) > $q)' | wc -l); tail_n=$((tail_n + c)); done < <(logs)
-  [ -n "$expect" ] || echo "audit-seal: WARNING no --expect-seq given: deleting the newest seals or the log head/tail is NOT detectable. Record the newest sealed seq off-host and pass --expect-seq N" >&2
+  [ "$expect_set" = 1 ] || echo "audit-seal: WARNING no --expect-seq given: deleting or rolling back the newest seals is NOT detectable. Record the newest sealed seq off-host and pass --expect-seq N" >&2
   echo "ok     $n seal(s) valid; newest seals seq $last; $tail_n chained line(s) after it are unsealed";;
 *) usage;;
 esac

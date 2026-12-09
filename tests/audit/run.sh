@@ -306,6 +306,25 @@ last=$(cat "$D"/agent-actions-*.jsonl | jq -r '.["chain.seq"]' | tail -n 1)
 report --verify --expect-seq "$last" --dir "$D"; check "--expect-seq met exit 0" 0 "$rc"
 case "$out" in *WARNING*) bad "no warning with --expect-seq" "$out";; *) ok "no warning with --expect-seq";; esac
 report --verify --expect-seq $((last+1)) --dir "$D"; check "--expect-seq not met exit 3" 3 "$rc"
+report --verify --expect-seq 99999999999999999999 --dir "$D"; check "--expect-seq overflow fails closed (exit 3)" 3 "$rc"
+report --verify --expect-seq "" --dir "$D"; check "--expect-seq empty is a usage error" 2 "$rc"
+report --verify --expect-seq abc --dir "$D"; check "--expect-seq non-numeric is a usage error" 2 "$rc"
+report --strict --dir "$D"; check "--strict without --verify is a usage error" 2 "$rc"
+case "$out" in *"need --verify"*) ok "--strict without --verify says needs --verify";; *) bad "needs --verify wording" "$out";; esac
+report --expect-seq 1 --dir "$D"; check "--expect-seq without --verify is a usage error" 2 "$rc"
+# a seal in the seal dir does not silence the warning (seals are not linked to this log here)
+mkdir -p "$tmp/some-seals"; : >"$tmp/some-seals/seal-1.json"
+OPEN_FACTORY_AUDIT_SEAL_DIR="$tmp/some-seals" report --verify --dir "$D"
+case "$out" in *"WARNING unsealed"*) ok "seal files do not silence the unsealed warning";; *) bad "seal dir silenced warning" "$out";; esac
+# --strict on empty logs fails, reason on stdout
+E="$tmp/emptylog"; mkdir -p "$E"; : >"$E/agent-actions-2000-01-01.jsonl"
+out=$(bash "$REPORT" --verify --strict --dir "$E" 2>/dev/null); rc=$?
+check "--strict on 0-byte logs exits 3" 3 "$rc"
+case "$out" in *"BROKEN --strict"*) ok "--strict failure reason on stdout";; *) bad "--strict reason on stdout" "$out";; esac
+rm -rf "$D"; cp -R "$tmp/chain3" "$D"; rm "$D/agent-actions-2000-01-01.jsonl"
+out=$(bash "$REPORT" --verify --strict --dir "$D" 2>/dev/null); rc=$?
+check "--strict pruned head exits 3 (stdout)" 3 "$rc"
+case "$out" in *"BROKEN --strict"*"possible truncation"*) ok "--strict pruned reason on stdout";; *) bad "--strict pruned stdout" "$out";; esac
 unset OPEN_FACTORY_AUDIT_SEAL_DIR
 # missing audit dir explains how to enable
 report --dir "$tmp/nonexistent-audit"; check "no audit dir exit 2" 2 "$rc"

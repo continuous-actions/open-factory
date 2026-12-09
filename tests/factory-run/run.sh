@@ -643,11 +643,16 @@ out=$(run "x" --tool claude 2>&1); rc=$?
 run "x" --tool claude --dry-run --ignore-breaker >/dev/null 2>&1; check $? "--ignore-breaker overrides it"
 mk d 4 completed
 run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "a success resets the breaker"
-mk c 3 completed; mk d 4 interrupted; mk e 5 plan_ready
-run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "interrupted and plan_ready runs do not count"
-mk c 3 failed; rm -f "$T/repo/.factory/runs/d.json" "$T/repo/.factory/runs/e.json"; mk f 4 failed
-run "x" --tool claude --dry-run >/dev/null 2>&1; [ $? = 2 ]; check $? "breaker looks only at the latest three"
-echo 'not json' > "$T/repo/.factory/runs/z.json"; mk f 4 completed
+# files named against start order: only the sort by started makes the three latest a2 (completed) b..., so the run is allowed
+rm -f "$T"/repo/.factory/runs/*.json
+mk z1 1 failed; mk y2 2 completed; mk x3 3 failed; mk w4 4 interrupted; mk v5 5 plan_ready
+run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "interrupted and plan_ready are not counted (a completed run is still in the last three)"
+mk u6 6 failed; mk t7 7 failed
+out=$(run "x" --tool claude 2>&1); [ $? = 2 ] && echo "$out" | grep -q "retry breaker"; check $? "only the latest three finished runs count (older success ignored)"
+echo '{"id":"s8","started":"9999-01-01T00:00:00Z","outcome":"completed"}' > "$T/repo/.factory/runs/s8.json"
+out=$(run "x" --tool claude 2>&1); [ $? = 2 ] && echo "$out" | grep -q "retry breaker"; check $? "a forged future-dated success does not switch the breaker off"
+rm -f "$T/repo/.factory/runs/s8.json"
+echo 'not json' > "$T/repo/.factory/runs/z.json"; mk f 8 completed
 run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "garbage record is ignored, success resets"
 
 [ "$fail" = 0 ] && echo "factory-run tests passed" || echo "factory-run tests FAILED"

@@ -157,7 +157,9 @@ safe_write() {
 # A STOP file in this checkout, or in the main checkout when this is a lane worktree, refuses every new run. It does not interrupt a run
 # already in progress (Ctrl-C or SIGTERM to the runner does that). Delete the file to resume.
 STOPF=""
-for d in "$ROOT" "$(cd "$ROOT" && cd "$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)"; do
+CDIR=$(git rev-parse --git-common-dir 2>/dev/null) && case $CDIR in /*) ;; *) CDIR="$ROOT/$CDIR";; esac
+MAINTOP=""; [ -z "${CDIR:-}" ] || MAINTOP=$(CDPATH='' cd "$CDIR/.." 2>/dev/null && pwd)
+for d in "$ROOT" "$MAINTOP"; do
   [ -n "$d" ] && { [ -e "$d/.factory/STOP" ] || [ -L "$d/.factory/STOP" ]; } && { STOPF="$d/.factory/STOP"; break; }
 done
 [ -z "$STOPF" ] || die "kill switch is on ($STOPF exists); delete it to allow runs again"
@@ -233,7 +235,7 @@ if [ "$IGNORE_BREAKER" = 0 ] && [ -d "$RUNS" ] && [ ! -L "$RUNS" ] && [ ! -L "$R
   nfail=$(for f in "$RUNS"/*.json; do [ -f "$f" ] && [ ! -L "$f" ] || continue
       jq -c 'select(type=="object") | select((.outcome // "") as $o | $o=="completed" or $o=="failed" or $o=="timed_out" or $o=="main_modified")
         | {s:((.started // "")|tostring), o:.outcome}' "$f" 2>/dev/null; done \
-    | jq -rs 'sort_by(.s) | .[-3:] | if length==3 and all(.[]; .o!="completed") then "3" else "0" end' 2>/dev/null)
+    | jq -rs --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 'map(select(.s <= $now)) | sort_by(.s) | .[-3:] | if length==3 and all(.[]; .o!="completed") then "3" else "0" end' 2>/dev/null)
   [ "$nfail" != 3 ] || die "retry breaker: the last 3 runs all failed, timed out or modified main; read their records in .factory/runs, fix the cause, then re-run with --ignore-breaker"
 fi
 SECS=$((MIN * 60))

@@ -46,8 +46,8 @@ The Claude allow list permits `git push origin HEAD:refs/heads/<this run's exact
 
 ## Kill switch and retry breaker
 An unattended loop (cron, a scheduler, an issue bot) must be stoppable and must not retry a failing run forever.
-- **Kill switch:** `touch .factory/STOP` refuses every new run (exit 2), including dry runs, in that checkout and in all its lane worktrees (the main checkout's file counts). Delete the file to resume. It does not interrupt a run already in progress; send that runner Ctrl-C or SIGTERM.
-- **Retry breaker:** when the last 3 finished runs (by start time) all ended `failed`, `timed_out` or `main_modified`, the runner refuses (exit 2) until you read those records, fix the cause and pass `--ignore-breaker`. Any `completed` run resets it; `interrupted`, `running` and `plan_ready` records are not counted.
+- **Kill switch:** `touch .factory/STOP` refuses every new run (exit 2), including dry runs, in that checkout and in all its lane worktrees (the main checkout's file counts). `factory-lanes.sh run` also refuses while the main checkout's file exists (checked once, before any lane starts). Delete the file to resume. It does not interrupt a run already in progress; send that runner Ctrl-C or SIGTERM.
+- **Retry breaker:** when the last 3 finished runs (by start time) all ended `failed`, `timed_out` or `main_modified`, the runner refuses (exit 2) until you read those records, fix the cause and pass `--ignore-breaker`. Records started in the future are ignored. The breaker reads only this checkout's records, so a fresh lane worktree or clone starts with none (lane results are copied back into the main checkout as `lane-*` records, which do count there). Any `completed` run resets it; `git_state_modified` counts neither way; `interrupted`, `running` and `plan_ready` records are not counted.
 Both are checked by the runner outside the agent, but run records are files the agent can write, so the breaker is a loop brake, not a security boundary.
 
 ## Parallel work

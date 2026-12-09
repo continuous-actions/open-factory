@@ -38,6 +38,11 @@ manifest_ignored() {
   tr -d '\r' < "$old_manifest" | awk '/^  "ignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); print l}'
   if [ "$old_gitignore" = created ] && ! grep -q '"ignored"' "$old_manifest"; then printf '%s\n' .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/; fi
 }
+old_eslintignore="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^  "eslintignore": \(.*\)$/\1/p' | head -1 | tr -d '",'; } || true)"   # created | appended | false
+manifest_eslintignored() { # .eslintignore lines the installer added, one per line
+  [ -f "$old_manifest" ] || return 0
+  tr -d '\r' < "$old_manifest" | awk '/^  "eslintignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); print l}'
+}
 manifest_links() { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^    "\([^"]*:[a-z]*\)",\{0,1\}$/\1/p'; return 0; }
 
 # Never write through a symlink that leads outside the target: a cloned repo could plant one (for example
@@ -55,6 +60,14 @@ safe_write() { # target-relative path; true when its nearest existing ancestor (
   while [ ! -e "$p" ] && [ ! -L "$p" ]; do p="$(dirname "$p")"; done
   r="$(resolve "$p")" || return 1
   case "$r/" in "$real"/*) return 0;; *) return 1;; esac
+}
+plain_write() { # safe_write, and the file itself is not a symlink and nothing on its path resolves under a .git folder
+  local f="$dst/$1" r
+  safe_write "$1" || return 1
+  [ -L "$f" ] && return 1
+  r="$(resolve "$(dirname "$f")")" || return 1
+  case "/$(printf '%s' "$r" | tr '[:upper:]' '[:lower:]')/" in */.git/*|*/.git.*/*|*/.git\ */*|*/git~[0-9]*/*) return 1;; esac
+  return 0
 }
 # Manifest entries are untrusted (a cloned repo can ship its own .open-factory/manifest.json): only plain relative paths inside the target.
 # Only paths the kit itself installs are ever removed, and never anything inside a .git folder (any case).
@@ -119,10 +132,10 @@ if [ "$uninstall" = 1 ]; then
       for(i=1;i<=NR;i++)if(i<s||i>e)print r[i]}' "$f" > "$tmp"; fi
     cp "$tmp" "$f"; rm -f "$tmp"; echo "unlinked $lf from the kit contract"
   done < <(manifest_links)
-  if [ -f "$dst/.gitignore" ] && [ ! -L "$dst/.gitignore" ] && [ -n "$(manifest_ignored)" ] && safe_write .gitignore; then
+  if [ -n "$(manifest_ignored)" ] && plain_write .gitignore && [ -f "$dst/.gitignore" ]; then
     gi_drop="$(mktemp)"; manifest_ignored | LC_ALL=C sort -u > "$gi_drop"
     # local data written by the audit log and the runner stays ignored while it is on disk
-    for pair in ".open-factory/audit/:.open-factory/audit" ".factory/runs/:.factory/runs" ".gradle/:.gradle"; do
+    for pair in ".open-factory/audit/:.open-factory/audit" ".factory/runs/:.factory/runs" ".gradle/:.gradle" "node_modules/:node_modules" ".venv/:.venv" "build/:build" "/build/:build" "dist/:dist" "/dist/:dist"; do
       if [ -d "$dst/${pair#*:}" ] && grep -qxF "${pair%%:*}" "$gi_drop"; then
         grep -vxF "${pair%%:*}" "$gi_drop" > "$gi_drop.n" || true; mv "$gi_drop.n" "$gi_drop"
         echo "kept ${pair%%:*} in .gitignore: ${pair#*:} still holds local data"
@@ -130,6 +143,11 @@ if [ "$uninstall" = 1 ]; then
     done
     tmp="$(mktemp)"; awk -v dropf="$gi_drop" 'BEGIN{while((getline x < dropf)>0) d[x]=1} {l=$0; sub(/\r$/,"",l)} !(l in d)' "$dst/.gitignore" > "$tmp"; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp" "$gi_drop"
     [ -s "$dst/.gitignore" ] || [ "$old_gitignore" != created ] || { rm -f "$dst/.gitignore"; echo "removed empty .gitignore"; }
+  fi
+  if [ -n "$(manifest_eslintignored)" ] && plain_write .eslintignore && [ -f "$dst/.eslintignore" ]; then
+    el_drop="$(mktemp)"; manifest_eslintignored | LC_ALL=C sort -u > "$el_drop"
+    tmp="$(mktemp)"; awk -v dropf="$el_drop" 'BEGIN{while((getline x < dropf)>0) d[x]=1} {l=$0; sub(/\r$/,"",l)} !(l in d)' "$dst/.eslintignore" > "$tmp"; cp "$tmp" "$dst/.eslintignore"; rm -f "$tmp" "$el_drop"
+    [ -s "$dst/.eslintignore" ] || [ "$old_eslintignore" != created ] || { rm -f "$dst/.eslintignore"; echo "removed empty .eslintignore"; }
   fi
   rm -f "$old_manifest"; rmdir "$dst/.open-factory" 2>/dev/null || true
   echo "Uninstalled: removed $removed unmodified kit file(s)."
@@ -153,10 +171,10 @@ done
 refuse() { warn "$1 is, or sits inside, a symlink that points outside the target, so the installer did not write it"; echo "skipped $1 (symlink leads outside the target)"; }
 has() { local t; for t in "${tool_list[@]}"; do [ "$t" = "$1" ] && return 0; done; return 1; }
 
-gi_added="$(mktemp)"; new_entries="$(mktemp)"; new_links="$(mktemp)"; sorted_entries="$(mktemp)"; sorted_links="$(mktemp)"
+gi_added="$(mktemp)"; el_added="$(mktemp)"; el_state=""; sorted_eignored="$(mktemp)"; new_entries="$(mktemp)"; new_links="$(mktemp)"; sorted_entries="$(mktemp)"; sorted_links="$(mktemp)"
 gi_state=""   # created: the installer made .gitignore; appended: it added a line to yours
 inst_log="$(mktemp)"; unch=0
-trap 'rm -f "$inst_log" "$gi_added" "$sorted_ignored" "$new_entries" "$new_links" "$sorted_entries" "$sorted_links"' EXIT
+trap 'rm -f "$inst_log" "$gi_added" "$el_added" "$sorted_eignored" "$sorted_ignored" "$new_entries" "$new_links" "$sorted_entries" "$sorted_links"' EXIT
 category() { # target-relative path -> summary category
   case "$1" in
     */hooks/*) echo hooks;; */skills/*) echo skills;; */agents/*) echo agents;; */rules/*|rules-src/*|*/instructions/*) echo rules;;
@@ -369,38 +387,56 @@ if has claude; then
   merge_settings
   for d in agents skills hooks rules; do copy_tree ".claude/$d" ".claude/$d/"; done
   for h in "$dst"/.claude/hooks/*.sh; do safe_exec ".claude/hooks/${h##*/}"; done
-  if ! safe_write .gitignore; then refuse .gitignore
+  if ! plain_write .gitignore; then refuse .gitignore
   else
     gi_existed=0; [ -e "$dst/.gitignore" ] && gi_existed=1
-    touch "$dst/.gitignore"
-    # build artifacts of the detected stack, appended only when missing (a Python or Node project should not commit them)
-    stack_ign=""
-    if [ -f "$dst/package.json" ]; then stack_ign="$stack_ign node_modules/"; fi
-    if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/setup.py" ] || [ -f "$dst/setup.cfg" ] || compgen -G "$dst/requirements*.txt" >/dev/null; then stack_ign="$stack_ign build/ dist/ *.egg-info/ .venv/"; fi
-    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' $stack_ign; do   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
+    touch "$dst/.gitignore" || warn ".gitignore could not be written"
+    # build artifacts of the detected stack, appended only when missing (a Python or Node project should not commit them);
+    # a quoted array, so a pattern like *.egg-info/ is never expanded against the current directory
+    stack_ign=()
+    if [ -f "$dst/package.json" ]; then stack_ign+=(node_modules/); fi
+    if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/setup.py" ] || [ -f "$dst/setup.cfg" ] || compgen -G "$dst/requirements*.txt" >/dev/null; then
+      stack_ign+=('*.egg-info/' .venv/)
+      for d in build dist; do   # anchored to the root; skipped when the folder holds tracked files (it is not build output then) or the user already ignores it
+        if [ -n "$(git -C "$dst" ls-files -- "$d" 2>/dev/null | head -1)" ]; then echo "not ignoring /$d/ in .gitignore: git tracks files under $d/"
+        elif has_line "$dst/.gitignore" "$d/" || has_line "$dst/.gitignore" "/$d/"; then :
+        else stack_ign+=("/$d/"); fi
+      done
+    fi
+    # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
+    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' ${stack_ign[@]+"${stack_ign[@]}"}; do
+      case "$g" in *$'\n'*|*$'\r'*) continue;; esac
       if ! has_line "$dst/.gitignore" "$g"; then
-        append_line "$dst/.gitignore" "$g"; echo "$g" >> "$gi_added"   # only lines the installer itself adds are recorded, and removed on uninstall
-        if [ "$g" = .claude/settings.local.json ]; then if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi; fi
+        if append_line "$dst/.gitignore" "$g"; then
+          echo "$g" >> "$gi_added"   # only lines the installer itself adds are recorded, and removed on uninstall
+          if [ "$g" = .claude/settings.local.json ]; then if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi; fi
+        else warn ".gitignore: could not add $g"; fi
       fi
     done
+    if [ -s "$gi_added" ]; then echo "added to .gitignore: $(paste -sd' ' "$gi_added")"; fi
   fi
 fi
 # Lint isolation: the kit's scripts/*.mjs and tool folders are not the project's code and may not satisfy a strict eslint
 # config (old ecmaVersion), which would turn a green `npm run lint` red. Legacy eslintrc gets .eslintignore lines
 # (appended idempotently, never clobbered); flat config and other linters get a note.
 lint_note=""
-if [ -f "$dst/package.json" ] || [ -n "$(ls -A "$dst" 2>/dev/null | grep -E '^(\.eslintrc|eslint\.config\.)' | head -1)" ]; then
-  has_flat=0; ls "$dst" 2>/dev/null | grep -qE '^eslint\.config\.' && has_flat=1
-  has_legacy=0; ls -A "$dst" 2>/dev/null | grep -qE '^\.eslintrc' && has_legacy=1
-  [ -f "$dst/.eslintignore" ] && has_legacy=1
-  if [ "$has_flat" = 0 ] && [ "$has_legacy" = 0 ] && [ -f "$dst/package.json" ] && grep -q '"eslint' "$dst/package.json" 2>/dev/null; then has_legacy=1; fi
-  if [ "$has_flat" = 1 ]; then
-    lint_note="eslint flat config detected: add ignores for scripts/factory-*, .claude/, .agents/, .open-factory/ (ignores: [...] in eslint.config.*) so 'npm run lint' does not lint the kit."
-  elif [ "$has_legacy" = 1 ] || { [ -f "$dst/package.json" ] && grep -q '"lint"' "$dst/package.json" 2>/dev/null; }; then
-    if safe_write .eslintignore; then
-      for g in 'scripts/factory-*' .claude/ .agents/ .open-factory/; do has_line "$dst/.eslintignore" "$g" || { append_line "$dst/.eslintignore" "$g"; lint_note="added kit paths to .eslintignore so 'npm run lint' skips them (a flat eslint config needs ignores: [...] instead)."; }; done
-    else refuse .eslintignore; fi
-  fi
+has_flat=0; compgen -G "$dst/eslint.config.*" >/dev/null && has_flat=1
+has_legacy=0; compgen -G "$dst/.eslintrc*" >/dev/null && has_legacy=1
+[ -e "$dst/.eslintignore" ] && has_legacy=1
+if [ -f "$dst/package.json" ] && { grep -q '"eslint' "$dst/package.json" 2>/dev/null || grep -Eq '"lint"[[:space:]]*:[[:space:]]*"[^"]*eslint' "$dst/package.json" 2>/dev/null; }; then has_legacy=1; fi
+if [ "$has_flat" = 1 ]; then
+  lint_note="eslint flat config detected: add ignores for scripts/factory-*, .claude/, .agents/, .open-factory/ (ignores: [...] in eslint.config.*) so 'npm run lint' does not lint the kit."
+elif [ "$has_legacy" = 1 ]; then
+  if plain_write .eslintignore; then
+    el_existed=0; [ -e "$dst/.eslintignore" ] && el_existed=1
+    for g in 'scripts/factory-*' .claude/ .agents/ .open-factory/; do
+      has_line "$dst/.eslintignore" "$g" && continue
+      if append_line "$dst/.eslintignore" "$g"; then
+        echo "$g" >> "$el_added"; [ -n "$el_state" ] || { if [ "$el_existed" = 1 ]; then el_state=appended; else el_state=created; fi; }
+      else warn ".eslintignore: could not add $g"; fi
+    done
+    [ -s "$el_added" ] && lint_note="added to .eslintignore so 'npm run lint' skips the kit: $(paste -sd' ' "$el_added") (a flat eslint config needs ignores: [...] instead)."
+  else refuse .eslintignore; fi
 fi
 [ -n "$lint_note" ] && echo "note: $lint_note"
 if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/.flake8" ] || [ -f "$dst/.golangci.yml" ]; then echo "note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/ and .open-factory/ so the kit does not fail your lint."; fi
@@ -444,6 +480,8 @@ done; all_tools="${all_tools#,}"
 { cat "$new_links"; manifest_links; } | LC_ALL=C sort -u > "$sorted_links"
 # recorded ignore lines: what this run added plus what earlier runs recorded (a pre-per-line manifest that says "created" owns all five)
 sorted_ignored="$(mktemp)"; { cat "$gi_added"; manifest_ignored; } | LC_ALL=C sort -u > "$sorted_ignored"
+{ cat "$el_added"; manifest_eslintignored; } | LC_ALL=C sort -u > "$sorted_eignored"
+if [ -z "$el_state" ]; then case "$old_eslintignore" in created|appended) el_state="$old_eslintignore";; esac; fi
 if [ -z "$gi_state" ]; then case "$old_gitignore" in created) gi_state=created;; appended|true) gi_state=appended;; esac; fi
 if safe_write "$manifest"; then
   mkdir -p "$dst/.open-factory"
@@ -455,6 +493,8 @@ if safe_write "$manifest"; then
     if [ -s "$sorted_links" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$sorted_links"; fi
     printf '],\n  "gitignore": %s,\n  "ignored": [' "$([ -n "$gi_state" ] && echo "\"$gi_state\"" || echo false)"
     if [ -s "$sorted_ignored" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$sorted_ignored"; fi
+    printf '],\n  "eslintignore": %s,\n  "eslintignored": [' "$([ -n "$el_state" ] && echo "\"$el_state\"" || echo false)"
+    if [ -s "$sorted_eignored" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$sorted_eignored"; fi
     printf ']\n}\n'
   } > "$mtmp" && chmod 644 "$mtmp" && mv "$mtmp" "$dst/$manifest"
 fi
@@ -492,7 +532,8 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
     printf '%s\n' "$top"
   done < "$inst_log.paths" > "$inst_log.top"
   gi_edited=0; if [ -s "$gi_added" ] || [ -n "$(manifest_ignored)" ]; then gi_edited=1; fi
-  { cat "$inst_log.top"; echo .open-factory; [ "$gi_edited" = 1 ] && echo .gitignore; [ -e "$dst/.factory/stack.conf" ] && echo .factory/stack.conf; true; } | grep . | LC_ALL=C sort -u > "$inst_log.top2" || true
+  el_edited=0; if [ -s "$el_added" ] || [ -n "$(manifest_eslintignored)" ]; then el_edited=1; fi
+  { cat "$inst_log.top"; echo .open-factory; [ "$gi_edited" = 1 ] && echo .gitignore; [ "$el_edited" = 1 ] && echo .eslintignore; [ -e "$dst/.factory/stack.conf" ] && echo .factory/stack.conf; true; } | grep . | LC_ALL=C sort -u > "$inst_log.top2" || true
   while IFS= read -r p; do if [ -e "$dst/$p" ]; then kit_list="$kit_list $(printf '%q' "$p")"; fi; done < "$inst_log.top2"
   rm -f "$inst_log.paths" "$inst_log.top" "$inst_log.top2"
   set +f
@@ -503,8 +544,9 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   echo "+----------------------------------------------------------------------+"
   echo "  cd $(printf '%q' "$dst") && git add --$kit_list && git commit -m 'Add Open Factory'"
   echo "  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there."
-  echo "  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review)."
-  echo "  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md). The secret guard is a regex guardrail, not a security boundary or sandbox."
+  if [ -e "$dst/.factory/stack.conf" ]; then echo "  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review)."; fi
+  echo "  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md in the kit). The secret guard is a regex guardrail, not a security boundary or sandbox."
+  if [ "$el_edited" = 1 ]; then echo "  .eslintignore was edited (kit paths added so 'npm run lint' skips them)."; fi
   if [ "$gi_edited" = 1 ]; then echo "  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them."; fi
 else
   echo "Next: start your tool in $dst and describe an outcome."

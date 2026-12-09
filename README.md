@@ -210,7 +210,7 @@ git clone https://github.com/continuous-actions/open-factory
 ```
 - `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects tools on your PATH or as existing folders (Copilot by an existing `.github/instructions/`) and falls back to `claude`; name the tool if you want to be sure.
 - Always installed: `AGENTS.md` (the contract) and `scripts/factory-check.sh` (a gate for CI or pre-commit). Claude Code also gets `.claude/skills` and `.claude/rules`; the other tools get `.agents/skills`, and Codex and Gemini also get `rules-src/`. Guard scripts and each tool's hook config install for the chosen tools.
-- It never overwrites your files. Conflicts are saved beside them as `*.factory-new`; an existing `.claude/settings.json` is merged (backup kept); an existing `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` gets a pointer to `.agents/open-factory.md`; the Claude adapter appends one line to `.gitignore`.
+- It never overwrites your files. Conflicts are saved beside them as `*.factory-new`; an existing `.claude/settings.json` is merged (backup kept); an existing `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` gets a pointer to `.agents/open-factory.md`; the Claude adapter appends local-data lines to `.gitignore` (`.claude/settings.local.json`, `.open-factory/audit/`, `__pycache__/`, `.env` and similar; `node_modules/` for Node, anchored `/build/` and `/dist/`, `*.egg-info/` and `.venv/` for Python, skipping `/build/` or `/dist/` when git tracks files there) and prints exactly which lines it added. For an eslint project it also appends the kit paths to `.eslintignore` (created if missing). Both edits are recorded in the manifest and undone by `--uninstall`; it never writes either file through a symlink.
 - It prints a WARNING if a guard could not be activated, and the list of files to commit.
 
 **Option B: Claude Code plugin**
@@ -228,7 +228,7 @@ The plugin is Claude Code only and provides the agents, skills and hooks (not `s
 <!-- USAGE -->
 ## Usage
 
-> **Security note:** the secret guard is a regex guardrail, not a sandbox. Shell indirection such as `cat $(printf ".e%s" nv)` bypasses it; use an OS sandbox and no standing credentials for real containment ([docs/security.md](docs/security.md)). Lane and branch risk tiers are computed against the default branch, so land the kit and `.factory/stack.conf` there first ([docs/risk-tiers.md](docs/risk-tiers.md)).
+> **Security note:** the secret guard is a regex guardrail, not a sandbox. Shell indirection such as `cat $(printf ".e%s" nv)` bypasses it; use an OS sandbox and no standing credentials for real containment ([docs/security.md](docs/security.md)). Risk tiers are computed against the PR target branch (falling back to main/master; for a lane, the branch the run started from), so land the kit and `.factory/stack.conf` there first ([docs/risk-tiers.md](docs/risk-tiers.md)).
 
 Describe an outcome, not steps:
 

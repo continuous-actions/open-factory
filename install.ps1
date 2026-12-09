@@ -70,8 +70,15 @@ $oldGitignore = ''   # created | appended | true (older installers) | false
 $oldSettingsMode = ''
 $oldIgnored = New-Object System.Collections.Generic.List[string]   # .gitignore lines the installer added
 $inIgnored = $false; $hasIgnored = $false
+$oldEslintignore = ''   # created | appended | false
+$oldEslintIgnored = New-Object System.Collections.Generic.List[string]   # .eslintignore lines the installer added
+$inEIgnored = $false
+$oldManifestText = ''
 if (Test-Path -LiteralPath $oldManifest -PathType Leaf) {
-  foreach ($ml in [System.IO.File]::ReadAllText($oldManifest).Split("`n")) {
+  try { $oldManifestText = [System.IO.File]::ReadAllText($oldManifest) } catch { $oldManifestText = '' }   # unreadable manifest: treated as absent, like install.sh
+}
+if ($oldManifestText) {
+  foreach ($ml in $oldManifestText.Split("`n")) {
     $ml = $ml.TrimEnd("`r")
     if ($ml -cmatch '^    "([^"]+)": "([0-9a-f]+)",?$') { $oldFiles[$Matches[1]] = $Matches[2] }
     elseif ($ml -cmatch '^    "([^"]+:[a-z]+)",?$') { $oldLinks.Add($Matches[1]) }
@@ -81,6 +88,10 @@ if (Test-Path -LiteralPath $oldManifest -PathType Leaf) {
     elseif ($ml -cmatch '^  "ignored": \[') { $inIgnored = $true; $hasIgnored = $true; if ($ml -cmatch '\]') { $inIgnored = $false } }
     elseif ($inIgnored -and $ml -cmatch '^  \]') { $inIgnored = $false }
     elseif ($inIgnored -and $ml -cmatch '^    "(.*?)",?$') { $oldIgnored.Add($Matches[1]) }
+    elseif ($ml -cmatch '^  "eslintignore": "?([a-z]+)"?,?$') { $oldEslintignore = $Matches[1] }
+    elseif ($ml -cmatch '^  "eslintignored": \[') { $inEIgnored = $true; if ($ml -cmatch '\]') { $inEIgnored = $false } }
+    elseif ($inEIgnored -and $ml -cmatch '^  \]') { $inEIgnored = $false }
+    elseif ($inEIgnored -and $ml -cmatch '^    "(.*?)",?$') { $oldEslintIgnored.Add($Matches[1]) }
   }
 }
 # a manifest from before per-line records that says 'created' made the whole file, so it owns all five lines
@@ -223,16 +234,21 @@ if ($Uninstall) {
     Write-Host "unlinked $lf from the kit contract"
   }
   $gif = Join-Path $dst '.gitignore'
-  if ($oldIgnored.Count -gt 0 -and (Test-Path -LiteralPath $gif -PathType Leaf) -and -not ((Get-Item -LiteralPath $gif -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and (Test-SafeWrite '.gitignore')) {
+  if ($oldIgnored.Count -gt 0 -and (Test-Path -LiteralPath $gif -PathType Leaf) -and (Test-PlainWrite '.gitignore')) {
     $drop = New-Object System.Collections.Generic.List[string]
     foreach ($g in $oldIgnored) {
       # local data written by the audit log and the runner stays ignored while it is on disk
-      $dir = $(if ($g -ceq '.open-factory/audit/') { '.open-factory/audit' } elseif ($g -ceq '.factory/runs/') { '.factory/runs' } elseif ($g -ceq '.gradle/') { '.gradle' } else { '' })
+      $dir = $(if ($g -ceq '.open-factory/audit/') { '.open-factory/audit' } elseif ($g -ceq '.factory/runs/') { '.factory/runs' } elseif ($g -ceq '.gradle/') { '.gradle' } elseif ($g -ceq 'node_modules/') { 'node_modules' } elseif ($g -ceq '.venv/') { '.venv' } elseif ($g -ceq 'build/' -or $g -ceq '/build/') { 'build' } elseif ($g -ceq 'dist/' -or $g -ceq '/dist/') { 'dist' } else { '' })
       if ($dir -and (Test-Path -LiteralPath (Join-Path $dst $dir) -PathType Container)) { Write-Host "kept $g in .gitignore: $dir still holds local data"; continue }
       $drop.Add($g)
     }
     Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $drop -cnotcontains $_.TrimEnd("`r") })
     if ($oldGitignore -ceq 'created' -and (Get-Item -LiteralPath $gif -Force).Length -eq 0) { Remove-Item -LiteralPath $gif -Force; Write-Host 'removed empty .gitignore' }
+  }
+  $eif = Join-Path $dst '.eslintignore'
+  if ($oldEslintIgnored.Count -gt 0 -and (Test-Path -LiteralPath $eif -PathType Leaf) -and (Test-PlainWrite '.eslintignore')) {
+    Write-LinesLf $eif @((Get-LinesLf $eif) | Where-Object { $oldEslintIgnored -cnotcontains $_.TrimEnd("`r") })
+    if ($oldEslintignore -ceq 'created' -and (Get-Item -LiteralPath $eif -Force).Length -eq 0) { Remove-Item -LiteralPath $eif -Force; Write-Host 'removed empty .eslintignore' }
   }
   Remove-Item -LiteralPath $oldManifest -Force
   $md = Split-Path -Parent $oldManifest
@@ -244,6 +260,8 @@ if ($Uninstall) {
 $newEntries = [System.Collections.Hashtable]::new($ordinal)
 $newLinks = New-Object System.Collections.Generic.List[string]
 $script:giAdded = New-Object System.Collections.Generic.List[string]
+$script:elAdded = New-Object System.Collections.Generic.List[string]
+$script:elState = ''
 $script:giState = ''   # created: the installer made .gitignore; appended: it added a line to yours
 $script:settingsMode = ''
 
@@ -258,6 +276,18 @@ $conflicts = New-Object System.Collections.Generic.List[string]
 $warnings = New-Object System.Collections.Generic.List[string]
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
+function Test-PlainWrite([string]$rel) { # Test-SafeWrite, and the file itself is not a symlink/reparse point and nothing on its path resolves under a .git folder
+  if (-not (Test-SafeWrite $rel)) { return $false }
+  $p = Join-Path $dst $rel
+  if (Test-PathAny $p) { if ((Get-Item -LiteralPath $p -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return $false } }
+  $par = Split-Path -Parent $p
+  while (-not (Test-PathAny $par)) { $par = Split-Path -Parent $par }
+  foreach ($seg in ((Resolve-Full $par) -split '[\\/]')) {
+    $sl = $seg.ToLowerInvariant()
+    if ($sl -eq '.git' -or $sl.StartsWith('.git.') -or $sl.StartsWith('.git ') -or $sl -match '^git~\d') { return $false }
+  }
+  return $true
+}
 function Block-Write([string]$rel) {
   $shown = $rel -replace '\\', '/'
   $warnings.Add("$shown is, or sits inside, a symlink that points outside the target, so the installer did not write it")
@@ -563,32 +593,51 @@ if ($useClaude) {
   Install-Contract 'CLAUDE.md' 'import'
   Merge-ClaudeConfig
   foreach ($d in 'agents', 'skills', 'hooks', 'rules') { Copy-Tree ".claude\$d" ".claude\$d" }
-  if (Test-SafeWrite '.gitignore') {
+  if (Test-PlainWrite '.gitignore') {
     $giExisted = Test-Path -LiteralPath (Join-Path $dst '.gitignore')
     # only the lines the installer itself adds are recorded (and removed on uninstall)
     $stackIgn = @()
     if (Test-Path -LiteralPath (Join-Path $dst 'package.json')) { $stackIgn += 'node_modules/' }
-    if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -or (Test-Path -LiteralPath (Join-Path $dst 'setup.py')) -or (Test-Path -LiteralPath (Join-Path $dst 'setup.cfg')) -or (Get-ChildItem -LiteralPath $dst -Filter 'requirements*.txt' -File -ErrorAction SilentlyContinue)) { $stackIgn += 'build/', 'dist/', '*.egg-info/', '.venv/' }
+    if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -or (Test-Path -LiteralPath (Join-Path $dst 'setup.py')) -or (Test-Path -LiteralPath (Join-Path $dst 'setup.cfg')) -or (Get-ChildItem -LiteralPath $dst -Filter 'requirements*.txt' -File -ErrorAction SilentlyContinue)) {
+      $stackIgn += '*.egg-info/', '.venv/'
+      foreach ($d in 'build', 'dist') {   # anchored to the root; skipped when git tracks files under it (not build output then) or the user already ignores it
+        $tracked = ''
+        if (Get-Command git -ErrorAction SilentlyContinue) { $pe = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $tracked = (& git -C $dst ls-files -- $d 2>$null | Select-Object -First 1); $ErrorActionPreference = $pe }
+        $gif0 = Join-Path $dst '.gitignore'
+        $have = $false
+        if (Test-Path -LiteralPath $gif0 -PathType Leaf) { foreach ($gl in ($utf8.GetString([System.IO.File]::ReadAllBytes($gif0)) -split "`n")) { $t = $gl.TrimEnd("`r"); if ($t -ceq "$d/" -or $t -ceq "/$d/") { $have = $true } } }
+        if ($tracked) { Write-Host "not ignoring /$d/ in .gitignore: git tracks files under $d/" }
+        elseif (-not $have) { $stackIgn += "/$d/" }
+      }
+    }
     foreach ($g in (@('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') + $stackIgn)) {
-      if (Add-Line (Join-Path $dst '.gitignore') $g) {
+      if ($g.Contains("`n") -or $g.Contains("`r")) { continue }
+      try { $addedLine = Add-Line (Join-Path $dst '.gitignore') $g } catch { $warnings.Add(".gitignore: could not add $g"); continue }
+      if ($addedLine) {
         $script:giAdded.Add($g)
         if ($g -ceq '.claude/settings.local.json') { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
       }
     }
+    if ($script:giAdded.Count -gt 0) { Write-Host "added to .gitignore: $($script:giAdded -join ' ')" }
   } else { Block-Write '.gitignore' }
 }
 # Lint isolation (see install.sh): legacy eslintrc gets .eslintignore lines appended idempotently; flat config gets a note.
 $pkgPath = Join-Path $dst 'package.json'
 $hasFlat = [bool](Get-ChildItem -LiteralPath $dst -Filter 'eslint.config.*' -File -Force -ErrorAction SilentlyContinue)
 $hasLegacy = [bool](Get-ChildItem -LiteralPath $dst -Filter '.eslintrc*' -File -Force -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $dst '.eslintignore'))
-$pkgText = if (Test-Path -LiteralPath $pkgPath) { [System.IO.File]::ReadAllText($pkgPath) } else { '' }
+$pkgText = ''
+if (Test-Path -LiteralPath $pkgPath -PathType Leaf) { try { $pkgText = [System.IO.File]::ReadAllText($pkgPath) } catch { $pkgText = '' } }
+if ($pkgText.Contains('"eslint') -or $pkgText -match '"lint"\s*:\s*"[^"]*eslint') { $hasLegacy = $true }
 if ($hasFlat) {
   Write-Host 'note: eslint flat config detected: add ignores for scripts/factory-*, .claude/, .agents/, .open-factory/ (ignores: [...] in eslint.config.*) so npm run lint does not lint the kit.'
-} elseif ($hasLegacy -or $pkgText.Contains('"lint"') -or $pkgText.Contains('"eslint')) {
-  if (Test-SafeWrite '.eslintignore') {
-    $added = $false
-    foreach ($g in 'scripts/factory-*', '.claude/', '.agents/', '.open-factory/') { if (Add-Line (Join-Path $dst '.eslintignore') $g) { $added = $true } }
-    if ($added) { Write-Host "note: added kit paths to .eslintignore so 'npm run lint' skips them (a flat eslint config needs ignores: [...] instead)." }
+} elseif ($hasLegacy) {
+  if (Test-PlainWrite '.eslintignore') {
+    $elExisted = Test-Path -LiteralPath (Join-Path $dst '.eslintignore')
+    foreach ($g in 'scripts/factory-*', '.claude/', '.agents/', '.open-factory/') {
+      try { $addedLine = Add-Line (Join-Path $dst '.eslintignore') $g } catch { $warnings.Add(".eslintignore: could not add $g"); continue }
+      if ($addedLine) { $script:elAdded.Add($g); if (-not $script:elState) { $script:elState = $(if ($elExisted) { 'appended' } else { 'created' }) } }
+    }
+    if ($script:elAdded.Count -gt 0) { Write-Host "note: added to .eslintignore so 'npm run lint' skips the kit: $($script:elAdded -join ' ') (a flat eslint config needs ignores: [...] instead)." }
   } else { Block-Write '.eslintignore' }
 }
 if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -or (Test-Path -LiteralPath (Join-Path $dst '.flake8')) -or (Test-Path -LiteralPath (Join-Path $dst '.golangci.yml'))) { Write-Host 'note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/ and .open-factory/ so the kit does not fail your lint.' }
@@ -656,6 +705,18 @@ if (Test-SafeWrite $manifestRel) {
     for ($i = 0; $i -lt $ig.Count; $i++) { $m.Add("    `"$($ig[$i])`"" + $(if ($i -lt $ig.Count - 1) { ',' } else { '' })) }
     $m.Add('  ]')
   }
+  $es = $script:elState
+  if (-not $es -and ($oldEslintignore -ceq 'created' -or $oldEslintignore -ceq 'appended')) { $es = $oldEslintignore }
+  $m[$m.Count - 1] = $m[$m.Count - 1] + ','   # the ignored array is no longer the last key
+  $m.Add("  `"eslintignore`": $(if ($es) { '"' + $es + '"' } else { 'false' }),")
+  $eg = [string[]]@(@(@($script:elAdded) + @($oldEslintIgnored)) | Where-Object { $_ } | Select-Object -Unique)
+  [System.Array]::Sort($eg, $ordinal)
+  if ($eg.Count -eq 0) { $m.Add('  "eslintignored": []') }
+  else {
+    $m.Add('  "eslintignored": [')
+    for ($i = 0; $i -lt $eg.Count; $i++) { $m.Add("    `"$($eg[$i])`"" + $(if ($i -lt $eg.Count - 1) { ',' } else { '' })) }
+    $m.Add('  ]')
+  }
   $m.Add('}')
   Write-LinesLf (Join-Path $dst '.open-factory\manifest.json') $m.ToArray()
 }
@@ -694,8 +755,10 @@ if ($inGit) {
   # the workflow file by itself, top-level files. .factory/ is limited to stack.conf; *.factory-new and *.factory-backup are excluded.
   $mfPath = Join-Path $dst $manifestRel
   $top = @('.open-factory')
-  $giEdited = ($oldIgnored.Count -gt 0) -or ($script:giState -ne '')
+  $giEdited = ($oldIgnored.Count -gt 0) -or ($script:giAdded.Count -gt 0)
   if ($giEdited) { $top += '.gitignore' }
+  $elEdited = ($oldEslintIgnored.Count -gt 0) -or ($script:elAdded.Count -gt 0)
+  if ($elEdited) { $top += '.eslintignore' }
   if (Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) { $top += '.factory/stack.conf' }
   if (Test-Path -LiteralPath $mfPath -PathType Leaf) {
     foreach ($ln in (Get-Content -LiteralPath $mfPath)) {
@@ -716,8 +779,9 @@ if ($inGit) {
   Write-Host '+----------------------------------------------------------------------+'
   Write-Host "  cd $(& $q $dst) && git add -- $($kitPaths -join ' ') && git commit -m 'Add Open Factory'"
   Write-Host '  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there.'
-  Write-Host '  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review).'
-  Write-Host '  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md). The secret guard is a regex guardrail, not a security boundary or sandbox.'
+  if (Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) { Write-Host '  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review).' }
+  Write-Host '  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md in the kit). The secret guard is a regex guardrail, not a security boundary or sandbox.'
+  if ($elEdited) { Write-Host "  .eslintignore was edited (kit paths added so 'npm run lint' skips them)." }
   if ($giEdited) { Write-Host '  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them.' }
 } else {
   Write-Host "Next: start your tool in $dst and describe an outcome."

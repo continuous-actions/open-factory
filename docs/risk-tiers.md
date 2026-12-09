@@ -146,4 +146,4 @@ AGENTS.md   @your-org/maintainers
 
 ## Which branch the tier is computed against
 
-A lane's (or branch's) tier is computed against the **default branch**, via the merge base with it. So guard paths such as `.factory/stack.conf` count as changed whenever the branch differs from the default branch there. Land `.factory/stack.conf` (and the rest of the kit) on the default branch before starting lanes; otherwise every lane that carries or edits it is T3 and needs a human review. Later edits to `stack.conf` make that branch T3 too.
+A branch's tier is computed against the PR target branch (`origin/main`, then `main`, then `master` as the fallback; for a lane, the branch the run started from), via the merge base with it. So guard paths such as `.factory/stack.conf` count as changed whenever the branch differs from the default branch there. Land `.factory/stack.conf` (and the rest of the kit) on the default branch before starting lanes; otherwise every lane that carries or edits it is T3 and needs a human review. Later edits to `stack.conf` make that branch T3 too.

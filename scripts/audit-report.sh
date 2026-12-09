@@ -104,6 +104,13 @@ if [ "$verify" = 1 ]; then
   exit "$rc"
 fi
 
+# a report on a tampered log is not trustworthy: check the chain on every run too (--verify prints the details for intact files)
+chain_rc=0; chain_msg=""
+vout=$(mktemp "${TMPDIR:-/tmp}/audit-chain.XXXXXX") || exit 2
+for f in "${files[@]}"; do verify_file "$f" >>"$vout" || chain_rc=3; done   # current shell, so the chain state carries across files
+chain_msg=$(grep '^BROKEN' "$vout"); rm -f "$vout"; [ -z "$chain_msg" ] || chain_msg="$chain_msg"$'\n'
+if [ "$chain_rc" != 0 ]; then printf 'audit-report: HASH CHAIN BROKEN (the log may have been edited), results below are not trustworthy:\n%s' "$chain_msg" >&2; fi
+
 # ---------------------------------------------------------------- analysis
 # shellcheck disable=SC2016  # jq program, not shell
 PROG='
@@ -285,5 +292,6 @@ else
     if (.flags | length) == 0 then "no flags"
     else .flags[] | "[\(.["flag.severity"] | ascii_upcase)] \(.["flag.id"])  \(.file):\(.line)  session=\(.["agent.session_id"])  \(.["flag.reason"])" end'
 fi
+[ "$chain_rc" != 0 ] && exit 3
 [ "$nhigh" -gt 0 ] && exit 1
 exit 0

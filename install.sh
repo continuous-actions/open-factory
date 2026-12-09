@@ -362,7 +362,7 @@ if has claude; then
   else
     gi_existed=0; [ -e "$dst/.gitignore" ] && gi_existed=1
     touch "$dst/.gitignore"
-    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/; do   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
+    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example'; do   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
       if ! has_line "$dst/.gitignore" "$g"; then
         append_line "$dst/.gitignore" "$g"; echo "$g" >> "$gi_added"   # only lines the installer itself adds are recorded, and removed on uninstall
         if [ "$g" = .claude/settings.local.json ]; then if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi; fi

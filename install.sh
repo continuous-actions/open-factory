@@ -48,6 +48,12 @@ manifest_eslintignored() { # .eslintignore lines the installer added, one per li
   tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split("scripts/factory-*|.claude/|.agents/|.open-factory/|.factory/lanes/|.factory/runs/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
     /^  "eslintignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); if (l in k) print l}'
 }
+old_prettierignore="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^  "prettierignore": \(.*\)$/\1/p' | head -1 | tr -d '",'; } || true)"   # created | appended | false
+manifest_prettierignored() { # .prettierignore lines the installer added, one per line
+  [ -f "$old_manifest" ] || return 0
+  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split("scripts/factory-*|.claude/|.agents/|.open-factory/|.factory/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
+    /^  "prettierignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); if (l in k) print l}'
+}
 manifest_links() { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^    "\([^"]*:[a-z]*\)",\{0,1\}$/\1/p'; return 0; }
 
 # Never write through a symlink that leads outside the target: a cloned repo could plant one (for example
@@ -156,16 +162,34 @@ if [ "$uninstall" = 1 ]; then
     tmp="$(mktemp)"; awk -v dropf="$el_drop" 'BEGIN{while((getline x < dropf)>0) d[x]=1} {l=$0; sub(/\r$/,"",l)} !(l in d)' "$dst/.eslintignore" > "$tmp"; cp "$tmp" "$dst/.eslintignore"; rm -f "$tmp" "$el_drop"
     [ -s "$dst/.eslintignore" ] || [ "$old_eslintignore" != created ] || { rm -f "$dst/.eslintignore"; echo "removed empty .eslintignore"; }
   fi
+  if [ -n "$(manifest_prettierignored)" ] && plain_write .prettierignore && [ -f "$dst/.prettierignore" ]; then
+    pr_drop="$(mktemp)"; manifest_prettierignored | LC_ALL=C sort -u > "$pr_drop"
+    tmp="$(mktemp)"; awk -v dropf="$pr_drop" 'BEGIN{while((getline x < dropf)>0) d[x]=1} {l=$0; sub(/\r$/,"",l)} !(l in d)' "$dst/.prettierignore" > "$tmp"; cp "$tmp" "$dst/.prettierignore"; rm -f "$tmp" "$pr_drop"
+    [ -s "$dst/.prettierignore" ] || [ "$old_prettierignore" != created ] || { rm -f "$dst/.prettierignore"; echo "removed empty .prettierignore"; }
+  fi
+  { [ -n "$(manifest_prettierignored)" ] && [ -f "$dst/.prettierignore" ] && ! plain_write .prettierignore; } && echo "kept .prettierignore (it is a symlink or sits under .git, so its kit lines were not removed)"
   { [ -n "$(manifest_ignored)" ] && [ -f "$dst/.gitignore" ] && ! plain_write .gitignore; } && echo "kept .gitignore (it is a symlink or sits under .git, so its kit lines were not removed)"
   { [ -n "$(manifest_eslintignored)" ] && [ -f "$dst/.eslintignore" ] && ! plain_write .eslintignore; } && echo "kept .eslintignore (it is a symlink or sits under .git, so its kit lines were not removed)"
   rm -f "$old_manifest"
+  # the kit's .gitignore lines covered .env; with them gone a plain `git add -A` would stage it
+  if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
+    for envf in "$dst"/.env "$dst"/.env.*; do
+      [ -f "$envf" ] && [ ! -L "$envf" ] || continue
+      envn="${envf##*/}"
+      case "$envn" in .env.example|.env.sample|.env.template) continue;; esac
+      if ! git --no-pager -c core.fsmonitor=false -C "$dst" check-ignore -q -- "$envn" >/dev/null 2>&1 \
+        && ! git --no-pager -c core.fsmonitor=false -C "$dst" ls-files --error-unmatch -- "$envn" >/dev/null 2>&1; then
+        echo "WARNING: $envn is no longer ignored; add it to .gitignore before git add -A" >&2
+      fi
+    done
+  fi
   if [ -n "$gi_keep" ] && [ -f "$dst/.gitignore" ] && { [ "$gi_stub_state" = created ] || [ "$gi_stub_state" = appended ]; }; then
     # lines kept because local data exists are still the kit's: leave a stub manifest that records them (and whether the kit
     # made .gitignore), so a reinstall restores the same state from evidence and a later uninstall removes them
     mtmp="$(mktemp "$dst/.open-factory/manifest.XXXXXX")" && {
       printf '{\n  "kit": "open-factory",\n  "version": "stub",\n  "tools": "",\n  "settings": "none",\n  "files": {\n  },\n  "links": [],\n  "gitignore": "%s",\n  "ignored": [\n' "$gi_stub_state"
       printf '%s\n' "$gi_keep" | awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}'
-      printf '],\n  "eslintignore": false,\n  "eslintignored": []\n}\n'
+      printf '],\n  "eslintignore": false,\n  "eslintignored": [],\n  "prettierignore": false,\n  "prettierignored": []\n}\n'
     } > "$mtmp" && chmod 644 "$mtmp" && mv "$mtmp" "$old_manifest" && echo "kept a stub $manifest recording the .gitignore lines above (a reinstall restores them; --uninstall again removes them once the folders are gone)"
   fi
   rmdir "$dst/.open-factory" 2>/dev/null || true
@@ -191,10 +215,10 @@ has_glob() { local f; for f in "$@"; do [ -e "$f" ] || [ -L "$f" ] && return 0; 
 refuse() { warn "$1 is a symlink, or sits inside a symlink that points outside the target or under a .git folder, so the installer did not write it"; echo "skipped $1 (symlink, or under .git)"; }
 has() { local t; for t in "${tool_list[@]}"; do [ "$t" = "$1" ] && return 0; done; return 1; }
 
-gi_added="$(mktemp)"; el_added="$(mktemp)"; el_state=""; sorted_eignored="$(mktemp)"; new_entries="$(mktemp)"; new_links="$(mktemp)"; sorted_entries="$(mktemp)"; sorted_links="$(mktemp)"
+gi_added="$(mktemp)"; el_added="$(mktemp)"; el_state=""; sorted_eignored="$(mktemp)"; pr_added="$(mktemp)"; pr_state=""; sorted_pignored="$(mktemp)"; new_entries="$(mktemp)"; new_links="$(mktemp)"; sorted_entries="$(mktemp)"; sorted_links="$(mktemp)"
 gi_state=""   # created: the installer made .gitignore; appended: it added a line to yours
 inst_log="$(mktemp)"; unch=0
-trap 'rm -f "$inst_log" "$gi_added" "$el_added" "$sorted_eignored" "$sorted_ignored" "$new_entries" "$new_links" "$sorted_entries" "$sorted_links"' EXIT
+trap 'rm -f "$inst_log" "$gi_added" "$el_added" "$sorted_eignored" "$pr_added" "$sorted_pignored" "$sorted_ignored" "$new_entries" "$new_links" "$sorted_entries" "$sorted_links"' EXIT
 category() { # target-relative path -> summary category
   case "$1" in
     */hooks/*) echo hooks;; */skills/*) echo skills;; */agents/*) echo agents;; */rules/*|rules-src/*|*/instructions/*) echo rules;;
@@ -482,7 +506,35 @@ elif [ "$has_legacy" = 1 ]; then
   else refuse .eslintignore; fi
 fi
 [ -n "$lint_note" ] && echo "note: $lint_note"
+# Other tracked-file linters (eclint, prettier, lint-staged, pre-commit) also walk the kit's files (hooks, skills, scripts):
+# list the kit paths to exclude, with a per-tool hint. .prettierignore is appended idempotently (and undone by --uninstall)
+# when it exists or prettier is a dependency; nothing here fails the install.
+pkg_has() { [ -f "$dst/package.json" ] && grep -q "$1" "$dst/package.json" 2>/dev/null; }
+lint_tools=""
+{ [ -e "$dst/.ecrc" ] || pkg_has '"eclint"' || pkg_has 'editorconfig-checker'; } && lint_tools="$lint_tools eclint/editorconfig"
+has_prettier=0; { has_glob "$dst"/.prettierrc* "$dst"/prettier.config.* || [ -e "$dst/.prettierignore" ] || pkg_has '"prettier'; } && has_prettier=1
+[ "$has_prettier" = 1 ] && lint_tools="$lint_tools prettier"
+{ has_glob "$dst"/.lintstagedrc* "$dst"/lint-staged.config.* || pkg_has '"lint-staged"'; } && lint_tools="$lint_tools lint-staged"
+[ -e "$dst/.pre-commit-config.yaml" ] && lint_tools="$lint_tools pre-commit"
+if [ "$has_prettier" = 1 ]; then
+  if plain_write .prettierignore; then
+    pr_existed=0; [ -e "$dst/.prettierignore" ] && pr_existed=1
+    case "$old_prettierignore" in created|appended) pr_state="$old_prettierignore";; esac
+    for g in 'scripts/factory-*' .claude/ .agents/ .open-factory/ .factory/; do
+      has_line "$dst/.prettierignore" "$g" && continue
+      if append_line "$dst/.prettierignore" "$g"; then
+        echo "$g" >> "$pr_added"; [ -n "$pr_state" ] || { if [ "$pr_existed" = 1 ]; then pr_state=appended; else pr_state=created; fi; }
+      else warn ".prettierignore: could not add $g"; fi
+    done
+    [ -s "$pr_added" ] && echo "note: added the kit's files under these paths to .prettierignore: $(paste -sd' ' "$pr_added")"
+  else refuse .prettierignore; fi
+fi
+if [ -n "$lint_tools" ]; then
+  echo "note: found$(echo $lint_tools | sed 's/ /, /g; s/^/ /'): these may check every tracked file, and the kit's files (hooks, skills, scripts) are not your code, so exclude: .claude/ .agents/ .open-factory/ scripts/factory-* .factory/"
+  echo "      hints: eclint: add the paths to your eclint glob (for example a '!.claude/**' pattern in the script) or an .eclintignore if your wrapper reads one; prettier: .prettierignore (done above); lint-staged: narrow the globs in its config; pre-commit: add them to 'exclude:' in .pre-commit-config.yaml. The install does not fail either way."
+fi
 if [ -f "$dst/package.json" ]; then echo "note: lane worktrees live in .factory/lanes/ while lanes exist: add '.factory/**' to the exclude of vitest/jest (exclude: ['.factory/**']) and to tsconfig \"exclude\", or they run and compile the lane copies."; fi
+if [ -f "$dst/pyproject.toml" ] && [ ! -d "$dst/.venv" ] && [ ! -d "$dst/venv" ] && ! grep -qs '^python-venv=' "$dst/.factory/stack.conf" && [ "${OPEN_FACTORY_VENV:-}" != 1 ]; then echo "note: Python checks run the tools on PATH; to run them from a project virtualenv instead, set python-venv=1 in .factory/stack.conf or OPEN_FACTORY_VENV=1 (docs/stacks.md in the kit)."; fi
 if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/.flake8" ] || [ -f "$dst/.golangci.yml" ]; then echo "note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/, .open-factory/ and .factory/lanes/ so the kit does not fail your lint."; fi
 has codex   && copy_tree dist/codex/.codex ".codex/"
 has cursor  && copy_tree dist/cursor/.cursor ".cursor/"
@@ -525,6 +577,8 @@ done; all_tools="${all_tools#,}"
 # recorded ignore lines: what this run added plus what earlier runs recorded (a pre-per-line manifest that says "created" owns all five)
 sorted_ignored="$(mktemp)"; { cat "$gi_added"; manifest_ignored; } | LC_ALL=C sort -u > "$sorted_ignored"
 { cat "$el_added"; manifest_eslintignored; } | LC_ALL=C sort -u > "$sorted_eignored"
+{ cat "$pr_added"; manifest_prettierignored; } | LC_ALL=C sort -u > "$sorted_pignored"
+if [ -z "$pr_state" ]; then case "$old_prettierignore" in created|appended) pr_state="$old_prettierignore";; esac; fi
 if [ -z "$el_state" ]; then case "$old_eslintignore" in created|appended) el_state="$old_eslintignore";; esac; fi
 if [ -z "$gi_state" ]; then case "$old_gitignore" in created) gi_state=created;; appended|true) gi_state=appended;; esac; fi
 if safe_write "$manifest"; then
@@ -539,6 +593,8 @@ if safe_write "$manifest"; then
     if [ -s "$sorted_ignored" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$sorted_ignored"; fi
     printf '],\n  "eslintignore": %s,\n  "eslintignored": [' "$([ -n "$el_state" ] && echo "\"$el_state\"" || echo false)"
     if [ -s "$sorted_eignored" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$sorted_eignored"; fi
+    printf '],\n  "prettierignore": %s,\n  "prettierignored": [' "$([ -n "$pr_state" ] && echo "\"$pr_state\"" || echo false)"
+    if [ -s "$sorted_pignored" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$sorted_pignored"; fi
     printf ']\n}\n'
   } > "$mtmp" && chmod 644 "$mtmp" && mv "$mtmp" "$dst/$manifest"
 fi
@@ -563,6 +619,7 @@ if [ "$n_inst" -gt 0 ] || [ "$unch" -gt 0 ]; then
 fi
 echo "Also installed scripts/safe-merge.sh: a guarded PR merge (head contains base, CI green on that exact head, merge pinned to the SHA)."
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
+has claude || echo "NOTE: the secret guard covers agent tool calls only (with $tools via .agents/hooks, runtime UNVERIFIED; see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'."
 if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   # pathspecs derived from the manifest (files and link entries; each validated, since an old manifest is untrusted): top-level kit folders,
   # the workflow file by itself, top-level files; scripts/ is named as a folder, so the commit may also pick up scripts of your own
@@ -577,7 +634,8 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   done < "$inst_log.paths" > "$inst_log.top"
   gi_edited=0; if [ -s "$gi_added" ] || [ -n "$(manifest_ignored)" ]; then gi_edited=1; fi
   el_edited=0; if [ -s "$el_added" ] || [ -n "$(manifest_eslintignored)" ]; then el_edited=1; fi
-  { cat "$inst_log.top"; echo .open-factory; [ "$gi_edited" = 1 ] && echo .gitignore; [ "$el_edited" = 1 ] && echo .eslintignore; [ -e "$dst/.factory/stack.conf" ] && echo .factory/stack.conf; true; } | grep . | LC_ALL=C sort -u > "$inst_log.top2" || true
+  pr_edited=0; if [ -s "$pr_added" ] || [ -n "$(manifest_prettierignored)" ]; then pr_edited=1; fi
+  { cat "$inst_log.top"; echo .open-factory; [ "$gi_edited" = 1 ] && echo .gitignore; [ "$el_edited" = 1 ] && echo .eslintignore; [ "$pr_edited" = 1 ] && echo .prettierignore; [ -e "$dst/.factory/stack.conf" ] && echo .factory/stack.conf; true; } | grep . | LC_ALL=C sort -u > "$inst_log.top2" || true
   while IFS= read -r p; do if [ -e "$dst/$p" ]; then kit_list="$kit_list $(printf '%q' "$p")"; fi; done < "$inst_log.top2"
   rm -f "$inst_log.paths" "$inst_log.top" "$inst_log.top2"
   set +f
@@ -590,6 +648,8 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   echo "  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there."
   if [ -e "$dst/.factory/stack.conf" ]; then echo "  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review)."; fi
   echo "  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md in the kit). The secret guard is a regex guardrail, not a security boundary or sandbox."
+  echo "  Secret guard: agent tool calls are guarded (Claude Code natively; other tools via .agents/hooks, runtime UNVERIFIED, see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'; --install-hook runs panic/fmt/stack checks only, not a secret check."
+  if [ "$pr_edited" = 1 ]; then echo "  .prettierignore was edited (the kit's files under .claude/, .agents/, .open-factory/, .factory/ and scripts/factory-* were added; other kit folders for your tools are not covered)."; fi
   if [ "$el_edited" = 1 ]; then echo "  .eslintignore was edited (kit paths added so 'npm run lint' skips them)."; fi
   if [ "$gi_edited" = 1 ]; then echo "  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them."; fi
 else

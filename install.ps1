@@ -73,6 +73,9 @@ $inIgnored = $false; $hasIgnored = $false
 $oldEslintignore = ''   # created | appended | false
 $oldEslintIgnored = New-Object System.Collections.Generic.List[string]   # .eslintignore lines the installer added
 $inEIgnored = $false
+$oldPrettierignore = ''   # created | appended | false
+$oldPrettierIgnored = New-Object System.Collections.Generic.List[string]   # .prettierignore lines the installer added
+$inPIgnored = $false
 $oldManifestText = ''
 if (Test-Path -LiteralPath $oldManifest -PathType Leaf) {
   try { $oldManifestText = [System.IO.File]::ReadAllText($oldManifest) } catch { $oldManifestText = '' }   # unreadable manifest: treated as absent, like install.sh
@@ -92,11 +95,17 @@ if ($oldManifestText) {
     elseif ($ml -cmatch '^  "eslintignored": \[') { $inEIgnored = $true; if ($ml -cmatch '\]') { $inEIgnored = $false } }
     elseif ($inEIgnored -and $ml -cmatch '^  \]') { $inEIgnored = $false }
     elseif ($inEIgnored -and $ml -cmatch '^    "(.*?)",?$') { $oldEslintIgnored.Add($Matches[1]) }
+    elseif ($ml -cmatch '^  "prettierignore": "?([a-z]+)"?,?$') { $oldPrettierignore = $Matches[1] }
+    elseif ($ml -cmatch '^  "prettierignored": \[') { $inPIgnored = $true; if ($ml -cmatch '\]') { $inPIgnored = $false } }
+    elseif ($inPIgnored -and $ml -cmatch '^  \]') { $inPIgnored = $false }
+    elseif ($inPIgnored -and $ml -cmatch '^    "(.*?)",?$') { $oldPrettierIgnored.Add($Matches[1]) }
   }
 }
 # the manifest is untrusted: only lines the installer can itself add are ever removed
 $knownIgnored = @('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example', 'node_modules/', '*.egg-info/', '.venv/', '/build/', '/dist/', 'build/', 'dist/', '/target/', 'target/')
 $knownEslintIgnored = @('scripts/factory-*', '.claude/', '.agents/', '.open-factory/', '.factory/lanes/', '.factory/runs/')
+$knownPrettierIgnored = @('scripts/factory-*', '.claude/', '.agents/', '.open-factory/', '.factory/')
+$oldPrettierIgnored = New-Object System.Collections.Generic.List[string](, [string[]]@($oldPrettierIgnored | Where-Object { $knownPrettierIgnored -ccontains $_ }))
 $oldIgnored = New-Object System.Collections.Generic.List[string](, [string[]]@($oldIgnored | Where-Object { $knownIgnored -ccontains $_ }))
 $oldEslintIgnored = New-Object System.Collections.Generic.List[string](, [string[]]@($oldEslintIgnored | Where-Object { $knownEslintIgnored -ccontains $_ }))
 # a manifest from before per-line records that says 'created' made the whole file, so it owns all five lines
@@ -275,7 +284,27 @@ if ($Uninstall) {
     if ($oldEslintignore -ceq 'created' -and (Get-Item -LiteralPath $eif -Force).Length -eq 0) { Remove-Item -LiteralPath $eif -Force; Write-Host 'removed empty .eslintignore' }
   }
   if ($oldEslintIgnored.Count -gt 0 -and (Test-Path -LiteralPath $eif -PathType Leaf) -and -not (Test-PlainWrite '.eslintignore')) { Write-Host 'kept .eslintignore (it is a symlink or sits under .git, so its kit lines were not removed)' }
+  $pif = Join-Path $dst '.prettierignore'
+  if ($oldPrettierIgnored.Count -gt 0 -and (Test-Path -LiteralPath $pif -PathType Leaf) -and (Test-PlainWrite '.prettierignore')) {
+    Write-LinesLf $pif @((Get-LinesLf $pif) | Where-Object { $oldPrettierIgnored -cnotcontains $_.TrimEnd("`r") })
+    if ($oldPrettierignore -ceq 'created' -and (Get-Item -LiteralPath $pif -Force).Length -eq 0) { Remove-Item -LiteralPath $pif -Force; Write-Host 'removed empty .prettierignore' }
+  }
+  if ($oldPrettierIgnored.Count -gt 0 -and (Test-Path -LiteralPath $pif -PathType Leaf) -and -not (Test-PlainWrite '.prettierignore')) { Write-Host 'kept .prettierignore (it is a symlink or sits under .git, so its kit lines were not removed)' }
   Remove-Item -LiteralPath $oldManifest -Force
+  # the kit's .gitignore lines covered .env; with them gone a plain `git add -A` would stage it
+  if (Get-Command git -ErrorAction SilentlyContinue) {
+    $pe0 = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & git -C $dst rev-parse --git-dir *>$null
+    if ($LASTEXITCODE -eq 0) {
+      foreach ($envFile in @(Get-ChildItem -LiteralPath $dst -Force -File -ErrorAction SilentlyContinue | Where-Object { ($_.Name -ceq '.env' -or $_.Name -clike '.env.*') -and $_.Name -cnotin @('.env.example', '.env.sample', '.env.template') -and -not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) })) {
+        $envN = $envFile.Name
+        & git --no-pager -c core.fsmonitor=false -C $dst check-ignore -q -- $envN *>$null; $ign = ($LASTEXITCODE -eq 0)
+        & git --no-pager -c core.fsmonitor=false -C $dst ls-files --error-unmatch -- $envN *>$null; $trk = ($LASTEXITCODE -eq 0)
+        if (-not $ign -and -not $trk) { [Console]::Error.WriteLine("WARNING: $envN is no longer ignored; add it to .gitignore before git add -A") }
+      }
+    }
+    $ErrorActionPreference = $pe0
+  }
   $md = Split-Path -Parent $oldManifest
   $stubState = $oldGitignore; if ($stubState -ceq 'true') { $stubState = 'appended' }
   if ($giKeep.Count -gt 0 -and (Test-Path -LiteralPath $gif -PathType Leaf) -and ($stubState -ceq 'created' -or $stubState -ceq 'appended')) {
@@ -286,7 +315,7 @@ if ($Uninstall) {
     $sm.Add('{'); $sm.Add('  "kit": "open-factory",'); $sm.Add('  "version": "stub",'); $sm.Add('  "tools": "",'); $sm.Add('  "settings": "none",'); $sm.Add('  "files": {'); $sm.Add('  },'); $sm.Add('  "links": [],')
     $sm.Add("  `"gitignore`": `"$stubState`","); $sm.Add('  "ignored": [')
     for ($i = 0; $i -lt $kl.Count; $i++) { $sm.Add("    `"$($kl[$i])`"" + $(if ($i -lt $kl.Count - 1) { ',' } else { '' })) }
-    $sm.Add('  ],'); $sm.Add('  "eslintignore": false,'); $sm.Add('  "eslintignored": []'); $sm.Add('}')
+    $sm.Add('  ],'); $sm.Add('  "eslintignore": false,'); $sm.Add('  "eslintignored": [],'); $sm.Add('  "prettierignore": false,'); $sm.Add('  "prettierignored": []'); $sm.Add('}')
     Write-LinesLf $oldManifest $sm.ToArray()
     Write-Host "kept a stub $manifestRel recording the .gitignore lines above (a reinstall restores them; --uninstall again removes them once the folders are gone)"
   }
@@ -300,6 +329,8 @@ $newLinks = New-Object System.Collections.Generic.List[string]
 $script:giAdded = New-Object System.Collections.Generic.List[string]
 $script:elAdded = New-Object System.Collections.Generic.List[string]
 $script:elState = ''
+$script:prAdded = New-Object System.Collections.Generic.List[string]
+$script:prState = ''
 $script:giState = ''   # created: the installer made .gitignore; appended: it added a line to yours
 $script:settingsMode = ''
 
@@ -697,6 +728,31 @@ if ($hasFlat) {
     if ($script:elAdded.Count -gt 0) { Write-Host "note: added to .eslintignore so 'npm run lint' skips the kit: $($script:elAdded -join ' ') (a flat eslint config needs ignores: [...] instead)." }
   } else { Block-Write '.eslintignore' }
 }
+# Other tracked-file linters (see install.sh): list the kit paths to exclude; .prettierignore is appended idempotently when it exists or prettier is a dependency.
+function Test-PkgHas([string]$needle) { $pkgText.Contains($needle) }
+$lintTools = New-Object System.Collections.Generic.List[string]
+$hasEditorcfg = (Test-Path -LiteralPath (Join-Path $dst '.ecrc')) -or (Test-PkgHas '"eclint"') -or (Test-PkgHas 'editorconfig-checker')
+if ($hasEditorcfg) { $lintTools.Add('eclint/editorconfig') }
+$hasPrettier = [bool](Get-ChildItem -LiteralPath $dst -Filter '.prettierrc*' -File -Force -ErrorAction SilentlyContinue) -or [bool](Get-ChildItem -LiteralPath $dst -Filter 'prettier.config.*' -File -Force -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $dst '.prettierignore')) -or (Test-PkgHas '"prettier')
+if ($hasPrettier) { $lintTools.Add('prettier') }
+if ([bool](Get-ChildItem -LiteralPath $dst -Filter '.lintstagedrc*' -File -Force -ErrorAction SilentlyContinue) -or [bool](Get-ChildItem -LiteralPath $dst -Filter 'lint-staged.config.*' -File -Force -ErrorAction SilentlyContinue) -or (Test-PkgHas '"lint-staged"')) { $lintTools.Add('lint-staged') }
+if (Test-Path -LiteralPath (Join-Path $dst '.pre-commit-config.yaml')) { $lintTools.Add('pre-commit') }
+if ($hasPrettier) {
+  if (Test-PlainWrite '.prettierignore') {
+    $prExisted = Test-Path -LiteralPath (Join-Path $dst '.prettierignore')
+    if ($oldPrettierignore -ceq 'created' -or $oldPrettierignore -ceq 'appended') { $script:prState = $oldPrettierignore }
+    foreach ($g in 'scripts/factory-*', '.claude/', '.agents/', '.open-factory/', '.factory/') {
+      try { $addedLine = Add-Line (Join-Path $dst '.prettierignore') $g } catch { $warnings.Add(".prettierignore: could not add $g"); continue }
+      if ($addedLine) { $script:prAdded.Add($g); if (-not $script:prState) { $script:prState = $(if ($prExisted) { 'appended' } else { 'created' }) } }
+    }
+    if ($script:prAdded.Count -gt 0) { Write-Host "note: added the kit's files under these paths to .prettierignore: $($script:prAdded -join ' ')" }
+  } else { Block-Write '.prettierignore' }
+}
+if ($lintTools.Count -gt 0) {
+  Write-Host "note: found $($lintTools -join ', '): these may check every tracked file, and the kit's files (hooks, skills, scripts) are not your code, so exclude: .claude/ .agents/ .open-factory/ scripts/factory-* .factory/"
+  Write-Host "      hints: eclint: add the paths to your eclint glob (for example a '!.claude/**' pattern in the script) or an .eclintignore if your wrapper reads one; prettier: .prettierignore (done above); lint-staged: narrow the globs in its config; pre-commit: add them to 'exclude:' in .pre-commit-config.yaml. The install does not fail either way."
+}
+if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -and -not (Test-Path -LiteralPath (Join-Path $dst '.venv')) -and -not (Test-Path -LiteralPath (Join-Path $dst 'venv')) -and $env:OPEN_FACTORY_VENV -ne '1' -and -not ((Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) -and (Select-String -LiteralPath (Join-Path $dst '.factory\stack.conf') -Pattern '^python-venv=' -Quiet))) { Write-Host "note: Python checks run the tools on PATH; to run them from a project virtualenv instead, set python-venv=1 in .factory/stack.conf or OPEN_FACTORY_VENV=1 (docs/stacks.md in the kit)." }
 if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -or (Test-Path -LiteralPath (Join-Path $dst '.flake8')) -or (Test-Path -LiteralPath (Join-Path $dst '.golangci.yml'))) { Write-Host 'note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/, .open-factory/ and .factory/lanes/ so the kit does not fail your lint.' }
 if (Test-Path -LiteralPath (Join-Path $dst 'package.json')) { Write-Host "note: lane worktrees live in .factory/lanes/ while lanes exist: add '.factory/**' to the exclude of vitest/jest (exclude: ['.factory/**']) and to tsconfig `"exclude`", or they run and compile the lane copies." }
 if ($sel -contains 'codex')   { Copy-Tree 'dist\codex\.codex' '.codex' }
@@ -769,10 +825,21 @@ if (Test-SafeWrite $manifestRel) {
   $m.Add("  `"eslintignore`": $(if ($es) { '"' + $es + '"' } else { 'false' }),")
   $eg = [string[]]@(@(@($script:elAdded) + @($oldEslintIgnored)) | Where-Object { $_ } | Select-Object -Unique)
   [System.Array]::Sort($eg, $ordinal)
-  if ($eg.Count -eq 0) { $m.Add('  "eslintignored": []') }
+  if ($eg.Count -eq 0) { $m.Add('  "eslintignored": [],') }
   else {
     $m.Add('  "eslintignored": [')
     for ($i = 0; $i -lt $eg.Count; $i++) { $m.Add("    `"$($eg[$i])`"" + $(if ($i -lt $eg.Count - 1) { ',' } else { '' })) }
+    $m.Add('  ],')
+  }
+  $ps = $script:prState
+  if (-not $ps -and ($oldPrettierignore -ceq 'created' -or $oldPrettierignore -ceq 'appended')) { $ps = $oldPrettierignore }
+  $m.Add("  `"prettierignore`": $(if ($ps) { '"' + $ps + '"' } else { 'false' }),")
+  $pg = [string[]]@(@(@($script:prAdded) + @($oldPrettierIgnored)) | Where-Object { $_ } | Select-Object -Unique)
+  [System.Array]::Sort($pg, $ordinal)
+  if ($pg.Count -eq 0) { $m.Add('  "prettierignored": []') }
+  else {
+    $m.Add('  "prettierignored": [')
+    for ($i = 0; $i -lt $pg.Count; $i++) { $m.Add("    `"$($pg[$i])`"" + $(if ($i -lt $pg.Count - 1) { ',' } else { '' })) }
     $m.Add('  ]')
   }
   $m.Add('}')
@@ -801,6 +868,7 @@ if ($instLog.Count -gt 0 -or $script:unchanged -gt 0) {
 Write-Host 'Also installed scripts/safe-merge.sh: a guarded PR merge (head contains base, CI green on that exact head, merge pinned to the SHA).'
 Write-Host "Done ($($sel -join ',')). Hook guards installed for: $(if ($guarded) { $guarded } else { '(none)' }) (see adapters/README.md for what each enforces)."
 Write-Host 'Note: hooks are bash scripts; on Windows they need Git Bash on PATH.'
+if ($sel -cnotcontains 'claude') { Write-Host "NOTE: the secret guard covers agent tool calls only (with $($sel -join ',') via .agents/hooks, runtime UNVERIFIED; see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'." }
 $inGit = $false
 if (Get-Command git -ErrorAction SilentlyContinue) {
   $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -817,6 +885,8 @@ if ($inGit) {
   if ($giEdited) { $top += '.gitignore' }
   $elEdited = ($oldEslintIgnored.Count -gt 0) -or ($script:elAdded.Count -gt 0)
   if ($elEdited) { $top += '.eslintignore' }
+  $prEdited = ($oldPrettierIgnored.Count -gt 0) -or ($script:prAdded.Count -gt 0)
+  if ($prEdited) { $top += '.prettierignore' }
   if (Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) { $top += '.factory/stack.conf' }
   if (Test-Path -LiteralPath $mfPath -PathType Leaf) {
     foreach ($ln in (Get-Content -LiteralPath $mfPath)) {
@@ -839,6 +909,8 @@ if ($inGit) {
   Write-Host '  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there.'
   if (Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) { Write-Host '  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review).' }
   Write-Host '  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md in the kit). The secret guard is a regex guardrail, not a security boundary or sandbox.'
+  Write-Host "  Secret guard: agent tool calls are guarded (Claude Code natively; other tools via .agents/hooks, runtime UNVERIFIED, see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'; --install-hook runs panic/fmt/stack checks only, not a secret check."
+  if ($prEdited) { Write-Host '  .prettierignore was edited (the kit's files under .claude/, .agents/, .open-factory/, .factory/ and scripts/factory-* were added; other kit folders for your tools are not covered).' }
   if ($elEdited) { Write-Host "  .eslintignore was edited (kit paths added so 'npm run lint' skips them)." }
   if ($giEdited) { Write-Host '  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them.' }
 } else {

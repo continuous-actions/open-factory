@@ -266,4 +266,44 @@ mk hi; echo '{}' > "$T/hi/package.json"; mkdir -p "$T/hi/a"; : > "$T/hi/a/x.pyc"
 h=$(grep 'git rm -r --cached' "$T/out")
 case "$h" in *"':(glob)**/*.pyc'"*) ok "hint: fixed glob pathspec";; *) bad "hint: fixed glob pathspec";; esac
 case "$h" in *PWNED*|*a.pyc*|*x.pyc*) bad "hint prints repo file names";; *) ok "hint prints no repo file names";; esac
+# other tracked-file linters: one note listing the kit paths; .prettierignore appended idempotently and undone
+mk qs; echo '{"scripts":{"postlint":"eclint check $(git ls-files)"},"devDependencies":{"eclint":"^2","prettier":"^3"}}' > "$T/qs/package.json"; echo 'root = true' > "$T/qs/.editorconfig"; printf 'dist\n' > "$T/qs/.prettierignore"
+inst --tool claude "$T/qs"; rc1=$?; inst --tool claude "$T/qs"
+[ "$rc1" = 0 ] && ok "linters: install does not fail" || bad "linters: install does not fail"
+grep -q 'eclint/editorconfig' "$T/out" && grep -q 'scripts/factory-\*' "$T/out" && grep -q '\.eclintignore' "$T/out" && ok "linters: note lists eclint hint and kit paths" || bad "linters: note lists eclint hint and kit paths"
+{ [ "$(grep -c '^dist$' "$T/qs/.prettierignore")" = 1 ] && [ "$(grep -c '^\.claude/$' "$T/qs/.prettierignore")" = 1 ] && grep -qxF '.factory/' "$T/qs/.prettierignore"; } && ok "prettierignore: appended once, kept yours" || bad "prettierignore: appended once, kept yours"
+grep -qF '"prettierignore": "appended"' "$T/qs/.open-factory/manifest.json" && ok "prettierignore: manifest records it" || bad "prettierignore: manifest records it"
+git -C "$T/qs" add -A >/dev/null 2>&1; inst --tool claude "$T/qs"
+grep -q 'git add.* \.prettierignore ' "$T/out" && ok "banner: .prettierignore in git add" || bad "banner: .prettierignore in git add"
+bash "$k/install.sh" --uninstall "$T/qs" >/dev/null 2>&1
+[ "$(cat "$T/qs/.prettierignore")" = dist ] && ok "prettierignore: uninstall removes added lines, keeps yours" || bad "prettierignore: uninstall removes added lines, keeps yours"
+mk pr2; echo '{"devDependencies":{"prettier":"^3"}}' > "$T/pr2/package.json"; inst --tool claude "$T/pr2"
+grep -qF '"prettierignore": "created"' "$T/pr2/.open-factory/manifest.json" && ok "prettierignore: created for a prettier dependency" || bad "prettierignore: created for a prettier dependency"
+bash "$k/install.sh" --uninstall "$T/pr2" >/dev/null 2>&1
+[ ! -e "$T/pr2/.prettierignore" ] && ok "prettierignore: created file removed on uninstall" || bad "prettierignore: created file removed on uninstall"
+mk nl; echo '{}' > "$T/nl/package.json"; inst --tool claude "$T/nl"
+{ [ ! -e "$T/nl/.prettierignore" ] && ! grep -q 'may check every tracked file' "$T/out"; } && ok "linters: no note without a linter" || bad "linters: no note without a linter"
+# secret guard wording: agent tool calls guarded, nothing blocks a human commit, --install-hook is not a secret fix
+mk sg; inst --tool codex "$T/sg"
+{ grep -q "Nothing blocks a human 'git add -f .env && git commit'" "$T/out" && grep -q '^NOTE: the secret guard covers agent tool calls only' "$T/out" && grep -q 'not a secret check' "$T/out" && ! grep -qi 'is a Claude Code hook only\|still succeeds\|Recommended for your tool' "$T/out"; } && ok "guard: codex install states agent-only guard, no --install-hook secret claim" || bad "guard: codex install states agent-only guard, no --install-hook secret claim"
+mk sg2; inst --tool claude "$T/sg2"
+{ grep -q "Nothing blocks a human" "$T/out" && ! grep -q '^NOTE: the secret guard' "$T/out" && ! grep -q 'so commits made outside Claude Code are checked' "$T/out"; } && ok "guard: claude banner worded, no summary note" || bad "guard: claude banner worded, no summary note"
+# .editorconfig alone does not trigger the eclint note; .ecrc does
+mk ec1; echo '{}' > "$T/ec1/package.json"; echo 'root = true' > "$T/ec1/.editorconfig"; inst --tool claude "$T/ec1"
+! grep -q 'eclint/editorconfig' "$T/out" && ok "linters: .editorconfig alone gives no eclint note" || bad "linters: .editorconfig alone gives no eclint note"
+mk ec2; echo '{}' > "$T/ec2/package.json"; echo '{}' > "$T/ec2/.ecrc"; inst --tool claude "$T/ec2"
+grep -q 'eclint/editorconfig' "$T/out" && ok "linters: .ecrc triggers the note" || bad "linters: .ecrc triggers the note"
+# symlinked .prettierignore is not written through; a forged manifest cannot remove lines that are not the kit's
+mk ps; echo '{"devDependencies":{"prettier":"^3"}}' > "$T/ps/package.json"; echo keep > "$T/ps/real"; ln -s real "$T/ps/.prettierignore"
+inst --tool claude "$T/ps"
+{ [ "$(cat "$T/ps/real")" = keep ] && [ -L "$T/ps/.prettierignore" ]; } && ok "symlinked .prettierignore not written" || bad "symlinked .prettierignore not written"
+mk pf; echo '{"devDependencies":{"prettier":"^3"}}' > "$T/pf/package.json"; printf 'dist\nmine/\n' > "$T/pf/.prettierignore"
+inst --tool claude "$T/pf"; sed -i 's|^  "prettierignored": \[|  "prettierignored": [\n    "dist",\n    "mine/",|' "$T/pf/.open-factory/manifest.json"
+bash "$k/install.sh" --uninstall "$T/pf" >/dev/null 2>&1
+{ grep -qxF dist "$T/pf/.prettierignore" && grep -qxF 'mine/' "$T/pf/.prettierignore" && ! grep -qxF '.claude/' "$T/pf/.prettierignore"; } && ok "forged manifest: only known kit lines removed from .prettierignore" || bad "forged manifest: only known kit lines removed from .prettierignore"
+# python venv hint
+mk pv; printf '[project]\nname="x"\n' > "$T/pv/pyproject.toml"; inst --tool claude "$T/pv"
+grep -q 'python-venv=1' "$T/out" && ok "python: venv hint" || bad "python: venv hint"
+mkdir "$T/pv/.venv"; inst --tool claude "$T/pv"
+! grep -q 'python-venv=1' "$T/out" && ok "python: no venv hint when .venv exists" || bad "python: no venv hint when .venv exists"
 exit $fail

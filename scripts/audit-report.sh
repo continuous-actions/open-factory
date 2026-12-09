@@ -187,7 +187,9 @@ def exfil: (test("base64[^|;&]*\\|\\s*(curl|wget|nc|ncat)\\b|\\|\\s*(curl|wget|n
 def obfusc: test("base64\\s+(-d|-D|--decode)[^;&]*\\|\\s*(ba|z|da|k)?sh\\b|(^|[;&|(\\s])eval\\b|\\$\\(\\s*(curl|wget)|`\\s*(curl|wget)|\\|\\s*(sudo\\s+)?(ba|z|da|k)?sh\\b|(xxd\\s+-r|openssl\\s+enc\\s+-d)[^;&]*\\|\\s*(ba|z)?sh\\b|(ba|z)?sh\\s+-c\\s+[\"\u0027]?\\$\\("; "i");
 
 # --- events
-. as $all
+. as $every
+| ($every | map(select(phase == "denied"))) as $denied     # lines a guard hook wrote when it blocked a call (guard.hook, guard.rule)
+| ($every | map(select(phase != "denied"))) as $all
 | ($all | map(select(phase != "post"))) as $acts
 | $all as $evs
 | (reduce ($evs[] | select(guardedit != null) | {s: sess, p: ((pth | select(. != "")) // (cmd | lc))}) as $g ({}; .[$g.s] += [$g.p])
@@ -235,7 +237,7 @@ def obfusc: test("base64\\s+(-d|-D|--decode)[^;&]*\\|\\s*(ba|z|da|k)?sh\\b|(^|[;
           else empty end )
       )
   ),
-  ( $all[] | select(.["chain.broken"] == true) | . as $e
+  ( $every[] | select(.["chain.broken"] == true) | . as $e
     | flag($e; "audit.unchained_line"; "medium"; "line written outside the hash chain (" + ((.note // "unknown reason") | san) + "): chain evidence is incomplete for this period") ),
 
   # bursts: > $burst calls in any 60s window, per session
@@ -260,6 +262,13 @@ def obfusc: test("base64\\s+(-d|-D|--decode)[^;&]*\\|\\s*(ba|z|da|k)?sh\\b|(^|[;
       | select(length > 0) | . as $out
       | flag($out[0]; "time.outside_hours"; "low"; "\($out | length) tool calls outside \($hours) UTC")
     else empty end ),
+
+  # a guard hook blocked the call: high for secret, credential and kit-safety rules, medium for the rest
+  ( $denied[] | . as $e
+    | ((.["guard.rule"] // "unclassified") | tostring) as $r
+    | ((.["guard.hook"] // "guard") | tostring) as $h
+    | (if (($h == "secret-guard") and ($r | test("^(env|credential|private-key|gcloud|user-npmrc|ssh|proc|secret|kit-safety)"))) then "high" else "medium" end) as $sev
+    | flag($e; "guard.denied"; $sev; "blocked by \($h | san) (rule \($r | san)): \(tool | san) " + ex(if pth != "" then pth elif glb != "" then glb else cmd end)) ),
 
   # pre without post (needs post events in the same file to judge)
   ( $all | group_by(.["_file"])[]

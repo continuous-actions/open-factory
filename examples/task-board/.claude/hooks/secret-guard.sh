@@ -10,6 +10,18 @@
 # (cat $(echo .e)nv, python -c 'open(".en"+"v")') are blocked on reading verbs.
 command -v jq >/dev/null || { echo "Blocked: open-factory secret guard requires jq." >&2; exit 2; }
 in=$(cat)
+# Audit: a block (exit 2) is recorded as a "denied" line through audit-log.sh (opt-in, metadata only; see that script). rule names which check fired.
+rule=""
+audit_denied() {
+  local rc=$? d
+  [ "$rc" = 2 ] || return 0
+  [ "${OPEN_FACTORY_AUDIT:-}" = 1 ] || [ -e "${CLAUDE_PROJECT_DIR:-$PWD}/.open-factory/audit.enabled" ] || return 0
+  d=$(dirname -- "${BASH_SOURCE[0]}"); [ -f "$d/audit-log.sh" ] || return 0
+  # never wait on the audit write: bounded by timeout when there is one, else detached; all fds redirected, exit code stays 2
+  if command -v timeout >/dev/null 2>&1; then printf '%s' "$in" | OPEN_FACTORY_AUDIT_LOCK_WAIT=1 timeout 3 bash "$d/audit-log.sh" denied secret-guard "${rule:-unclassified}" >/dev/null 2>&1 || true
+  else ( printf '%s' "$in" | OPEN_FACTORY_AUDIT_LOCK_WAIT=1 bash "$d/audit-log.sh" denied secret-guard "${rule:-unclassified}" >/dev/null 2>&1 & ) >/dev/null 2>&1 || true; fi
+}
+trap audit_denied EXIT
 f=$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // .tool_input.path // empty')
 f=${f//\\//}   # Windows backslashes -> slashes
 # check_path <path>: exit 2 if it names a secret file (.env*, private keys, cloud and registry credentials: ~/.aws,
@@ -54,20 +66,20 @@ check_path() {
   case "$lc" in
     *.example|*.sample|*.template) ;;
     */.env|*/.env.*|.env|.env.*|*.env|*/.envrc|.envrc)
-      echo "Blocked: .env files are off-limits. Do not work around this; the user must handle .env themselves.${BASH_CTX:+ If you only need to mention the name (commit message, docs), write the text to a file and use git commit -F or gh pr create --body-file; never read or write the file itself.}" >&2; exit 2;;
+      rule=env-file; echo "Blocked: .env files are off-limits. Do not work around this; the user must handle .env themselves.${BASH_CTX:+ If you only need to mention the name (commit message, docs), write the text to a file and use git commit -F or gh pr create --body-file; never read or write the file itself.}" >&2; exit 2;;
     */id_rsa|*/id_dsa|*/id_ecdsa|*/id_ed25519|id_rsa|id_dsa|id_ecdsa|id_ed25519|*/.aws/credentials|*/.netrc|.netrc|*/.pgpass|*/.git-credentials|*/.ssh|.ssh|\
     */.gradle/gradle.properties|*/.kube/config|*/.docker/config.json|*/.pypirc|.pypirc|\
     */.config/gcloud/application_default_credentials.json|*/.config/gcloud/credentials.db|*/.config/gcloud/access_tokens.db|*/.config/gcloud/legacy_credentials|*/.config/gcloud/legacy_credentials/*|\
     /proc/*/environ|*/proc/*/environ)
-      echo "Blocked: private key / credential files are off-limits unless the user explicitly authorizes." >&2; exit 2;;
+      rule=credential-file; echo "Blocked: private key / credential files are off-limits unless the user explicitly authorizes." >&2; exit 2;;
     */.config/gcloud|*/.config/gcloud/*|.config/gcloud|.config/gcloud/*)   # gcloud's token stores and legacy_credentials
-      echo "Blocked: the gcloud credential directory (~/.config/gcloud) is off-limits unless the user explicitly authorizes." >&2; exit 2;;
+      rule=gcloud-credentials; echo "Blocked: the gcloud credential directory (~/.config/gcloud) is off-limits unless the user explicitly authorizes." >&2; exit 2;;
     */.npmrc|.npmrc)   # the user-level ~/.npmrc holds registry tokens; a project's own .npmrc is ordinary config
       d=${lc%/.npmrc}; [ "$d" = "$lc" ] && d=.
-      is_home "$d" && { echo "Blocked: your user-level ~/.npmrc holds registry tokens and is off-limits unless the user explicitly authorizes." >&2; exit 2; };;
+      is_home "$d" && { rule=user-npmrc; echo "Blocked: your user-level ~/.npmrc holds registry tokens and is off-limits unless the user explicitly authorizes." >&2; exit 2; };;
     */.aws|*/.kube|*/.docker)   # the whole credential directory in a home dir (Grep or Read on ~/.aws, like ~/.ssh)
       d=${lc%/*}
-      is_home "$d" && { echo "Blocked: the credential directory ${lc##*/} in a home directory is off-limits unless the user explicitly authorizes." >&2; exit 2; };;
+      is_home "$d" && { rule=credential-dir; echo "Blocked: the credential directory ${lc##*/} in a home directory is off-limits unless the user explicitly authorizes." >&2; exit 2; };;
   esac
 }
 home_lc=$(printf '%s' "${HOME:-/nonexistent-home}" | tr '[:upper:]' '[:lower:]'); home_lc=${home_lc%/}
@@ -83,8 +95,9 @@ kit_guard() {
     */.claude/settings.json|.claude/settings.json|*/.claude/settings.local.json|.claude/settings.local.json|*/.claude/hooks/*|.claude/hooks/*|\
     */.claude/agents/*|.claude/agents/*|*/.agents/hooks/*|.agents/hooks/*|\
     */.codex/hooks.json|.codex/hooks.json|*/.cursor/hooks.json|.cursor/hooks.json|*/.gemini/settings.json|.gemini/settings.json|\
-    */.github/hooks/open-factory.json|.github/hooks/open-factory.json)
-      echo "Blocked: $1 is one of the kit's own safety files (.claude/settings*.json, .claude/hooks/*, .claude/agents/*, .agents/hooks/*, the other tools' hook configs); agents must not edit hooks or permissions. The user changes them, or kit maintainers start Claude Code with OPEN_FACTORY_KIT_MAINTENANCE=1." >&2; exit 2;;
+    */.github/hooks/open-factory.json|.github/hooks/open-factory.json|\
+    */.open-factory/audit/*|.open-factory/audit/*|*/.open-factory/audit.enabled|.open-factory/audit.enabled)
+      rule=kit-safety-file; echo "Blocked: $1 is one of the kit's own safety files (.claude/settings*.json, .claude/hooks/*, .claude/agents/*, .agents/hooks/*, the other tools' hook configs, .open-factory/audit/*, .open-factory/audit.enabled); agents must not edit hooks or the audit log or permissions. The user changes them, or kit maintainers start Claude Code with OPEN_FACTORY_KIT_MAINTENANCE=1." >&2; exit 2;;
   esac
 }
 # key_guard <path>: private-key containers are off-limits to Read/Edit/Write. Public material passes: *.pub, *.pub.pem, *.crt,
@@ -95,7 +108,7 @@ key_guard() {
   case "$b" in *.pub.pem|*.crt|cert.pem|cacert.pem|ca-bundle*.pem) return 0;; esac
   case "$b" in
     *.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.p8|*.ppk)
-      echo "Blocked: $b looks like a private key or keystore and is off-limits unless the user explicitly authorizes. Use a *.example placeholder, or reference the key by path from config." >&2; exit 2;;
+      rule=private-key; echo "Blocked: $b looks like a private key or keystore and is off-limits unless the user explicitly authorizes. Use a *.example placeholder, or reference the key by path from config." >&2; exit 2;;
   esac
 }
 # These two judge only Claude Code's file tools by tool_name: the other tools' wrapper (.agents/hooks/factory-guard.sh) passes
@@ -111,10 +124,10 @@ fi
 g=$(printf '%s' "$in" | jq -r '.tool_input.glob // empty' | tr '[:upper:]' '[:lower:]'); g=${g//\\//}
 if [ -n "$g" ]; then
   check_path "$g"
-  case "$g" in */.ssh/*|.ssh/*|.ssh) echo "Blocked: a glob into .ssh is off-limits." >&2; exit 2;; esac
+  case "$g" in */.ssh/*|.ssh/*|.ssh) rule=ssh-glob; echo "Blocked: a glob into .ssh is off-limits." >&2; exit 2;; esac
   case "${g##*/}" in
     *.example|*.sample|*.template) ;;
-    .env\**|.en\?*|.e\?v*|.e\*|*.env|.envrc*|*\{*env*|*\[*env*|*\[*en\]*|.\[*|.e\[*|.en\[*|id_rsa|id_rsa.*|id_rsa\*|id_dsa*|id_ecdsa*|id_ed25519*|id_\*) echo "Blocked: a glob aimed at .env or key files is off-limits." >&2; exit 2;;
+    .env\**|.en\?*|.e\?v*|.e\*|*.env|.envrc*|*\{*env*|*\[*env*|*\[*en\]*|.\[*|.e\[*|.en\[*|id_rsa|id_rsa.*|id_rsa\*|id_dsa*|id_ecdsa*|id_ed25519*|id_\*) rule=env-glob; echo "Blocked: a glob aimed at .env or key files is off-limits." >&2; exit 2;;
   esac
 fi
 # Grep path + glob together: the glob is relative to the path, so judge the joined path (path ~/.docker, glob config.json),
@@ -133,7 +146,7 @@ if [ -n "$g" ] && [ -n "$f" ]; then
     for n in .npmrc config config.json credentials .netrc .pgpass .git-credentials gradle.properties .pypirc \
              application_default_credentials.json credentials.db access_tokens.db adc.json id_rsa id_ed25519 id_ecdsa id_dsa; do
       # shellcheck disable=SC2254  # $gb is deliberately a pattern here
-      case "$n" in $gb) echo "Blocked: this Grep glob ($g) can match the credential file $n under a home directory ($f); search the project instead." >&2; exit 2;; esac
+      case "$n" in $gb) rule=credential-glob; echo "Blocked: this Grep glob ($g) can match the credential file $n under a home directory ($f); search the project instead." >&2; exit 2;; esac
     done
   fi
 fi
@@ -186,13 +199,13 @@ env_dump() {
           printf '%s\n' "$@" | tr '[:lower:]' '[:upper:]' | grep -Eq 'TOKEN|SECRET|PASSW|KEY|CREDENTIAL|AUTH|PRIVATE|COOKIE|SESSION|_PAT($|_)|DSN' || continue
         fi;;
     esac
-    echo "Blocked: this prints environment variables ($w), which can hold tokens and keys, into the transcript. Print only the non-secret variable you need by name (printenv PATH), or check that a secret is set without printing it ([ -n \"\$GITHUB_TOKEN\" ] && echo set). If the command only mentions env in text (a PR body or commit message), write the text to a file and pass it with gh pr create --body-file or git commit -F." >&2; exit 2
+    rule=env-dump; echo "Blocked: this prints environment variables ($w), which can hold tokens and keys, into the transcript. Print only the non-secret variable you need by name (printenv PATH), or check that a secret is set without printing it ([ -n \"\$GITHUB_TOKEN\" ] && echo set). If the command only mentions env in text (a PR body or commit message), write the text to a file and pass it with gh pr create --body-file or git commit -F." >&2; exit 2
   done <<EOF
 $(printf '%s\n' "$1" | tr ';&|()<>`' '\n\n\n\n\n\n\n\n')
 EOF
 }
 tok_print() { # tok_print <what>: block a command that prints a credential
-  echo "Blocked: $1 prints a credential into the transcript. Let the tool use it directly (gh, gcloud and kubectl authenticate themselves), or check it works without printing it (gh auth status). If the command only mentions it in text (a PR body or commit message), write the text to a file and pass it with gh pr create --body-file or git commit -F." >&2; exit 2
+  rule=credential-printer; echo "Blocked: $1 prints a credential into the transcript. Let the tool use it directly (gh, gcloud and kubectl authenticate themselves), or check it works without printing it (gh auth status). If the command only mentions it in text (a PR body or commit message), write the text to a file and pass it with gh pr create --body-file or git commit -F." >&2; exit 2
 }
 # glob_guard <command>: Bash best-effort for what the word scan cannot see. The command, and the text inside every $(..) and
 # backtick pair as its own command, is judged per simple command (split on ; & | ( ) ` and newlines; < and > are split off as
@@ -213,7 +226,7 @@ glob_guard() {
   ph=$(printf '\001'); nb=$(printf '\002')
   if printf '%s\n' "$1" | grep -Eq '(^|[^A-Za-z0-9_./-])(python[0-9.]*|node|nodejs|ruby|perl|php|deno|bun)[[:space:]]+([^|;&]*[[:space:]])?-[A-Za-z]*[cepr]([[:space:]=]|$)' &&
      printf '%s\n' "$1" | grep -Eiq "\\.['\"+ ]+e['\"+ ]*n['\"+ ]*v([^A-Za-z0-9_]|\$)|\\.['\"+ ]*e['\"+ ]+n['\"+ ]*v([^A-Za-z0-9_]|\$)|\\.['\"+ ]*e['\"+ ]*n['\"+ ]+v([^A-Za-z0-9_]|\$)"; then
-    echo "Blocked: this interpreter snippet builds the name .env from pieces; .env files are off-limits (the user must handle .env themselves)." >&2; exit 2
+    rule=env-obfuscation; echo "Blocked: this interpreter snippet builds the name .env from pieces; .env files are off-limits (the user must handle .env themselves)." >&2; exit 2
   fi
   # the text inside each $(..) and backtick pair is a command of its own (innermost first, three levels deep)
   all=$1; work=$1
@@ -255,7 +268,7 @@ glob_guard() {
       case "$t" in
         *"$ph"*)
           t2=${t//"$ph"/}
-          if [ "${#t2}" -ge 2 ]; then case ".env" in *"$t2"*) echo "Blocked: a command word is built from an expansion plus a fragment of .env ($t); .env files are off-limits (the user must handle .env themselves)." >&2; exit 2;; esac; fi
+          if [ "${#t2}" -ge 2 ]; then case ".env" in *"$t2"*) rule=env-obfuscation; echo "Blocked: a command word is built from an expansion plus a fragment of .env ($t); .env files are off-limits (the user must handle .env themselves)." >&2; exit 2;; esac; fi
           continue;;
       esac
       case "$t" in .[eE][nN][vV]*|*/.[eE][nN][vV]*) BASH_CTX=1 check_path "$t";; esac   # .e"n"v, .en\v: quotes already stripped
@@ -264,7 +277,7 @@ glob_guard() {
       case "$b" in .*|\[.\]*) ;; *) continue;; esac
       for n in .env .env.local .env.production .envrc; do
         # shellcheck disable=SC2254  # $b is deliberately a pattern here
-        set -f; case "$n" in $b) set +f; echo "Blocked: the glob $t can expand to $n; .env files are off-limits (the user must handle .env themselves). Name the file you need explicitly." >&2; exit 2;; esac; set +f
+        set -f; case "$n" in $b) set +f; rule=env-glob; echo "Blocked: the glob $t can expand to $n; .env files are off-limits (the user must handle .env themselves). Name the file you need explicitly." >&2; exit 2;; esac; set +f
       done
     done
   done <<GGEOF
@@ -315,7 +328,7 @@ push_guard_args() {
     esac
   done
   if [ -n "$bad" ]; then
-    echo "Blocked: git push with '$bad' rewrites or deletes remote history. Push normally (git push -u origin <branch>); if a force or delete is truly needed, the user must run it themselves. If the command only mentions it in text (a commit message or PR body), write the text to a file and use git commit -F or gh pr create --body-file." >&2; exit 2
+    rule=git-force-push; echo "Blocked: git push with '$bad' rewrites or deletes remote history. Push normally (git push -u origin <branch>); if a force or delete is truly needed, the user must run it themselves. If the command only mentions it in text (a commit message or PR body), write the text to a file and use git commit -F or gh pr create --body-file." >&2; exit 2
   fi
 }
 # Bash: best-effort scan of the command's words for secret files (cat .env, echo > .env, source .env,
@@ -328,7 +341,7 @@ if [ -n "$cmd" ]; then
   # whole, since $ splits the word.
   hcmd=$(printf '%s\n' "$cmd" | sed -E -e 's/""//g' -e "s/''//g" -e 's/"\$\{HOME\}"/~/g' -e 's/"\$HOME"/~/g' -e 's/\$\{HOME\}/~/g' -e 's/\$HOME([^A-Za-z0-9_]|$)/~\1/g')
   if printf '%s\n' "$cmd" | grep -Eq '/proc/[^[:space:];&|<>()]*/environ([^A-Za-z0-9_.-]|$)'; then
-    echo "Blocked: /proc/*/environ holds a process's environment (tokens, keys) and is off-limits." >&2; exit 2
+    rule=proc-environ; echo "Blocked: /proc/*/environ holds a process's environment (tokens, keys) and is off-limits." >&2; exit 2
   fi
   words=$(printf '%s\n' "$hcmd" | tr '\t;&|<>(){}=`$"'"'"',:@' '\n' | tr ' ' '\n' | tr '[:upper:]' '[:lower:]' |
     sed -e 's#\\#/#g' -e 's#[/.]*$##' |
@@ -336,7 +349,7 @@ if [ -n "$cmd" ]; then
   set -f; BASH_CTX=1
   for w in $words; do
     check_path "$w"
-    case "${w##*/}" in .env\**|.env\?*|.env\[*|.env~*) echo "Blocked: .env files are off-limits (glob or backup name)." >&2; exit 2;; esac
+    case "${w##*/}" in .env\**|.env\?*|.env\[*|.env~*) rule=env-glob; echo "Blocked: .env files are off-limits (glob or backup name)." >&2; exit 2;; esac
   done
   set +f
   glob_guard "$cmd"
@@ -345,6 +358,6 @@ if [ -n "$cmd" ]; then
 fi
 body=$(printf '%s' "$in" | jq -r '[.tool_input.content, .tool_input.new_string, .tool_input.new_source, (.tool_input.edits[]?.new_string)] | map(select(. != null)) | join("\n")')
 if printf '%s' "$body" | grep -Eq '(AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|(^|[^A-Za-z0-9_])ya29\.[0-9A-Za-z_-]{40,}|npm_[A-Za-z0-9]{36}|glpat-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|(sk|rk)_live_[A-Za-z0-9]{16,}|(^|[^A-Za-z0-9_])hf_[A-Za-z0-9]{34,}|-----BEGIN ([A-Z]+ )*PRIVATE KEY( BLOCK)?-----|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|xox[baprs]-[A-Za-z0-9-]{10,}|(^|[^A-Za-z0-9])sk-(ant-|proj-)?[A-Za-z0-9_-]{32,}'; then
-  echo "Blocked: content looks like a secret. Use env/config injection instead." >&2; exit 2
+  rule=secret-content; echo "Blocked: content looks like a secret. Use env/config injection instead." >&2; exit 2
 fi
 exit 0

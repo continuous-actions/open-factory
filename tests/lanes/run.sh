@@ -976,7 +976,10 @@ grep -q 'derivation skipped: lane a differs from the base' "$T/out" && ! grep -q
 expect_ok "explicit --setup still works then" lc "$R" run --tool claude --setup 'stubsetup x' --dry-run
 grep -qE '^setup: explicit' "$T/out" && grep -q 'setup: stubsetup x' "$T/out" && ok "explicit setup unaffected" || bad "explicit setup" "$(tr '\n' '|' <"$T/out")"
 expect_ok "d3 publish --dry-run with a changed lane" lc "$R" publish --dry-run
-grep -q 'gate setup derivation skipped' "$T/out" && ! grep -q 'gate setup:' "$T/out" && ok "gate setup is not derived for a lane that differs from the base" || bad "gate derive skipped" "$(tr '\n' '|' <"$T/out")"
+grep -q 'gate setup: derived from the stack at HEAD' "$T/out" && grep -qF '  pnpm install --frozen-lockfile' "$T/out" && ok "gate setup is still derived for a lane that changed code but no manifest" || bad "gate derive for code-only lane" "$(tr '\n' '|' <"$T/out")"
+printf '{"scripts":{"test":"y"}}\n' > "$R/.factory/lanes/a/a/package.json"; git -C "$R/.factory/lanes/a" add -A; git -C "$R/.factory/lanes/a" commit -qm manifest
+expect_ok "d3 publish --dry-run with a changed manifest" lc "$R" publish --dry-run
+grep -q 'gate setup derivation skipped: lane a changed a/package.json' "$T/out" && ! grep -q 'gate setup:' "$T/out" && ok "a lane that changed a manifest stops the derived gate setup" || bad "gate derive skipped for manifest" "$(tr '\n' '|' <"$T/out")"
 R=$(mkd3 d4)
 expect_ok "start d4" lc "$R" start --tasks "$T/d4t" "$(m d4 $'a: a/\nb: b/')"
 echo '{}' > "$R/.factory/lanes/b/b/.pnpmfile.cjs"
@@ -1190,6 +1193,91 @@ for mode in clone worktree; do
   git -C "$cfgrepo" config --unset include.path
   lc "$R" clean --force >/dev/null 2>&1
 done
+
+# ---- gate setup on merge (derived like run), per-lane tier, init flat warning, restore note ----
+mkdir -p "$T/fakebin"
+cat > "$T/fakebin/npm" <<'NPM'
+#!/usr/bin/env bash
+echo "$PWD $*" >> "${STUB_NPM_LOG:-/dev/null}"
+exit 0
+NPM
+chmod +x "$T/fakebin/npm"
+R=$(newrepo mg1); mkdir -p "$T/mg1t"
+cp "$PWD/scripts/factory-stack.sh" "$PWD/scripts/factory-allowlist.sh" "$R/scripts/"
+printf '{"scripts":{"test":"x"}}\n' > "$R/package.json"; echo '{}' > "$R/package-lock.json"
+git -C "$R" add -A; git -C "$R" commit -qm stack; BASE=$(git -C "$R" rev-parse HEAD)
+echo task > "$T/mg1t/a.md"; echo task > "$T/mg1t/b.md"
+expect_ok "start mg1" lc "$R" start --tasks "$T/mg1t" "$(m mg1 $'a: a/\nb: b/')"
+echo new > "$R/.factory/lanes/a/a/n.txt"; git -C "$R/.factory/lanes/a" add -A; git -C "$R/.factory/lanes/a" commit -qm a
+rm -f "$T/npm.log"
+STUB_NPM_LOG="$T/npm.log" PATH="$T/fakebin:$PATH" lc "$R" merge a >"$T/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && grep -q 'gate setup: derived from the stack at HEAD' "$T/out" && grep -qE '/gate/a ci --ignore-scripts$' "$T/npm.log" && ok "merge runs the derived setup in the gate tree (lane differs from the base)" || bad "merge derived setup" "rc=$rc $(tr '\n' '|' <"$T/out") $(cat "$T/npm.log" 2>/dev/null)"
+git -C "$R" checkout -q main
+lc "$R" clean --force >/dev/null 2>&1
+# a lane that changed a manifest or lockfile: no derived install over agent-written files, and it says which file
+R=$(newrepo mg2); mkdir -p "$T/mg2t"
+cp "$PWD/scripts/factory-stack.sh" "$PWD/scripts/factory-allowlist.sh" "$R/scripts/"
+printf '{"scripts":{"test":"x"}}\n' > "$R/package.json"; echo '{}' > "$R/package-lock.json"
+git -C "$R" add -A; git -C "$R" commit -qm stack
+expect_ok "start mg2" lc "$R" start --tasks "$T/mg1t" "$(m mg2 $'a: a/\nb: b/')"
+mkdir -p "$R/.factory/lanes/b/b"; echo '{"x":1}' > "$R/.factory/lanes/b/b/package.json"; git -C "$R/.factory/lanes/b" add -A; git -C "$R/.factory/lanes/b" commit -qm b
+rm -f "$T/npm.log"
+STUB_NPM_LOG="$T/npm.log" PATH="$T/fakebin:$PATH" lc "$R" merge b >"$T/out" 2>&1
+grep -q 'gate setup derivation skipped: lane b changed b/package.json' "$T/out" && [ ! -s "$T/npm.log" ] && ok "a lane that changed package.json stops the derived gate setup and names the file" || bad "merge derive skipped for manifest" "$(tr '\n' '|' <"$T/out")"
+git -C "$R" checkout -q main; lc "$R" clean --force >/dev/null 2>&1
+lc "$R" --help 2>&1 | grep -q 'same derived setup as run' && ok "usage says merge uses the derived setup" || bad "usage text"
+
+# lane tier is the lane's own diff: a guard path already on the feature branch does not make a CHANGELOG lane T3
+R=$(newrepo tr1); mkdir -p "$T/tr1t"; echo task > "$T/tr1t/a.md"; echo task > "$T/tr1t/b.md"
+git -C "$R" checkout -q -b feature; mkdir -p "$R/.factory"; echo 'x=1' > "$R/.factory/stack.conf"; git -C "$R" add -A; git -C "$R" commit -qm guard
+expect_ok "start tr1 on a feature branch with a guard-path change" lc "$R" start --tasks "$T/tr1t" "$(m tr1 $'a: a/\nb: b/')"
+echo "- entry" > "$R/.factory/lanes/a/a/CHANGELOG.md"; git -C "$R/.factory/lanes/a" add -A; git -C "$R/.factory/lanes/a" commit -qm changelog
+lc "$R" merge a >"$T/out" 2>&1; rc=$?
+grep -q '^lane a: checks pass .*tier T0' "$T/out" && [ "$rc" = 0 ] && ok "CHANGELOG lane is not T3 because of the feature branch's guard change" || bad "per-lane tier" "rc=$rc $(tr '\n' '|' <"$T/out")"
+git -C "$R" checkout -q feature; lc "$R" clean --force >/dev/null 2>&1
+# a lane that itself touches a guard path stays T3, says which path, and --accept-t3 is still required
+R=$(newrepo tr2); mkdir -p "$T/tr2t"; echo task > "$T/tr2t/sec.md"
+expect_ok "start tr2" lc "$R" start --tasks "$T/tr2t" "$(m tr2 $'sec: auth/')"
+mkdir -p "$R/.factory/lanes/sec/auth"; echo k > "$R/.factory/lanes/sec/auth/secrets.py"; git -C "$R/.factory/lanes/sec" add -A; git -C "$R/.factory/lanes/sec" commit -qm sec
+lc "$R" merge sec >"$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && grep -q '^refuse sec: tier T3' "$T/out" && grep -q -- '--accept-t3 sec' "$T/out" && grep -q "T3 because of: .*secrets" "$T/out" && ok "a lane touching a guard path is still T3, refused, and names the path" || bad "guard lane T3" "rc=$rc $(tr '\n' '|' <"$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+
+# F2: a lane that reverts an already-merged, human-reviewed guard change is T3 (tier from the merge-base, not only the run base)
+R=$(newrepo tr3); mkdir -p "$T/tr3t"; echo task > "$T/tr3t/sec.md"
+expect_ok "start tr3" lc "$R" start --tasks "$T/tr3t" "$(m tr3 $'sec: auth/')"
+mkdir -p "$R/.factory/lanes/sec/auth"; echo k > "$R/.factory/lanes/sec/auth/secrets.py"; git -C "$R/.factory/lanes/sec" add -A; git -C "$R/.factory/lanes/sec" commit -qm sec
+expect_ok "tr3 merge --accept-t3 sec" lc "$R" merge --accept-t3 sec
+git -C "$R/.factory/lanes/sec" rm -q auth/secrets.py; git -C "$R/.factory/lanes/sec" commit -qm revert-sec
+lc "$R" merge sec >"$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && grep -q '^refuse sec: tier T3' "$T/out" && grep -q 'T3 because of: .*secrets' "$T/out" && ok "reverting a merged guard-path change is still T3 (higher of the two tiers, reason from the merge-base)" || bad "revert of T3 change" "rc=$rc $(tr '\n' '|' <"$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+
+# F3: install-file names are compared case-insensitively, on the pinned tip
+R=$(mkd3 d6)
+expect_ok "start d6" lc "$R" start --tasks "$T/d6t" "$(m d6 $'a: a/\nb: b/')"
+echo '{}' > "$R/.factory/lanes/a/a/.NPMRC"; git -C "$R/.factory/lanes/a" add -A; git -C "$R/.factory/lanes/a" commit -qm npmrc
+expect_ok "d6 publish --dry-run with a .NPMRC" lc "$R" publish --dry-run
+grep -q 'gate setup derivation skipped: lane a changed a/.NPMRC' "$T/out" && ! grep -q 'gate setup:' "$T/out" && ok "a differently-cased .NPMRC stops the derived gate setup" || bad "case-insensitive install files" "$(tr '\n' '|' <"$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+
+# publish skips a lane whose tip is already contained in the target (like merge does)
+R=$(newrepo pc); git init -q --bare "$T/pc-origin.git"; git -C "$R" remote add origin https://github.com/acme/pc.git
+git -C "$R" config "url.$T/pc-origin.git.insteadOf" https://github.com/acme/pc.git
+expect_ok "start pc" lc "$R" start --tasks "$T/ptasks" "$(m pc $'p: a/\nq: b/')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+echo 2 > "$R/.factory/lanes/q/b/y.txt"; git -C "$R/.factory/lanes/q" commit -qam q
+git -C "$R" branch tgt "$(branch_of "$R" p)"   # a target that already holds lane p's tip
+PATH="$T/ghbin:$PATH" GH_REC="$T/ghrec" lc "$R" publish --dry-run --base tgt >"$T/out" 2>&1
+grep -q '^skip p (already contained in tgt)' "$T/out" && grep -q '^lane q:' "$T/out" && ! grep -q '^lane p:' "$T/out" && ok "publish skips a lane already contained in the target" || bad "publish skip contained" "$(tr '\n' '|' <"$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+
+# init: flat project warning
+R=$(newrepo fl); rm -rf "$R/a" "$R/b" "$R/dir with space"; git -C "$R" add -A; git -C "$R" commit -qm flat -q; mkdir -p "$R/src"; echo x > "$R/src/m.txt"; git -C "$R" add -A; git -C "$R" commit -qm src -q
+lc "$R" init "$T/fl.lanes" >"$T/out" 2>&1
+grep -q 'WARNING: this project looks flat' "$T/out" && ok "init warns that a flat project may not parallelise" || bad "init flat warning" "$(tr '\n' '|' <"$T/out")"
+R=$(newrepo nf); lc "$R" init "$T/nf.lanes" >"$T/out" 2>&1
+! grep -q 'looks flat' "$T/out" && ok "init does not warn for a project with several top-level directories" || bad "init no warning" "$(tr '\n' '|' <"$T/out")"
 
 [ "$fail" -eq 0 ] && echo "all lanes tests passed"
 exit "$fail"

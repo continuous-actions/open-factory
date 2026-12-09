@@ -81,7 +81,7 @@ case "$(tail -n 1 "$(logfile)")" in *unparseable*) ok "garbage stdin still leave
 OPEN_FACTORY_AUDIT_DIR="$tmp/afile/sub" bash "$HOOK" pre </dev/null 2>"$tmp/e"; rc=$?
 check "unwritable dir exits 0" 0 "$rc"; [ "$(wc -l <"$tmp/e")" -le 1 ] && [ -s "$tmp/e" ] && ok "unwritable dir: one stderr line" || bad "unwritable dir stderr" "$(cat "$tmp/e")"
 bash "$HOOK" bogus </dev/null >/dev/null 2>&1; check "unknown phase arg exits 0" 0 $?
-mkdir -p "$tmp/nojq"; for b in bash cat date tail head tr cut wc mkdir chmod hostname id sha256sum shasum flock; do p=$(command -v "$b") && ln -sf "$p" "$tmp/nojq/$b"; done
+mkdir -p "$tmp/nojq"; for b in bash cat date tail head tr cut wc mkdir chmod hostname id sha256sum shasum flock grep sed; do p=$(command -v "$b") && ln -sf "$p" "$tmp/nojq/$b"; done
 newdir; printf '%s' "$(bashev ls)" | PATH="$tmp/nojq" /bin/bash "$HOOK" pre 2>/dev/null; check "no jq exits 0" 0 $?
 case "$(tail -n 1 "$(logfile)")" in *"jq missing"*) ok "no jq: fallback line";; *) bad "no jq fallback" "$(cat "$D"/* 2>&1)";; esac
 
@@ -425,6 +425,103 @@ newdir; printf '%s' '{"session_id":"s","tool_name":"Bash","tool_input":{"command
 check "empty payload cwd falls back to PWD" "$PWD" "$(head -n 1 "$(logfile)" | jq -r '.["process.cwd"]')"
 newdir; hook pre "$(bashev ls)"
 check "payload cwd preferred" "/p/proj" "$(head -n 1 "$(logfile)" | jq -r '.["process.cwd"]')"
+
+# ------------------------------------------------------------ denied calls from the guard hooks
+GH="$ROOT/.claude/hooks"
+guard() { # guard <script> <json> -> rc in $grc; runs it with the audit opt-in as set by the caller
+  printf '%s' "$2" | CLAUDE_PROJECT_DIR=/p/proj bash "$GH/$1" >"$tmp/g.out" 2>"$tmp/g.err"; grc=$?
+}
+newdir
+guard secret-guard.sh "$(toolev Read /p/proj/.env)"
+check "secret-guard still blocks .env (exit 2)" 2 "$grc"
+F=$(logfile); [ -n "$F" ] && l=$(tail -n 1 "$F") || l=""
+check "blocked .env read writes a denied line" "denied,secret-guard,env-file,Read,/p/proj/.env" "$(printf '%s' "$l" | jq -r '[.["event.phase"], .["guard.hook"], .["guard.rule"], .["event.action"], .target.file_path] | join(",")')"
+check "denied line has outcome denied" denied "$(printf '%s' "$l" | jq -r '.["event.outcome"]')"
+guard secret-guard.sh "$(jq -nc '{session_id:"s9",cwd:"/p/proj",tool_name:"Write",tool_input:{file_path:"/p/proj/a.txt",content:"TOPSECRETBODY AKIAIOSFODNN7EXAMPLE"}}')"
+check "secret content write is blocked" 2 "$grc"
+l=$(tail -n 1 "$F"); case "$l" in *TOPSECRETBODY*|*AKIAIOSFODNN7EXAMPLE*) bad "denied line holds no content" "$l";; *) ok "denied line holds no content";; esac
+check "secret content rule name" "secret-content" "$(printf '%s' "$l" | jq -r '.["guard.rule"]')"
+guard connector-guard.sh '{"tool_name":"mcp__mail__send_message","tool_input":{"to":"x"}}'
+check "connector-guard still blocks" 2 "$grc"
+check "connector denial recorded" "denied,connector-guard,releases" "$(tail -n 1 "$F" | jq -r '[.["event.phase"], .["guard.hook"], .["guard.rule"]] | join(",")')"
+guard pr-reviewer-gh-guard.sh '{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5"}}'
+check "pr-reviewer guard still blocks" 2 "$grc"
+check "pr-reviewer denial recorded" "denied,pr-reviewer-gh-guard,not-allowed-command" "$(tail -n 1 "$F" | jq -r '[.["event.phase"], .["guard.hook"], .["guard.rule"]] | join(",")')"
+nl0=$(wc -l < "$F"); guard secret-guard.sh "$(toolev Read /p/proj/ok.txt)"
+check "an allowed call adds no denied line" "$nl0" "$(wc -l < "$F")"
+check "chain stays valid with denied lines" 0 "$(bash "$REPORT" --verify --dir "$D" >/dev/null 2>&1; echo $?)"
+report --dir "$D" --flags-only; check "denied calls are flagged (exit 1: a high flag)" 1 "$rc"
+case "$out" in *guard.denied*"blocked by secret-guard (rule env-file)"*) ok "report flags guard.denied for the .env block";; *) bad "guard.denied flag" "$out";; esac
+case "$out" in *"blocked by connector-guard (rule releases)"*) ok "report flags the connector denial";; *) bad "connector flag" "$out";; esac
+# opt-in: nothing is written unless audit is on
+newdir
+( unset OPEN_FACTORY_AUDIT; guard secret-guard.sh "$(toolev Read /p/proj/.env)"; check "blocked with audit off still exits 2" 2 "$grc" )
+[ -z "$(logfile)" ] && ok "no denied line unless OPEN_FACTORY_AUDIT=1" || bad "audit off wrote a line" "$(cat "$(logfile)")"
+# F1: a huge no-newline log must neither stall the guard nor the chain; the guard still exits 2 promptly
+newdir; F="$D/agent-actions-$(date -u +%Y-%m-%d).jsonl"
+head -c 30000000 /dev/zero | tr '\0' 'x' > "$F"
+t0=$SECONDS; guard secret-guard.sh "$(toolev Read /p/proj/.env)"; dt=$((SECONDS - t0))
+check "huge no-newline log: guard still exits 2" 2 "$grc"
+[ "$dt" -le 6 ] && ok "huge no-newline log: guard returns within a few seconds (${dt}s)" || bad "guard stalled on a huge log" "${dt}s"
+sleep 1; l=$(tail -n 1 "$F"); case "$l" in '{'*'"chain.broken":true'*) ok "the line after an unterminated tail is written unchained, on its own line";; *) bad "unchained after unterminated tail" "${l:0:200}";; esac
+# denied lines take part in the unchained check of the report
+newdir; hook pre "$(bashev ls)"; F=$(logfile); printf '%s\n' '{"@timestamp":"2026-01-01T00:00:00Z","event.phase":"denied","event.outcome":"denied","guard.hook":"secret-guard","guard.rule":"env-file","event.action":"Read","chain.broken":true,"note":"lock timeout; line not chained"}' >> "$F"
+report --dir "$D" --json; case "$out" in *audit.unchained_line*) ok "report flags an unchained denied line";; *) bad "unchained denied line not flagged" "$out";; esac
+# without flock: the mkdir lock keeps parallel writers on one chain
+mkdir -p "$tmp/noflock"; for b in bash cat date tail head tr cut wc mkdir rmdir chmod hostname id sha256sum shasum jq find sleep dirname od grep sed; do p=$(command -v "$b") && ln -sf "$p" "$tmp/noflock/$b"; done
+newdir; for i in 1 2 3 4 5 6; do ( printf '%s' "$(bashev "echo $i")" | PATH="$tmp/noflock" CLAUDE_PROJECT_DIR=/p/proj /bin/bash "$HOOK" pre ) & done; wait
+check "no flock: parallel writers all chained" 0 "$(bash "$REPORT" --verify --dir "$D" >/dev/null 2>&1; echo $?)"
+check "no flock: six lines" 6 "$(cat "$D"/agent-actions-*.jsonl | wc -l | tr -d ' ')"
+
+# ------------------------------------------------------------ review round: windows, older files, locks, timeouts
+day=$(date -u +%Y-%m-%d)
+vrc() { bash "$REPORT" --verify --dir "$D" >/dev/null 2>&1; echo $?; }
+# 1: an unterminated OLDER daily file does not switch chaining off for good
+newdir; hook pre "$(bashev a)"; hook pre "$(bashev b)"
+mv "$D/agent-actions-$day.jsonl" "$D/agent-actions-2020-01-01.jsonl"; printf '{"half":' >> "$D/agent-actions-2020-01-01.jsonl"
+hook pre "$(bashev c)"; hook pre "$(bashev d)"
+case "$(tail -n 1 "$D/agent-actions-$day.jsonl")" in *'"chain.broken"'*) bad "older unterminated file: chaining stays on" "unchained";; *'"chain.seq":4}') ok "older unterminated file: chaining stays on (seq continues)";; *) bad "older unterminated file: chaining stays on" "$(tail -n 1 "$D/agent-actions-$day.jsonl")";; esac
+# 2: more than 100 unchained lines, then a chained line stays verifiable; a window bigger than 64 KiB is widened
+newdir; hook pre "$(bashev a)"; F=$(logfile)
+for i in $(seq 1 130); do printf '{"x":"unchained %s","chain.broken":true,"note":"x"}\n' "$i" >> "$F"; done
+hook pre "$(bashev b)"
+case "$(tail -n 1 "$F")" in *'"chain.seq":2}') ok ">100 unchained lines: the next line is still chained";; *) bad ">100 unchained lines" "$(tail -n 1 "$F")";; esac
+newdir; hook pre "$(bashev a)"; F=$(logfile)
+pad=$(head -c 400 /dev/zero | tr '\0' x); for i in $(seq 1 400); do printf '{"pad":"%s","chain.broken":true}\n' "$pad" >> "$F"; done   # ~160 KiB without a chained line
+hook pre "$(bashev b)"
+case "$(tail -n 1 "$F")" in *'"chain.seq":2}') ok "chained line beyond 64 KiB found by the widened window";; *) bad "widened window" "$(tail -n 1 "$F" | cut -c1-200)";; esac
+# 6: a NUL as the last byte is not a newline
+newdir; hook pre "$(bashev a)"; F=$(logfile); printf '\0' >> "$F"; hook pre "$(bashev b)"
+case "$(tail -n 1 "$F")" in *'"chain.broken":true'*) ok "NUL tail: written unchained on its own line";; *) bad "NUL tail" "$(tail -n 1 "$F")";; esac
+# 8: a lock wait of 08 or 09 is decimal
+newdir; printf '%s' "$(bashev a)" | OPEN_FACTORY_AUDIT_LOCK_WAIT=08 CLAUDE_PROJECT_DIR=/p/proj bash "$HOOK" pre 2>"$tmp/e8"; check "lock wait 08: no arithmetic error" "" "$(cat "$tmp/e8")"
+check "lock wait 08: line written" 1 "$(cat "$D"/agent-actions-*.jsonl | wc -l | tr -d ' ')"
+# no flock: lock path problems, stale locks, cleanup
+nof() { printf '%s' "$1" | PATH="$tmp/noflock" CLAUDE_PROJECT_DIR=/p/proj OPEN_FACTORY_AUDIT_LOCK_WAIT="${2:-1}" /bin/bash "$HOOK" pre 2>"$tmp/nof.err"; }
+for b in kill mv cat; do p=$(command -v "$b") && ln -sf "$p" "$tmp/noflock/$b"; done; ln -sf /bin/rm "$tmp/noflock/rm"
+newdir; : > "$D/.audit.lock.d"; t0=$SECONDS; nof "$(bashev a)"; dt=$((SECONDS - t0))
+case "$(cat "$D"/agent-actions-*.jsonl)" in *'"chain.broken":true'*) ok "lock path is a file: written unchained at once";; *) bad "lock path is a file" "$(cat "$D"/agent-actions-*.jsonl)";; esac
+[ "$dt" -le 1 ] && ok "lock path is a file: no waiting" || bad "lock path is a file waited" "${dt}s"
+newdir; ln -s "$tmp" "$D/.audit.lock.d"; nof "$(bashev a)"
+case "$(cat "$D"/agent-actions-*.jsonl 2>/dev/null)" in *'"chain.broken":true'*) ok "lock path is a symlink: written unchained";; *) bad "lock path is a symlink" "$(cat "$D"/agent-actions-*.jsonl 2>/dev/null)";; esac
+newdir; mkdir "$D/.audit.lock.d"; echo 999999 > "$D/.audit.lock.d/pid"; nof "$(bashev a)"
+case "$(cat "$D"/agent-actions-*.jsonl)" in *'"chain.seq":1}') ok "lock of a dead pid is broken; line chained";; *) bad "dead-pid lock" "$(cat "$D"/agent-actions-*.jsonl)";; esac
+[ ! -e "$D/.audit.lock.d" ] && ok "lock released after the write" || bad "lock released" "$(ls -A "$D/.audit.lock.d")"
+newdir; mkdir "$D/.audit.lock.d"; echo $$ > "$D/.audit.lock.d/pid"; t0=$SECONDS; nof "$(bashev a)" 1; dt=$((SECONDS - t0))
+case "$(cat "$D"/agent-actions-*.jsonl)" in *'"chain.broken":true'*) ok "fresh lock of a live pid is respected (unchained after the wait)";; *) bad "live fresh lock" "$(cat "$D"/agent-actions-*.jsonl)";; esac
+[ -d "$D/.audit.lock.d" ] && ok "a fresh live lock is not removed" || bad "fresh lock removed" "gone"
+newdir; mkdir "$D/.audit.lock.d"; touch -d '5 minutes ago' "$D/.audit.lock.d" 2>/dev/null || touch -t 200001010000 "$D/.audit.lock.d"; nof "$(bashev a)"
+case "$(cat "$D"/agent-actions-*.jsonl)" in *'"chain.seq":1}') ok "lock older than a minute is broken; line chained";; *) bad "old lock" "$(cat "$D"/agent-actions-*.jsonl)";; esac
+# 3: a killed audit write (timeout) never changes the guard's exit 2; the guards pass a 1 s lock wait
+mkdir -p "$tmp/slowhooks"; cp "$GH"/secret-guard.sh "$GH"/connector-guard.sh "$GH"/pr-reviewer-gh-guard.sh "$tmp/slowhooks/"
+printf '#!/usr/bin/env bash\nsleep 30\n' > "$tmp/slowhooks/audit-log.sh"
+newdir; t0=$SECONDS; printf '%s' "$(toolev Read /p/proj/.env)" | CLAUDE_PROJECT_DIR=/p/proj bash "$tmp/slowhooks/secret-guard.sh" >/dev/null 2>&1; grc=$?; dt=$((SECONDS - t0))
+check "killed audit write: guard still exits 2" 2 "$grc"
+[ "$dt" -le 6 ] && ok "killed audit write: guard returns within the timeout (${dt}s)" || bad "guard waited" "${dt}s"
+printf '#!/usr/bin/env bash\necho "$OPEN_FACTORY_AUDIT_LOCK_WAIT" > "%s/lw"\n' "$tmp" > "$tmp/slowhooks/audit-log.sh"
+for g in secret-guard connector-guard pr-reviewer-gh-guard; do grep -q 'OPEN_FACTORY_AUDIT_LOCK_WAIT=1 timeout 3' "$GH/$g.sh" && ok "$g passes a 1 s lock wait" || bad "$g lock wait" "missing"; done
+printf '%s' "$(toolev Read /p/proj/.env)" | CLAUDE_PROJECT_DIR=/p/proj bash "$tmp/slowhooks/secret-guard.sh" >/dev/null 2>&1
+check "secret-guard hands LOCK_WAIT=1 to the audit hook" 1 "$(cat "$tmp/lw" 2>/dev/null)"
 
 echo; echo "audit tests: $pass passed, $fail failed"
 [ "$fail" = 0 ]

@@ -454,7 +454,7 @@ JQ_SHIM_FAIL=1 PATH="$T/shim:$PATH" run "x" --tool claude >"$T/o" 2>&1; rc=$?
 [ $rc != 0 ]; check $? "jq failure writing the record is fatal (rc $rc)"
 for f in "$T"/repo/.factory/runs/*.json; do [ -e "$f" ] && { [ -s "$f" ] && jq -e . "$f" >/dev/null 2>&1; check $? "no empty or invalid record is left"; }; done
 newrepo; STUB_MODE=hold bash -c 'cd "$1" && exec bash "$2" x --tool claude' _ "$T/repo" "$SCRIPT" >/dev/null 2>&1 & hp=$!
-sleep 3; jq -e '.outcome=="running"' "$T"/repo/.factory/runs/*.json >/dev/null; check $? "running marker is written before the tool starts"
+for _ in $(seq 1 60); do jq -e '.outcome=="running"' "$T"/repo/.factory/runs/*.json >/dev/null 2>&1 && break; sleep 0.5; done; jq -e '.outcome=="running"' "$T"/repo/.factory/runs/*.json >/dev/null; check $? "running marker is written before the tool starts"
 kill -TERM $hp 2>/dev/null; wait $hp 2>/dev/null; pkill -f "sleep 30" 2>/dev/null
 
 # dirty-tree scope: only untracked .factory/runs/, .open-factory/audit.enabled and .open-factory/audit/ are ignored

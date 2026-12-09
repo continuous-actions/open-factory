@@ -288,6 +288,24 @@ if (-not $WithRust -and -not (Test-AnyCargo $dst) -and (Test-Path -LiteralPath $
     $names = @($rows | ForEach-Object { ($_ -split "`t")[0] } | Where-Object { $_ -and $_ -cne 'custom' -and $_ -cne 'rust' -and $_ -cne 'docs' } | Sort-Object -Unique -CaseSensitive)
     if ($names.Count -gt 0) { $skipRust = $true; $otherStacks = $names -join ' ' }
   } catch { } finally { Set-Location -LiteralPath $prevLoc }
+  # a manifest with no configured tools (a bare pyproject.toml, a package.json without scripts) is still not a Rust repo (same as install.sh)
+  if (-not $skipRust) {
+    $manifestNames = @('pyproject.toml', 'setup.py', 'setup.cfg', 'package.json', 'go.mod', 'pom.xml')
+    function Find-AnyManifest([string]$dir, [int]$depth = 0) {
+      foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue)) {
+        if ($manifestNames -ccontains $f.Name -or $f.Name -clike 'requirements*.txt' -or $f.Name -clike 'build.gradle*') { return $f.Name }
+      }
+      if ($depth -ge 2) { return $null }
+      foreach ($d in @(Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue)) {
+        if (@('node_modules', 'target', '.git', '.venv') -ccontains $d.Name -or ($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
+        $hit = Find-AnyManifest $d.FullName ($depth + 1)
+        if ($hit) { return $hit }
+      }
+      return $null
+    }
+    $mf = Find-AnyManifest $dst
+    if ($mf) { $skipRust = $true; $otherStacks = $mf }
+  }
 }
 function Copy-Kit([string]$rel, [string]$outRel) {
   $from = Join-Path $src $rel

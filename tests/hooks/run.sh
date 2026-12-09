@@ -188,6 +188,13 @@ for cmd in "env FOO=1 cargo test" "env -u X npm test" "/usr/bin/env python3 -V" 
            "export FOO=1" "export PATH=\$PATH:/x" "set -euo pipefail" "set -e" "set -x" "declare -a arr" "declare -f" "npm run envcheck" "npm run env -- --help" "cargo test env" "cat .npmrc" "cat web/.npmrc" "git config user.name" "kubectl config view --minify" "cat docs/kube/config.md" "cat ~/.kube/config.example" "echo '#!/usr/bin/env bash' > x.sh"; do
   t "bash allows: $cmd" $S "$(bj "$cmd")" 0
 done
+# round-6 critics: git push that rewrites or deletes remote history is blocked, however spelled
+for cmd in "git push --force origin main" "git push origin main -f" "git push -uf origin main" "git -C . push -f" "git -c k=v push --force-with-lease" "git push origin :br" "git push origin +main" "git push --mirror" "git push --prune origin" "git push origin -d x" "sudo git push --delete origin x" "cd /p && git push -f" "git push --mirr origin" "git push --del origin main" "git push --force-w origin main" "git \"push\" -f" "git push origin \\+main" "if x; then git push -f; fi" "timeout 60 git push --force" "git -c remote.origin.mirror=true push" "git -C \"a\" push -f"; do
+  t "bash blocks history-rewriting push: $cmd" $S "$(bj "$cmd")" 2 "rewrites or deletes remote history"
+done
+for cmd in "git push" "git push -u origin claude/x" "git push origin HEAD:refs/heads/x" "git push --follow-tags" "git push --dry-run" "git commit -m 'x -f' && git push" "echo git push -f" "git -C sub push -u origin b"; do
+  t "bash allows push: $cmd" $S "$(bj "$cmd")" 0
+done
 # round-5 review: $HOME spellings and path normalisation, /proc/<pid>/environ, gcloud words split by @, credential printers
 for cmd in 'cat "$HOME"/.npmrc' 'cat ${HOME}/.npmrc' 'cat "${HOME}/.npmrc"' 'cat "$HOME/.npmrc"' 'cat ~/./.npmrc' 'cat /home/u//.npmrc' 'cat /home/u/../u/.npmrc' \
            'cat /proc/$$/environ' 'cat /proc/$PPID/environ' 'xxd "/proc/$$/environ"' 'cat ~/.config/gcloud/legacy_credentials/me@x.com/adc.json' 'ls ~/.config/gcloud'; do

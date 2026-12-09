@@ -64,16 +64,7 @@
       "Bash(mv ./.env)",
       "Bash(mv * .env)",
       "Bash(. .env)",
-      "Bash(. ./.env)",
-      "Bash(git push --force*)",
-      "Bash(git push -f*)",
-      "Bash(git push * --force*)",
-      "Bash(git push * -f)",
-      "Bash(git push * -f *)",
-      "Bash(git push --delete*)",
-      "Bash(git push * --delete*)",
-      "Bash(git push * +*)",
-      "Bash(git push -d*)"
+      "Bash(. ./.env)"
     ]
   },
   "hooks": {

@@ -41,6 +41,7 @@ user=${USER:-${USERNAME:-$(id -un 2>/dev/null)}}
 project=${CLAUDE_PROJECT_DIR:-$PWD}; project=${project//\\//}; project=${project##*/}
 case "${OPEN_FACTORY_TOOL:-}" in claude-code|codex|cursor|gemini|copilot) envtool=$OPEN_FACTORY_TOOL;; *) envtool="";; esac
 lockwait=${OPEN_FACTORY_AUDIT_LOCK_WAIT:-2}; case "$lockwait" in ''|*[!0-9]*) lockwait=2;; esac
+lockwait=$((10#$lockwait))   # 08 and 09 are not octal
 
 # Payload normalisation shared by the body hash and the main program.
 # args: tool arguments as an object (Claude tool_input; Copilot toolArgs may be a JSON string, or a bare command string).
@@ -164,23 +165,33 @@ build() {
     *) fallback "unparseable payload";;
   esac
 }
-last_chained() { # <file> -> its last chained line (one carrying chain.seq), nothing if none. Bounded: reads at most the last 64 KiB.
-  # Returns 3 when the file does not end in a newline (garbage the agent may have written): the caller then writes unchained.
-  local l r=""
+endsnl() { [ "$(tail -c 1 "$1" 2>/dev/null | wc -l | tr -d ' ')" = 1 ]; }   # last byte is a newline (a NUL or text there is not)
+last_chained() { # <file> [today] -> its last chained line (one carrying chain.seq), nothing if none. Bounded: a 64 KiB window, widened stepwise to 1 MiB.
+  # Returns 3 only for today's file (second arg "today") when it does not end in a newline (emit repairs that, and the line is written unchained);
+  # for an older file the trailing fragment is skipped. Returns 3 for today's file too when no chained line shows in the widest window of a bigger file.
+  local size w r="" t
   [ -s "$1" ] || return 0
-  [ -z "$(tail -c 1 "$1" 2>/dev/null)" ] || return 3
-  while IFS= read -r l; do case "$l" in *'"chain.seq":'*'}') r=$l;; esac; done < <(tail -c 65536 "$1" 2>/dev/null | tail -n 200)
-  printf '%s' "$r"
+  if ! endsnl "$1"; then [ "$2" != today ] || return 3; t=drop; fi
+  size=$(wc -c <"$1" 2>/dev/null | tr -d ' '); case "$size" in ''|*[!0-9]*) size=0;; esac
+  for w in 65536 1048576; do
+    # the first window line may be cut off: drop it when the file is larger than the window; drop an unterminated last fragment
+    r=$(tail -c "$w" "$1" 2>/dev/null | { if [ "$size" -gt "$w" ]; then tail -n +2; else cat; fi; } | { if [ "${t:-}" = drop ]; then sed '$d'; else cat; fi; } \
+        | grep -a '"chain.seq":.*}$' | tail -n 1)
+    if [ -n "$r" ]; then printf '%s' "$r"; return 0; fi
+    [ "$size" -gt "$w" ] || return 0   # the whole file was in the window: no chained line in it
+  done
+  [ "$2" != today ] || return 3
+  return 0
 }
 chain_state() { # sets prev and seq from the last chained line of today's file, else of the newest earlier file; 3 = give up chaining
   local last f i s rc cands=()
-  last=$(last_chained "$file"); rc=$?
+  last=$(last_chained "$file" today); rc=$?
   [ "$rc" = 0 ] || return 3
   if [ -z "$last" ]; then
     for f in "$dir"/agent-actions-*.jsonl; do
       [ -f "$f" ] && [ ! -L "$f" ] && [ "$f" != "$file" ] && [[ "$f" < "$file" ]] && cands+=("$f")
     done
-    for ((i = ${#cands[@]} - 1; i >= 0; i--)); do last=$(last_chained "${cands[i]}"); rc=$?; [ "$rc" = 0 ] || return 3; [ -n "$last" ] && break; done
+    for ((i = ${#cands[@]} - 1; i >= 0; i--)); do last=$(last_chained "${cands[i]}" older); [ -n "$last" ] && break; done
   fi
   if [ -z "$last" ]; then prev=$ZERO; seq=1; return 0; fi
   prev=$(printf '%s' "$last" | sha) || prev=unavailable
@@ -189,7 +200,7 @@ chain_state() { # sets prev and seq from the last chained line of today's file, 
   seq=$((10#$s + 1))
 }
 emit() { # <line>
-  [ ! -s "$file" ] || [ -z "$(tail -c 1 "$file" 2>/dev/null)" ] || printf '\n' >>"$file"   # never glue a line onto an unterminated one
+  [ ! -s "$file" ] || endsnl "$file" || printf '\n' >>"$file"   # never glue a line onto an unterminated one
   printf '%s\n' "$1" >>"$file" || return 1
   if [ "${OPEN_FACTORY_AUDIT_SYSLOG:-}" = 1 ] && have logger; then logger -t open-factory-audit -- "$1" 2>/dev/null || true; fi
   return 0
@@ -219,21 +230,28 @@ run_log() {
     if [ "$rc" = 9 ]; then append_unchained; rc=$?; fi
     return "$rc"
   else   # no flock: a mkdir lock, so the denied and pre writers do not both read the same chain state
-    local ld="$dir/.audit.lock.d" tries=$((lockwait * 10)) n=0
-    [ ! -L "$ld" ] || { warn "refusing to write: $ld is a symlink (agent not blocked)"; return 0; }
+    local ld="$dir/.audit.lock.d" tries=$((lockwait * 10)) n=0 p old
+    if [ -L "$ld" ] || { [ -e "$ld" ] && [ ! -d "$ld" ]; }; then warn "$ld is a symlink or not a directory; writing unchained (agent not blocked)"; append_unchained "lock path unusable; line not chained"; return $?; fi
     until mkdir "$ld" 2>/dev/null; do
       n=$((n + 1))
-      if [ "$n" -gt "$tries" ]; then
-        # a lock older than a minute is stale (a writer died): drop it for next time; this line goes in unchained
-        [ -z "$(find "$ld" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$ld" 2>/dev/null
-        append_unchained; return $?
-      fi
+      # stale: its owner pid is dead, or it is older than a minute. Break it by an atomic rename to a unique name, never by rmdir of a lock that may be fresh.
+      p=$(cat "$ld/pid" 2>/dev/null); old=""
+      case "$p" in ''|*[!0-9]*) p="";; esac
+      if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then old=1
+      elif [ -n "$(find "$ld" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then old=1; fi
+      if [ -n "$old" ] && [ ! -L "$ld" ] && mv "$ld" "$ld.stale.$$.$n" 2>/dev/null; then rm -f "$ld.stale.$$.$n/pid" 2>/dev/null; rmdir "$ld.stale.$$.$n" 2>/dev/null; continue; fi
+      if [ "$n" -gt "$tries" ]; then append_unchained; return $?; fi
       sleep 0.1 2>/dev/null || sleep 1
     done
+    LOCKD=$ld
+    trap 'release_lock' EXIT; trap 'exit 0' HUP INT TERM
+    printf '%s\n' "$$" >"$ld/pid" 2>/dev/null
     append; rc=$?
-    rmdir "$ld" 2>/dev/null
+    release_lock; trap - EXIT HUP INT TERM
     return "$rc"
   fi
 }
+LOCKD=""
+release_lock() { [ -z "$LOCKD" ] || { rm -f "$LOCKD/pid" 2>/dev/null; rmdir "$LOCKD" 2>/dev/null; LOCKD=""; }; }
 run_log || warn "could not write audit line to $dir (agent not blocked)"
 exit 0

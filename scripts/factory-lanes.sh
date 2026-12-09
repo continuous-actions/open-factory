@@ -966,7 +966,8 @@ pin_and_tier() { # target-tip
     # the run's base..tip diff is empty; the higher tier wins and its reason is kept
     if [ "${LBASES[$i]}" != "$tb" ]; then
       gate_tier "${LBASES[$i]}" "${TIPS[$i]}"
-      if [ "${GATE_TIER#T}" -gt "${TIERS[$i]#T}" ]; then TIERS[$i]=$GATE_TIER; REVIEWS[$i]=$GATE_REVIEW; T3WHY[$i]=$GATE_T3WHY; fi
+      if [ "${GATE_TIER#T}" -gt "${TIERS[$i]#T}" ]; then TIERS[$i]=$GATE_TIER; REVIEWS[$i]=$GATE_REVIEW; T3WHY[$i]=$GATE_T3WHY
+      elif [ "$GATE_TIER" = T3 ] && [ "${TIERS[$i]}" = T3 ] && [ -z "${T3WHY[$i]}" ]; then T3WHY[$i]=$GATE_T3WHY; fi   # both T3: keep a non-empty reason
     fi
   done
 }
@@ -1270,6 +1271,7 @@ cmd_publish() {
   for i in "${!SEL[@]}"; do
     checks[$i]=""; logs[$i]=""
     [ "${TIPS[$i]}" != "$base" ] || continue
+    ! is_ancestor "${TIPS[$i]}" "$ptip" || continue   # already contained in the target: nothing to publish
     if [ "$dry" -eq 1 ]; then GATE_CHECK="not run (dry run)"; else gate_checks "${SEL[$i]}" "${LBASES[$i]}" "${TIPS[$i]}" || true; fi
     checks[$i]=$GATE_CHECK; logs[$i]=$GATE_LOG
   done
@@ -1277,6 +1279,7 @@ cmd_publish() {
   for i in "${!SEL[@]}"; do
     lane=${SEL[$i]}; sha=${TIPS[$i]}; br="factory/$run/$lane"
     if [ "$sha" = "$base" ]; then echo "skip $lane (no commits beyond the base)"; continue; fi
+    if is_ancestor "$sha" "$ptip"; then echo "skip $lane (already contained in $basebr)"; continue; fi
     GATE_CHECK=${checks[$i]}; GATE_TIER=${TIERS[$i]}; GATE_REVIEW=${REVIEWS[$i]}
     title=$(lane_title "$lane")
     body="Lane \`$lane\` of factory-lanes run $run (plan \`${plan:-?}\`), opened as a draft by scripts/factory-lanes.sh publish.

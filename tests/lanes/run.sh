@@ -1261,6 +1261,17 @@ expect_ok "d6 publish --dry-run with a .NPMRC" lc "$R" publish --dry-run
 grep -q 'gate setup derivation skipped: lane a changed a/.NPMRC' "$T/out" && ! grep -q 'gate setup:' "$T/out" && ok "a differently-cased .NPMRC stops the derived gate setup" || bad "case-insensitive install files" "$(tr '\n' '|' <"$T/out")"
 lc "$R" clean --force >/dev/null 2>&1
 
+# publish skips a lane whose tip is already contained in the target (like merge does)
+R=$(newrepo pc); git init -q --bare "$T/pc-origin.git"; git -C "$R" remote add origin https://github.com/acme/pc.git
+git -C "$R" config "url.$T/pc-origin.git.insteadOf" https://github.com/acme/pc.git
+expect_ok "start pc" lc "$R" start --tasks "$T/ptasks" "$(m pc $'p: a/\nq: b/')"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+echo 2 > "$R/.factory/lanes/q/b/y.txt"; git -C "$R/.factory/lanes/q" commit -qam q
+git -C "$R" branch tgt "$(branch_of "$R" p)"   # a target that already holds lane p's tip
+PATH="$T/ghbin:$PATH" GH_REC="$T/ghrec" lc "$R" publish --dry-run --base tgt >"$T/out" 2>&1
+grep -q '^skip p (already contained in tgt)' "$T/out" && grep -q '^lane q:' "$T/out" && ! grep -q '^lane p:' "$T/out" && ok "publish skips a lane already contained in the target" || bad "publish skip contained" "$(tr '\n' '|' <"$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+
 # init: flat project warning
 R=$(newrepo fl); rm -rf "$R/a" "$R/b" "$R/dir with space"; git -C "$R" add -A; git -C "$R" commit -qm flat -q; mkdir -p "$R/src"; echo x > "$R/src/m.txt"; git -C "$R" add -A; git -C "$R" commit -qm src -q
 lc "$R" init "$T/fl.lanes" >"$T/out" 2>&1

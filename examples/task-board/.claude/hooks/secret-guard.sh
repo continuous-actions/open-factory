@@ -18,8 +18,8 @@ audit_denied() {
   [ "${OPEN_FACTORY_AUDIT:-}" = 1 ] || [ -e "${CLAUDE_PROJECT_DIR:-$PWD}/.open-factory/audit.enabled" ] || return 0
   d=$(dirname -- "${BASH_SOURCE[0]}"); [ -f "$d/audit-log.sh" ] || return 0
   # never wait on the audit write: bounded by timeout when there is one, else detached; all fds redirected, exit code stays 2
-  if command -v timeout >/dev/null 2>&1; then printf '%s' "$in" | timeout 3 bash "$d/audit-log.sh" denied secret-guard "${rule:-unclassified}" >/dev/null 2>&1 || true
-  else ( printf '%s' "$in" | bash "$d/audit-log.sh" denied secret-guard "${rule:-unclassified}" >/dev/null 2>&1 & ) >/dev/null 2>&1 || true; fi
+  if command -v timeout >/dev/null 2>&1; then printf '%s' "$in" | OPEN_FACTORY_AUDIT_LOCK_WAIT=1 timeout 3 bash "$d/audit-log.sh" denied secret-guard "${rule:-unclassified}" >/dev/null 2>&1 || true
+  else ( printf '%s' "$in" | OPEN_FACTORY_AUDIT_LOCK_WAIT=1 bash "$d/audit-log.sh" denied secret-guard "${rule:-unclassified}" >/dev/null 2>&1 & ) >/dev/null 2>&1 || true; fi
 }
 trap audit_denied EXIT
 f=$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // .tool_input.path // empty')

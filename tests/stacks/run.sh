@@ -367,6 +367,9 @@ out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-override-rc 
 p=$(newproj kb); mkdir "$p/scripts"; printf '#!/bin/bash\necho docs-ran >> "%s/docslog"\n' "$tmp" > "$p/scripts/factory-docs.sh"; echo '# KB' > "$p/README.md"
 out=$(cd "$p" && stack --list); eq kb-list "$out" "$(printf 'docs\tdocs-links\tbash scripts/factory-docs.sh')"
 (cd "$p" && stack --run >/dev/null 2>&1); eq kb-run $? 0; has kb-ran "$(cat "$tmp/docslog")" docs-ran
+# the kit's own installed .py scripts must not hide the markdown-only repo
+p=$(newproj kbkit); mkdir "$p/scripts"; echo 1 > "$p/scripts/factory-docs.sh"; echo 1 > "$p/scripts/factory-memory.py"; echo '# KB' > "$p/README.md"
+out=$(cd "$p" && stack --list); eq kb-kit-scripts "$out" "$(printf 'docs\tdocs-links\tbash scripts/factory-docs.sh')"
 echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; case "$(cd "$p" && stack --list)" in *docs-links*) bad kb-with-node;; *) ok;; esac
 rm "$p/package.json"; mkdir -p "$p/a/b/c/d"; echo '{}' > "$p/a/b/c/d/package.json"; eq kb-deep-manifest "$(cd "$p" && stack --list)" ""
 rm -r "$p/a"; echo x > "$p/tool.rb"; touch "$p/Cargo.toml"; eq kb-cargo-norust "$(cd "$p" && stack --list --no-rust)" ""; rm "$p/Cargo.toml"; eq kb-ruby "$(cd "$p" && stack --list)" ""; rm "$p/tool.rb"

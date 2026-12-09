@@ -214,7 +214,7 @@ def analyse(recs):
     checks, reviews, blocked = {}, {}, {}
     use = {"reviewers_started": 0, "tokens_total": 0.0, "tokens_reported_runs": 0,
            "cost_usd_total": 0.0, "cost_reported_runs": 0}
-    pat = {"unverified": {}, "blocked": {}, "rejected": {}}  # kind -> key -> {"runs", "label", "orig"}
+    pat = {"unverified": {}, "blocked": {}, "rejected": {}, "harness": {}}  # kind -> key -> {"runs", "label", "orig"}
     n = 0
 
     def note(kind, key, label, fname, origs):
@@ -233,6 +233,11 @@ def analyse(recs):
             k = gkey(bo)
             blocked.setdefault(k, set()).add(fname)
             note("blocked", k, k, fname, [bo])
+        for hp in as_list(rec.get("harness_problems"))[:20]:
+            ht = text(hp)
+            hk = gkey(ht) if ht else ""
+            if hk:
+                note("harness", hk, hk, fname, [ht])
         seen_res, seen_why = set(), set()
         for c in as_list(rec.get("checks")):
             if not isinstance(c, dict):
@@ -351,7 +356,7 @@ def lesson_ids(d):
 
 
 KIND_TEXT = {"unverified": "check %s unverified: %s", "blocked": "blocked on: %s",
-             "rejected": "review finding rejected: %s"}
+             "rejected": "review finding rejected: %s", "harness": "harness problem reported by the agent: %s"}
 
 
 def proposal_body(kind, label):
@@ -384,7 +389,7 @@ def build_lesson(fm, p, today):
 def suggestions(pat, existing, fm, store, today):
     """Return (proposals, skipped [(id, reason)], suppressed count, evidence names skipped)."""
     cands, skipped, suppressed, bad_names = [], [], 0, 0
-    for kind in ("unverified", "blocked", "rejected"):
+    for kind in ("unverified", "blocked", "rejected", "harness"):
         for key, e in pat[kind].items():
             if len(e["runs"]) < MIN_RUNS:
                 continue

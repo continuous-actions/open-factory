@@ -106,7 +106,7 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/factory-run.XXXXXX") || die "mktemp failed"
 chmod 700 "$TMP" || die "cannot chmod scratch dir"
 TMP=$(cd "$TMP" && pwd -P)
 case "$TMP/" in "$ROOT"/*) rm -rf "$TMP"; die "TMPDIR is inside the repository; set TMPDIR outside it";; esac
-GRP_PID=""; WD=""; LOCK_HELD=0; LOCKD=""
+WD=""; LOCK_HELD=0; LOCKD=""
 cleanup() {
   # remove the tree lock only if this process owns it (a refused run must never delete the holder's lock)
   if [ "$LOCK_HELD" = 1 ] && [ -n "$LOCKD" ] && [ "$(head -n1 "$LOCKD/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$LOCKD"; fi
@@ -246,7 +246,7 @@ case "$BRANCH" in ''|-*|*[!A-Za-z0-9._/-]*) die "branch name '$BRANCH' has chara
 if [ "$PLAN_FIRST" = 1 ]; then PHASE=plan; else PHASE=run; fi
 # Push is allowed to exactly this branch and nothing else (no * so no flags, no extra refspecs). Real enforcement is
 # branch protection on the remote plus the main-sha check below, not this list and not the prompt.
-CLAUDE_GIT="Bash(git add -A),Bash(git add .),Bash(git commit -m *),Bash(git push origin HEAD:refs/heads/$BRANCH),Bash(gh pr create --draft --fill),Bash(gh pr view *),Bash(gh pr checks *)"
+CLAUDE_GIT="Bash(git add -u),Bash(git add -- *),Bash(git commit -m *),Bash(git push origin HEAD:refs/heads/$BRANCH),Bash(gh pr create --draft --fill),Bash(gh pr view *),Bash(gh pr checks *)"
 # exact cargo commands (the ones factory-check.sh runs); no wildcard, so no extra flags such as --manifest-path or --target-dir.
 # Always present when Cargo.toml is committed at HEAD, independent of the default branch's scripts (as before factory-allowlist.sh).
 CLAUDE_CARGO_LIST="cargo fmt --all -- --check|cargo clippy --workspace --all-targets -- -D warnings|cargo test --workspace|cargo check --workspace"
@@ -525,19 +525,19 @@ USAGE_NONE='{"tokens":null,"cost_usd":null,"turns":null,"note":"usage not report
 DOCS="Per-task cost: claude reports total_cost_usd in its JSON result (recorded here); codex reports tokens but not cost (codex exec --json), gemini and cursor-agent report neither to this runner (cursor tokens only if its json carries them), so use the vendor dashboard or usage export for the run window. See docs/factory-run.md."
 START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 OUTCOME=running; STATUS=blocked; BLOCKED="run in progress, or the runner was killed without cleanup"; END=""; RC=null; TIMED=0
-USAGE=$USAGE_NONE; USAGES=$PRIOR_USAGES; PLAN_JSON=$PLAN_OLD
+USAGE=$USAGE_NONE; USAGES=$PRIOR_USAGES; PLAN_JSON=$PLAN_OLD; HARNESS='[]'
 MAINJSON='{"unchanged":null,"default_branch":null,"remote":"not checked"}'
 emit_record() {
   local rec
   rec=$(jq -n --arg goal "$GOAL" --arg status "$STATUS" --arg blocked "$BLOCKED" --arg outcome "$OUTCOME" --arg id "$ID" --arg tool "$TOOL" \
     --arg branch "$BRANCH" --arg head "$HEAD_SHA" --arg start "$START" --arg end "$END" --argjson rc "$RC" --argjson turns "$TURNS" --arg usd "$USD" --argjson min "$MIN" \
     --argjson secs "$SECS" --argjson usage "$USAGE" --argjson usages "$USAGES" --arg docs "$DOCS" --arg phase "$PHASE" --argjson plan "$PLAN_JSON" \
-    --argjson timed "$TIMED" --argjson enforced "$ENFORCED" --argjson main "$MAINJSON" --argjson pid "$$" \
+    --argjson hp "$HARNESS" --argjson timed "$TIMED" --argjson enforced "$ENFORCED" --argjson main "$MAINJSON" --argjson pid "$$" \
     '{id:$id, runner_pid:$pid, goal:$goal, status:$status, outcome:$outcome, phase:$phase, tool:$tool, branch:$branch, head_sha:$head, started:$start,
       ended:(if $end=="" then null else $end end), exit_code:$rc, timed_out:($timed==1),
       caps:{max_turns:$turns, max_budget_usd:($usd|tonumber), timeout_min:$min, timeout_seconds:$secs, enforced:$enforced, timeout_enforced:true},
       main_sha_unchanged:$main.unchanged, default_branch_moved:$main.default_branch_moved, main_check:$main,
-      acceptance:[], checks:[], reviews:[], plan:$plan, usage:$usage, usage_passes:$usages, docs:$docs}
+      acceptance:[], checks:[], reviews:[], harness_problems:$hp, plan:$plan, usage:$usage, usage_passes:$usages, docs:$docs}
      + (if $blocked != "" then {blocked_on:$blocked} else {} end)') || die "jq failed building the run record; not writing it (an earlier running marker, if any, is left as is)"
   [ -n "$rec" ] && printf '%s' "$rec" | jq -e 'type=="object" and has("id")' >/dev/null 2>&1 || die "run record came out empty or invalid; not writing it"
   printf '%s\n' "$rec" | safe_write "$RUNS/$ID.json" || die "cannot write the run record"
@@ -677,6 +677,26 @@ elif [ "$RC" != 0 ]; then
   USAGE='{"tokens":null,"cost_usd":null,"turns":null,"note":"tool failed before producing usage output; usage unknown"}'
 fi
 USAGES=$(printf '%s' "$PRIOR_USAGES" | jq -c --argjson u "$USAGE" --arg p "$PHASE" '. + [$u + {phase:$p}]')
+
+# ---- the agent's final report: kept next to the record (run pass only), and its "Harness problems" section copied into the
+# record as data (capped lines) so factory-insights.py can mine recurring harness faults. The report is untrusted agent text.
+HARNESS='[]'
+if [ "$PHASE" != plan ] && [ -n "$RESULT_TXT" ]; then
+  # best-effort redaction of well-known token shapes; the report is still untrusted text, keep it out of commits
+  printf '%s\n' "$RESULT_TXT" | head -c 20000 | sed -E 's/(gh[pousr]_|github_pat_|sk-ant-|sk-|AKIA|xox[abp]-)[A-Za-z0-9_-]+/[redacted]/g' | safe_write "$RUNS/$ID.report.md"
+  HARNESS=$(printf '%s\n' "$RESULT_TXT" | jq -Rsc '
+    [split("\n")[] | rtrimstr("\r")] as $l
+    | (reduce range(0; $l|length) as $i ({on:false, out:[]};
+        ($l[$i]) as $x
+        | if ($x | test("^[#*_ \\t]*harness problems"; "i")) then .on = true
+          elif (.on | not) then .
+          elif ($x | test("^[ \\t]*([-*]|[0-9]+[.)])[ \\t]+[^ \\t]")) then
+            ($x | sub("^[ \\t]*([-*]|[0-9]+[.)])[ \\t]+"; "")) as $t
+            | if ($t | test("^[ \\t]*(none|n/?a|nothing|no problems?)[ .!]*$"; "i")) then . else .out += [$t | .[0:300]] end
+          elif ($x | test("^[ \\t]*$")) then .
+          else .on = false end) | .out[0:20])' 2>/dev/null) || HARNESS='[]'
+  printf '%s' "$HARNESS" | jq -e 'type=="array"' >/dev/null 2>&1 || HARNESS='[]'
+fi
 
 OUTCOME=completed; STATUS=built; BLOCKED=""
 if [ "$INTR" = 1 ]; then OUTCOME=interrupted; STATUS=blocked; BLOCKED="runner received SIG$SIGN; the tool's process group was killed"

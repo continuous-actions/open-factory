@@ -4,6 +4,10 @@
 # cat "$HOME"/.npmrc, cat /proc/$$/environ), for whole-environment dumps (env, printenv, export -p, bare declare) and for
 # credential printers (gh auth token, gcloud auth print-access-token, kubectl config view --raw); other variables, globs and
 # scripts can still bypass it, so use a sandbox for untrusted runs. Paths are normalised (//, /./, ..) before matching.
+# Also: Edit/Write/MultiEdit/NotebookEdit of the kit's own safety files (.claude/settings*.json, .claude/hooks/*) is blocked unless
+# OPEN_FACTORY_KIT_MAINTENANCE=1 is set in the environment Claude Code runs in; Read/Edit/Write of private-key files
+# (*.pem *.key *.p12 *.pfx *.jks *.keystore) is blocked; Bash globs that can match .env (cat .e*) and cheap obfuscation
+# (cat $(echo .e)nv, python -c 'open(".en"+"v")') are blocked on reading verbs.
 command -v jq >/dev/null || { echo "Blocked: open-factory secret guard requires jq." >&2; exit 2; }
 in=$(cat)
 f=$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // .tool_input.path // empty')
@@ -67,7 +71,35 @@ check_path() {
   esac
 }
 home_lc=$(printf '%s' "${HOME:-/nonexistent-home}" | tr '[:upper:]' '[:lower:]'); home_lc=${home_lc%/}
+# kit_guard <path>: the kit's own safety files (.claude/settings.json, settings.local.json, hooks/*) are not edited through a tool call
+# by the agent (AGENTS.md: do not change hooks or safety configuration to get past a block). Kit maintainers set
+# OPEN_FACTORY_KIT_MAINTENANCE=1 when starting Claude Code. Installers and git are shell commands, not tool calls, so unaffected.
+kit_guard() {
+  local lc np
+  [ "${OPEN_FACTORY_KIT_MAINTENANCE:-}" = 1 ] && return 0
+  lc=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]'); norm_path "$lc"; lc=$np
+  case "$lc" in
+    */.claude/settings.json|.claude/settings.json|*/.claude/settings.local.json|.claude/settings.local.json|*/.claude/hooks/*|.claude/hooks/*)
+      echo "Blocked: $1 is one of the kit's own safety files (.claude/settings*.json, .claude/hooks/*); agents must not edit hooks or permissions. The user changes them, or kit maintainers start Claude Code with OPEN_FACTORY_KIT_MAINTENANCE=1." >&2; exit 2;;
+  esac
+}
+# key_guard <path>: private-key containers are off-limits to Read/Edit/Write (public keys, *.pub, and *.example/*.sample/*.template pass)
+key_guard() {
+  local lc
+  lc=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case "${lc##*/}" in
+    *.pem|*.key|*.p12|*.pfx|*.jks|*.keystore)
+      echo "Blocked: ${lc##*/} looks like a private key or keystore and is off-limits unless the user explicitly authorizes. Use a *.example placeholder, or reference the key by path from config." >&2; exit 2;;
+  esac
+}
 check_path "$f"
+tool=$(printf '%s' "$in" | jq -r '.tool_name // .toolName // empty' | tr '[:upper:]' '[:lower:]')
+if [ -n "$f" ]; then
+  case "$tool" in bash|shell|"") ;; *) key_guard "$f";; esac
+  edits=0
+  case "$tool" in *edit*|*write*|*patch*|*replace*) edits=1;; "") printf '%s' "$in" | jq -e '.tool_input | (has("content") or has("new_string") or has("new_source") or has("edits"))' >/dev/null 2>&1 && edits=1;; esac
+  [ "$edits" = 1 ] && kit_guard "$f"
+fi
 # Grep's glob names files too: a glob aimed at .env or a key must not slip past the path check.
 g=$(printf '%s' "$in" | jq -r '.tool_input.glob // empty' | tr '[:upper:]' '[:lower:]'); g=${g//\\//}
 if [ -n "$g" ]; then
@@ -101,7 +133,7 @@ fi
 # A symlink must not smuggle a secret path past the name check: judge the resolved target too.
 if [ -n "$f" ]; then   # always resolve: a symlinked directory (~/.aws -> elsewhere) hides the name too
   tgt=$(readlink -f "$f" 2>/dev/null || realpath "$f" 2>/dev/null || true)   # no-op on old macOS lacking both
-  [ -n "$tgt" ] && [ "$tgt" != "$f" ] && check_path "${tgt//\\//}"
+  [ -n "$tgt" ] && [ "$tgt" != "$f" ] && { check_path "${tgt//\\//}"; case "$tool" in bash|shell|"") ;; *) key_guard "${tgt//\\//}";; esac; [ "${edits:-0}" = 1 ] && kit_guard "${tgt//\\//}"; }
 fi
 # env_dump <command>: block commands that print the whole environment (env, printenv, export -p, declare -x, bare declare,
 # typeset or set, npm/yarn run env) or a secret-named variable (printenv GITHUB_TOKEN), and commands whose job is to print
@@ -115,6 +147,7 @@ fi
 env_dump() {
   local seg w a only_dash args rest
   while IFS= read -r seg; do
+    case "$seg" in *"$ph"*) ;; *) continue;; esac   # only words glued to an expansion matter here
     set -f; set -- $seg; set +f
     while [ $# -gt 0 ]; do   # skip assignments and wrappers: FOO=1 sudo command env
       case "$1" in *=*|sudo|command|builtin|exec|nohup|time|'$'|'{'|'!') shift;; *) break;; esac
@@ -154,6 +187,79 @@ EOF
 }
 tok_print() { # tok_print <what>: block a command that prints a credential
   echo "Blocked: $1 prints a credential into the transcript. Let the tool use it directly (gh, gcloud and kubectl authenticate themselves), or check it works without printing it (gh auth status). If the command only mentions it in text (a PR body or commit message), write the text to a file and pass it with gh pr create --body-file or git commit -F." >&2; exit 2
+}
+# glob_guard <command>: Bash best-effort for what the word scan cannot see. Per simple command (split on ; & | ( ) ` and newlines,
+# after $(..) ${..} $VAR are replaced by a placeholder):
+#  - a reading/copying command (cat head tail grep rg cp mv source . ...) or a < > redirect whose UNQUOTED word is a glob that can
+#    match .env (.e* .en? .e?v .[e]nv .*) is blocked; quoted words are not globs, so grep ".*" f passes. ls, find, echo are not reading verbs.
+#  - the same commands with a word glued to an expansion whose literal part is a fragment of .env (cat $(echo .e)nv, cat .e$x) are blocked.
+#  - python/node/ruby/perl/php snippets (-c -e -r) that split ".env" with quotes, + or spaces (open(".en"+"v")) are blocked.
+# Not covered: brace expansion (.{e,x}nv), variables holding the whole name, scripts in files or heredocs, eval, base64 and the like.
+glob_guard() {
+  local ph c c2 seg w t prev red n b t2 verbs=" cat tac less more head tail nl od xxd hexdump strings base64 grep egrep fgrep rg ag cp mv source . bat sort uniq cut paste awk sed diff jq "
+  ph=$(printf '\001')
+  c=$(printf '%s\n' "$1" | sed -E -e 's/""//g' -e "s/''//g" -e 's/\$\([^()]*\)/'"$ph"'/g' -e 's/\$\([^()]*\)/'"$ph"'/g' -e 's/`[^`]*`/'"$ph"'/g' \
+    -e 's/\$\{[^}]*\}/'"$ph"'/g' -e 's/\$[A-Za-z_][A-Za-z0-9_]*/'"$ph"'/g')
+  if printf '%s\n' "$1" | grep -Eq '(^|[^A-Za-z0-9_./-])(python[0-9.]*|node|nodejs|ruby|perl|php|deno|bun)[[:space:]]+([^|;&]*[[:space:]])?-[A-Za-z]*[cepr]([[:space:]=]|$)' &&
+     printf '%s\n' "$1" | grep -Eiq "\\.['\"+ ]+e['\"+ ]*n['\"+ ]*v([^A-Za-z0-9_]|\$)|\\.['\"+ ]*e['\"+ ]+n['\"+ ]*v([^A-Za-z0-9_]|\$)|\\.['\"+ ]*e['\"+ ]*n['\"+ ]+v([^A-Za-z0-9_]|\$)"; then
+    echo "Blocked: this interpreter snippet builds the name .env from pieces; .env files are off-limits (the user must handle .env themselves)." >&2; exit 2
+  fi
+  c2=$(printf '%s\n' "$c" | sed -E -e 's/"[^"]*"/Q/g' -e "s/'[^']*'/Q/g")
+  while IFS= read -r seg; do
+    set -f; set -- $seg; set +f
+    while [ $# -gt 0 ]; do
+      case "$1" in *=*|sudo|command|builtin|exec|nohup|time|env|'$'|'{'|'!') shift;; *) break;; esac
+    done
+    [ $# -gt 0 ] || continue
+    w=${1##*/}; w=$(printf '%s' "$w" | tr '[:upper:]' '[:lower:]'); shift
+    case "$verbs" in *" $w "*) red=0;; *) red=1;; esac   # red=1: only redirect targets are judged
+    prev=""
+    for t in "$@"; do
+      isred=0
+      case "$prev" in '<'|'>'|'>>'|'<<<'|'>|') isred=1;; esac
+      case "$t" in [0-9\<\>\&]*[\<\>]*) isred=1;; esac
+      prev=$t
+      t=${t##*[<>&|]}
+      [ "$red" = 1 ] && [ "$isred" = 0 ] && continue
+      case "$t" in *"$ph"*)
+        t2=${t//"$ph"/}; t2=${t2//[\"\']/}
+        if [ -n "$t2" ] && [ "$t2" != "$t" ]; then case ".env" in *"$t2"*) echo "Blocked: a command word is built from an expansion plus a fragment of .env ($t); .env files are off-limits (the user must handle .env themselves)." >&2; exit 2;; esac; fi;;
+      esac
+    done
+    # glob words come from c2 (quoted strings removed), judged on the same segment index below
+  done <<EOF
+$(printf '%s\n' "$c" | tr ';&|()`' '\n\n\n\n\n\n')
+EOF
+  while IFS= read -r seg; do
+    case "$seg" in *\**|*\?*|*\[*) ;; *) continue;; esac   # no glob character, nothing to judge
+    set -f; set -- $seg
+    while [ $# -gt 0 ]; do
+      case "$1" in *=*|sudo|command|builtin|exec|nohup|time|env|'$'|'{'|'!') shift;; *) break;; esac
+    done
+    [ $# -gt 0 ] || { set +f; continue; }
+    w=${1##*/}; w=$(printf '%s' "$w" | tr '[:upper:]' '[:lower:]'); shift
+    case "$verbs" in *" $w "*) red=0;; *) red=1;; esac
+    prev=""
+    for t in "$@"; do
+      isred=0
+      case "$prev" in '<'|'>'|'>>'|'<<<'|'>|') isred=1;; esac
+      case "$t" in [0-9\<\>\&]*[\<\>]*) isred=1;; esac
+      prev=$t
+      t=${t##*[<>&|]}
+      [ "$red" = 1 ] && [ "$isred" = 0 ] && continue
+      b=${t##*/}
+      case "$b" in *[\*\?\[]*) ;; *) continue;; esac
+      case "$b" in .*|\[.\]*) ;; *) continue;; esac
+      case "$b" in *\"*|*\'*|*\\*|*"$ph"*|*Q*) continue;; esac
+      for n in .env .env.local .env.production .envrc; do
+        # shellcheck disable=SC2254  # $b is deliberately a pattern here
+        case "$n" in $b) set +f; echo "Blocked: the glob $t can expand to $n; .env files are off-limits (the user must handle .env themselves). Name the file you need explicitly." >&2; exit 2;; esac
+      done
+    done
+    set +f
+  done <<EOF
+$(printf '%s\n' "$c2" | tr ';&|()`' '\n\n\n\n\n\n')
+EOF
 }
 # push_guard <command>: block history-rewriting or remote-deleting pushes: --force, --force-with-lease, --mirror, --prune,
 # --delete / -d, a short-flag cluster holding f or d (-f, -uf), a +refspec or an empty-source :ref (delete). Judged per simple
@@ -210,7 +316,7 @@ if [ -n "$cmd" ]; then
   # {.env,x}), lower-case once, map \ to /, drop trailing / and . so ".env\" and ".env/" still name .env.
   # A credential path behind $HOME / ${HOME} / "$HOME" is judged as ~/...; /proc/<anything>/environ ($$, $PPID) is blocked
   # whole, since $ splits the word.
-  hcmd=$(printf '%s\n' "$cmd" | sed -E -e 's/"\$\{HOME\}"/~/g' -e 's/"\$HOME"/~/g' -e 's/\$\{HOME\}/~/g' -e 's/\$HOME([^A-Za-z0-9_]|$)/~\1/g')
+  hcmd=$(printf '%s\n' "$cmd" | sed -E -e 's/""//g' -e "s/''//g" -e 's/"\$\{HOME\}"/~/g' -e 's/"\$HOME"/~/g' -e 's/\$\{HOME\}/~/g' -e 's/\$HOME([^A-Za-z0-9_]|$)/~\1/g')
   if printf '%s\n' "$cmd" | grep -Eq '/proc/[^[:space:];&|<>()]*/environ([^A-Za-z0-9_.-]|$)'; then
     echo "Blocked: /proc/*/environ holds a process's environment (tokens, keys) and is off-limits." >&2; exit 2
   fi
@@ -223,6 +329,7 @@ if [ -n "$cmd" ]; then
     case "${w##*/}" in .env\**|.env\?*|.env\[*|.env~*) echo "Blocked: .env files are off-limits (glob or backup name)." >&2; exit 2;; esac
   done
   set +f
+  glob_guard "$cmd"
   env_dump "$cmd"
   push_guard "$cmd"
 fi

@@ -285,6 +285,28 @@ long=$(for i in $(seq 1 1500); do printf 'echo line %s foo bar baz\n' "$i"; done
 t0=$(date +%s); run $S "$(bj "$long")"; t1=$(date +%s)
 if [ $((t1 - t0)) -le 3 ] && [ "$rc" = 0 ]; then ok "bash scan stays fast on a 1500-line command"; else bad "bash scan speed" "$((t1 - t0))s rc=$rc"; fi
 t "bash mention hint on block" $S "$(bj 'cat .env')" 2 "git commit -F"
+# secret-guard: globs and obfuscation on reading verbs, kit safety files, private-key files
+for cmd in 'cat .e*' 'cat .en?' 'cat .e?v' 'cat .[e]nv' 'cat ./.e*' 'head -n 3 .e*' 'grep K .e*' 'cp .e* /tmp/x' 'source .e*' 'cat < .e*' 'cat $(echo .e)nv' 'cat .e$x' 'cat .en""v' "python3 -c 'open(\".en\"+\"v\")'" "node -e \"require('fs').readFileSync('.e'+'nv')\"" "perl -e 'open F, \".\".\"env\"'"; do
+  t "bash blocks glob/obfuscation: $cmd" $S "$(bj "$cmd")" 2 "off-limits|\.env"
+done
+for cmd in 'ls .e*' 'find . -name .e*' 'echo .e*' 'grep ".*" f.txt' 'cat .eslintrc*' 'cat *.md' 'cat $dir/x.txt' 'head -n$N f' 'git commit -m "mention .e* glob"' "node -e \"console.log(process.env.FOO)\"" "python3 -c 'import os; print(os.environ[\"A\"])'" "python3 -c 'print(1)'"; do
+  t "bash allows: $cmd" $S "$(bj "$cmd")" 0
+done
+kj() { printf '{"tool_name":"%s","tool_input":{"file_path":"%s","content":"x"}}' "$1" "$2"; }
+for p in /p/.claude/settings.json /p/.claude/settings.local.json /p/.claude/hooks/secret-guard.sh .claude/hooks/new.sh /p/examples/x/.claude/hooks/a.sh "/p/./.claude//hooks/a.sh"; do
+  for tn in Edit Write MultiEdit NotebookEdit; do t "kit file $p blocked for $tn" $S "$(kj $tn "$p")" 2 "OPEN_FACTORY_KIT_MAINTENANCE"; done
+done
+t "kit file Read allowed" $S "$(kj Read /p/.claude/settings.json)" 0
+t "kit file escape env allows Edit" $S "$(kj Edit /p/.claude/hooks/secret-guard.sh)" 0 "" OPEN_FACTORY_KIT_MAINTENANCE=1
+t "kit-adjacent file allowed" $S "$(kj Write /p/.claude/skills/x/SKILL.md)" 0
+t "kit-adjacent settings-like file allowed" $S "$(kj Write /p/docs/.claude/settings.json.md)" 0
+for p in /p/orders/secrets/key.pem /p/server.key /p/a.p12 /p/a.pfx /p/a.jks /p/a.keystore /p/A.PEM; do
+  for tn in Read Edit Write; do t "key file $p blocked for $tn" $S "$(kj $tn "$p")" 2 "private key"; done
+done
+for p in /p/id_rsa.pub /p/a.pem.example /p/a.key.sample /p/a.key.template /p/keyboard.ts /p/docs/pem.md /p/a.pub; do
+  t "key-like file $p allowed" $S "$(kj Write "$p")" 0
+done
+
 # lexer / scope behaviour (review findings)
 mkfx cfg_testing.rs '#[cfg(testing)]\nmod t { fn p() { x.unwrap(); } }\n'
 t "cfg(testing) is not a test cfg" $P "$(rj "$FX/cfg_testing.rs")" 2 "cfg_testing.rs:2"

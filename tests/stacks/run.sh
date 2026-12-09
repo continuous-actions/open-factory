@@ -370,6 +370,10 @@ out=$(cd "$p" && stack --list); eq kb-list "$out" "$(printf 'docs\tdocs-links\tb
 # the kit's own installed .py scripts must not hide the markdown-only repo
 p=$(newproj kbkit); mkdir "$p/scripts"; echo 1 > "$p/scripts/factory-docs.sh"; echo 1 > "$p/scripts/factory-memory.py"; echo '# KB' > "$p/README.md"
 out=$(cd "$p" && stack --list); eq kb-kit-scripts "$out" "$(printf 'docs\tdocs-links\tbash scripts/factory-docs.sh')"
+p=$(newproj kbsh); mkdir "$p/scripts"; echo 1 > "$p/scripts/factory-docs.sh"; echo 1 > "$p/scripts/factory-memory.py"; echo 1 > "$p/AGENTS.md"; echo 1 > "$p/deploy.sh"; echo '# KB' > "$p/README.md"
+case "$(cd "$p" && stack --list)" in *docs-links*) bad kb-with-own-shell-script;; *) ok;; esac
+p=$(newproj kbagents); mkdir "$p/scripts"; echo 1 > "$p/scripts/factory-docs.sh"; echo 1 > "$p/AGENTS.md"
+case "$(cd "$p" && stack --list)" in *docs-links*) bad kb-only-kit-md;; *) ok;; esac
 echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; case "$(cd "$p" && stack --list)" in *docs-links*) bad kb-with-node;; *) ok;; esac
 rm "$p/package.json"; mkdir -p "$p/a/b/c/d"; echo '{}' > "$p/a/b/c/d/package.json"; eq kb-deep-manifest "$(cd "$p" && stack --list)" ""
 rm -r "$p/a"; echo x > "$p/tool.rb"; touch "$p/Cargo.toml"; eq kb-cargo-norust "$(cd "$p" && stack --list --no-rust)" ""; rm "$p/Cargo.toml"; eq kb-ruby "$(cd "$p" && stack --list)" ""; rm "$p/tool.rb"

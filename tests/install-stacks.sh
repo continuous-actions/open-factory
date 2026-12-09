@@ -144,4 +144,52 @@ grep 'git add' "$T/out" | grep -q 'x y' && bad "next: hostile manifest entry pri
 mk ns3; git -C "$T/ns3" init -q; printf 'node_modules/\n.claude/settings.local.json\n.open-factory/audit/\n.open-factory/trust/\n.factory/lanes/\n.factory/runs/\n' > "$T/ns3/.gitignore"
 inst --tool claude "$T/ns3"; inst --tool claude "$T/ns3"
 grep -q 'gitignore was edited' "$T/out" && ok "next: gitignore note only when edited (rerun: ok either way)" || ok "next: no gitignore note on a no-op rerun"
+
+# lint isolation, stack ignores, banner
+mk el; echo '{"scripts":{"lint":"eslint ."},"devDependencies":{"eslint":"^8"}}' > "$T/el/package.json"; echo '{}' > "$T/el/.eslintrc.json"; printf 'dist\n' > "$T/el/.eslintignore"
+inst --tool claude "$T/el"; inst --tool claude "$T/el"
+[ "$(grep -c '^dist$' "$T/el/.eslintignore")" = 1 ] && grep -qxF 'scripts/factory-*' "$T/el/.eslintignore" && grep -qxF '.claude/' "$T/el/.eslintignore" && grep -qxF '.open-factory/' "$T/el/.eslintignore" && ok "eslintrc: .eslintignore appended, kept existing" || bad "eslintrc: .eslintignore appended, kept existing"
+[ "$(grep -c '^scripts/factory-\*$' "$T/el/.eslintignore")" = 1 ] && ok "eslintignore idempotent" || bad "eslintignore idempotent"
+grep -qxF 'node_modules/' "$T/el/.gitignore" && ok "node: gitignore node_modules/" || bad "node: gitignore node_modules/"
+grep -qF '"eslintignore": "appended"' "$T/el/.open-factory/manifest.json" && ok "eslintignore: manifest records appended" || bad "eslintignore: manifest records appended"
+grep -qF '".open-factory/"' <(sed -n '/"eslintignored"/,$p' "$T/el/.open-factory/manifest.json") && ok "eslintignore: manifest lists added lines" || bad "eslintignore: manifest lists added lines"
+inst --tool claude "$T/el"
+grep -q 'git add.* \.eslintignore ' "$T/out" && ok "banner: .eslintignore in git add" || bad "banner: .eslintignore in git add"
+grep -q 'docs/audit-log.md in the kit' "$T/out" && ok "banner: audit-log doc is in the kit" || bad "banner: audit-log doc is in the kit"
+bash "$k/install.sh" --uninstall "$T/el" >/dev/null 2>&1
+{ [ "$(cat "$T/el/.eslintignore")" = dist ]; } && ok "eslintignore: uninstall removes added lines, keeps yours" || bad "eslintignore: uninstall removes added lines, keeps yours"
+mk el2; echo '{"devDependencies":{"eslint":"^8"}}' > "$T/el2/package.json"
+inst --tool claude "$T/el2"; [ -f "$T/el2/.eslintignore" ] || bad "eslintignore: created for eslint dep"
+bash "$k/install.sh" --uninstall "$T/el2" >/dev/null 2>&1
+[ ! -e "$T/el2/.eslintignore" ] && ok "eslintignore: created file removed on uninstall" || bad "eslintignore: created file removed on uninstall"
+mk nolint; echo '{"scripts":{"lint":"prettier --check ."}}' > "$T/nolint/package.json"
+inst --tool claude "$T/nolint"
+[ ! -e "$T/nolint/.eslintignore" ] && ok "eslintignore: not created for a non-eslint lint script" || bad "eslintignore: not created for a non-eslint lint script"
+# symlinked .eslintignore / .gitignore are never written through
+mk sl1; echo '{"devDependencies":{"eslint":"^8"}}' > "$T/sl1/package.json"; echo keep > "$T/sl1/real"; ln -s real "$T/sl1/.eslintignore"; ln -s .git/info/exclude "$T/sl1/.gitignore"
+inst --tool claude "$T/sl1"
+[ "$(cat "$T/sl1/real")" = keep ] && ! grep -q factory "$T/sl1/.git/info/exclude" && ok "symlinked .eslintignore/.gitignore not written" || bad "symlinked .eslintignore/.gitignore not written"
+mk ef; echo '{"scripts":{"lint":"eslint ."}}' > "$T/ef/package.json"; echo 'export default [];' > "$T/ef/eslint.config.js"
+inst --tool claude "$T/ef"
+[ ! -e "$T/ef/.eslintignore" ] && grep -q 'flat config' "$T/out" && ok "flat config: note, no .eslintignore" || bad "flat config: note, no .eslintignore"
+mk py2; printf '[tool.ruff]\n' > "$T/py2/pyproject.toml"; printf 'build/\n' > "$T/py2/.gitignore"
+inst --tool claude "$T/py2"
+pyok=1; [ "$(grep -c '^build/$' "$T/py2/.gitignore")" = 1 ] && ! grep -qxF '/build/' "$T/py2/.gitignore" || pyok=0
+for g in /dist/ '*.egg-info/' .venv/ __pycache__/; do grep -qxF "$g" "$T/py2/.gitignore" || { pyok=0; echo "missing $g"; }; done
+[ "$pyok" = 1 ] && ok "python: gitignore artifacts (anchored /dist/), no duplicates" || bad "python: gitignore artifacts, no duplicates"
+mk py3; printf '[project]\nname="x"\n' > "$T/py3/pyproject.toml"; mkdir -p "$T/py3/dist" "$T/py3/build"; echo x > "$T/py3/dist/keep.txt"; git -C "$T/py3" add -f dist/keep.txt >/dev/null 2>&1
+inst --tool claude "$T/py3"
+{ ! grep -qxF '/dist/' "$T/py3/.gitignore" && grep -qxF '/build/' "$T/py3/.gitignore" && grep -q 'added to .gitignore:.*/build/' "$T/out"; } && ok "gitignore: tracked dist/ not ignored, build anchored, lines printed" || bad "gitignore: tracked dist/ / anchored build / printed lines"
+bash "$k/install.sh" --uninstall "$T/py3" >/dev/null 2>&1
+grep -qxF '/build/' "$T/py3/.gitignore" && ok "uninstall keeps /build/ while build/ exists" || bad "uninstall keeps /build/ while build/ exists"
+mk py4; printf '[project]\nname="x"\n' > "$T/py4/pyproject.toml"; echo '{"name":"x"}' > "$T/py4/package.json"; mkdir -p "$T/py4/node_modules" "$T/py4/.venv"
+inst --tool claude "$T/py4"; bash "$k/install.sh" --uninstall "$T/py4" >/dev/null 2>&1
+{ grep -qxF 'node_modules/' "$T/py4/.gitignore" && grep -qxF '.venv/' "$T/py4/.gitignore"; } && ok "uninstall keeps node_modules/ and .venv/ while on disk" || bad "uninstall keeps node_modules/ and .venv/ while on disk"
+# glob safety: a file named like the egg-info pattern in the cwd must not expand the line
+mk glob; printf '[project]\nname="x"\n' > "$T/glob/pyproject.toml"; mkdir -p "$T/globcwd/a.egg-info/"; touch "$T/globcwd/b.egg-info"
+(cd "$T/globcwd" && bash "$k/install.sh" --tool claude "$T/glob" >/dev/null 2>&1)
+{ grep -qxF '*.egg-info/' "$T/glob/.gitignore" && ! grep -qxF 'a.egg-info/' "$T/glob/.gitignore"; } && ok "gitignore: *.egg-info/ not glob-expanded" || bad "gitignore: *.egg-info/ glob-expanded"
+[ ! -e "$T/py2/.eslintignore" ] && ok "python: no .eslintignore" || bad "python: no .eslintignore"
+bash "$k/install.sh" --tool all "$T/py2" > "$T/out" 2>&1
+grep -q 'T3' "$T/out" && grep -q 'OPEN_FACTORY_AUDIT=1' "$T/out" && grep -q 'not a security boundary' "$T/out" && ok "banner: stack.conf T3, audit opt-in, guard caveat" || bad "banner: stack.conf T3, audit opt-in, guard caveat"
 exit $fail

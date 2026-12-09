@@ -61,7 +61,9 @@ name_t3() {
 # (tier words in any case); any other line fails closed (T3 + NEXT): an owner who wrote a rule must not silently lose it.
 PRESETS="customer-text payments migrations infra supply-chain"
 ov_t=(); ov_g=(); pr_n=(); pr_t=(); ov_err="" ln=0 conf_read=0
-top=$(git rev-parse --show-toplevel 2>/dev/null || true)
+gerr=""
+# stdout only on success (a warning on stderr must not become part of the path); on failure run it again for the message
+if top=$(git rev-parse --show-toplevel 2>/dev/null); then gerr=""; else top=""; gerr=$(git rev-parse --show-toplevel 2>&1 </dev/null) || true; [ -n "$gerr" ] || gerr="git rev-parse failed"; fi
 conf="${top:-.}/.open-factory/risk-tiers.conf"
 if [ -f "$conf" ] && [ ! -L "$conf" ]; then
   conf_read=1
@@ -548,7 +550,14 @@ if [ -n "$ffrom" ]; then
     record "$a" "$st" "" "" "$b"
   done
 else
-  [ -n "$top" ] || fail_closed "not a git repository" "run it inside the repository, or pass the changed paths with --files-from"
+  if [ -z "$top" ]; then
+    case "$gerr" in
+      *"dubious ownership"*) dpath=$(printf '%s' "$gerr" | sed -n "s/.*dubious ownership in repository at '\{0,1\}\([^']*\)'\{0,1\}\$/\1/p" | head -n 1)
+        fail_closed "git refused this directory (dubious ownership: it is owned by another user${dpath:+; git reports $(san "$dpath")})" "a human should verify who owns that directory and, only if it is trusted, mark it safe for git (git config --global --add safe.directory); or pass the changed paths with --files-from";;
+      *"not a git repository"*|"") fail_closed "not a git repository (in $(san "$PWD"))" "run it inside the repository, or pass the changed paths with --files-from";;
+      *) fail_closed "git could not read this repository: $(san "$(printf '%s' "$gerr" | head -n 1)")" "fix the git problem shown, or pass the changed paths with --files-from";;
+    esac
+  fi
   cd "$top" || exit 1
   wt=0; [ -n "$head" ] || { head=HEAD; wt=1; }
   if [ -z "$base" ]; then

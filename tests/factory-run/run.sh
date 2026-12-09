@@ -22,7 +22,7 @@ case "${STUB_MODE:-ok}" in
   zerofail) printf '%s' '{"type":"result","is_error":true,"result":"","total_cost_usd":0,"num_turns":1,"usage":{"input_tokens":0,"output_tokens":0}}'; exit 1;;
   cache) printf '%s' '{"type":"result","result":"ok","total_cost_usd":0.5,"num_turns":3,"usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":200,"cache_read_input_tokens":1000}}'; exit 0;;
   zerook) printf '%s' '{"type":"result","result":"","total_cost_usd":0,"num_turns":1,"usage":{"input_tokens":0,"output_tokens":0}}'; exit 0;;
-  hold) : > "$STUB_DIR/held"; exec sleep 30;;
+  hold) : > "$STUB_DIR/held"; echo $$ >> "$STUB_DIR/held.pids"; exec sleep 30;;
   codexjson) printf '%s\n' 'not json' '{"type":"thread.started"}' '"str"' '{"type":"item.completed","item":"y"}' '{"type":"item.completed","item":{"type":"agent_message","text":"PLAN: from json"}}' \
       '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":20}}' '{"type":"turn.completed","usage":{"input_tokens":"bad"}}' \
       '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}'; exit 0;;
@@ -432,7 +432,7 @@ newrepo; rm -f "$T/held" "$T/claude.calls"
 ( cd "$T/repo" && STUB_MODE=hold bash "$SCRIPT" b --tool claude >/dev/null 2>&1 ) & r2=$!
 sleep 4; n=0; for d in "$T"/repo/.factory/runs/*.json; do [ -f "$d" ] && n=$((n+1)); done
 kill -TERM $r1 $r2 2>/dev/null; wait $r1 $r2 2>/dev/null
-pkill -f "sleep 30" 2>/dev/null
+{ [ -f "$T/held.pids" ] && xargs kill < "$T/held.pids"; rm -f "$T/held.pids"; } 2>/dev/null
 [ "$n" -le 1 ]; check $? "racing runners: at most one record created ($n)"
 
 # lane worktree: own branch, own records, independent of the main checkout
@@ -455,7 +455,7 @@ JQ_SHIM_FAIL=1 PATH="$T/shim:$PATH" run "x" --tool claude >"$T/o" 2>&1; rc=$?
 for f in "$T"/repo/.factory/runs/*.json; do [ -e "$f" ] && { [ -s "$f" ] && jq -e . "$f" >/dev/null 2>&1; check $? "no empty or invalid record is left"; }; done
 newrepo; STUB_MODE=hold bash -c 'cd "$1" && exec bash "$2" x --tool claude' _ "$T/repo" "$SCRIPT" >/dev/null 2>&1 & hp=$!
 for _ in $(seq 1 60); do jq -e '.outcome=="running"' "$T"/repo/.factory/runs/*.json >/dev/null 2>&1 && break; sleep 0.5; done; jq -e '.outcome=="running"' "$T"/repo/.factory/runs/*.json >/dev/null; check $? "running marker is written before the tool starts"
-kill -TERM $hp 2>/dev/null; wait $hp 2>/dev/null; pkill -f "sleep 30" 2>/dev/null
+kill -TERM $hp 2>/dev/null; wait $hp 2>/dev/null; { [ -f "$T/held.pids" ] && xargs kill < "$T/held.pids"; rm -f "$T/held.pids"; } 2>/dev/null
 
 # dirty-tree scope: only untracked .factory/runs/, .open-factory/audit.enabled and .open-factory/audit/ are ignored
 newrepo; mkdir -p "$T/repo/.open-factory"; : > "$T/repo/.open-factory/audit.enabled"

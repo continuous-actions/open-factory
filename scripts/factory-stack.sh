@@ -13,16 +13,25 @@
 # Detection looks at the root and manifests up to 2 directories deep, at most 12 projects (see docs/stacks.md). `.factory/stack.conf` (`name=command` lines) overrides or extends the
 # built-in checks. In CI that file must come from the default branch, never from the PR under test: its commands run through `bash -c`.
 set -u
+# Resolve the repo root first: run from a subdirectory (or through a relative script path) this would otherwise detect nothing and report a false green.
+# A project that carries its own copy of the kit (this script's parent directory is the current directory) is its own root.
+sdir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); origpwd=$PWD
 mode=""; fullout=0; norust=0; quick=0; reqcomplete=0; incomplete=0; conf=.factory/stack.conf; confset=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;; --full-output) fullout=1;;
+    --check-rust-tests) mode=rustreg;; --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;; --full-output) fullout=1;;
     --config) [ $# -ge 2 ] && [ -n "$2" ] || { echo "factory-stack: --config needs a file path" >&2; exit 2; }; conf=$2; confset=1; shift;;
     -h|--help) sed -n 2,14p "$0"; exit 0;;
     *) echo "factory-stack: unknown option: $1" >&2; exit 2;;
   esac; shift
 done
 [ -n "$mode" ] || { echo "factory-stack: pass --list, --run or --init" >&2; exit 2; }
+if [ "$(cd "$sdir/.." && pwd)" != "$PWD" ] && gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && [ "$gtop" != "$PWD" ]; then
+  # a relative --config path was given from the original directory
+  if [ "$confset" = 1 ]; then case "$conf" in /*) ;; *) conf="$origpwd/$conf";; esac; fi
+  cd "$gtop" || { echo "factory-stack: cannot enter the repo root $gtop" >&2; exit 2; }
+  echo "factory-stack: running from the repo root $gtop" >&2
+fi
 if [ "$confset" = 1 ]; then
   [ "$mode" != init ] || { echo "factory-stack: --config cannot be used with --init" >&2; exit 2; }
   [ -f "$conf" ] && [ -r "$conf" ] || { echo "factory-stack: --config $(printf '%q' "$conf"): not a readable regular file" >&2; exit 2; }
@@ -47,11 +56,37 @@ if [ "$mode" = init ]; then
 # go-govulncheck=govulncheck ./...
 # go-gosec=gosec -quiet ./...
 # go-test=go test -race ./...    # slow and needs cgo; replaces the default go test
+#
+# Rust: clippy runs with --all-targets by default, which breaks crates with nightly-only benches or examples. Opt out of them:
+# rust-clippy=cargo clippy --lib --tests -- -D warnings
 CONF
   [ $? -eq 0 ] || { echo "factory-stack: could not create .factory/stack.conf" >&2; exit 1; }
   echo "factory-stack: wrote .factory/stack.conf (all lines commented out; edit it to add checks)"; exit 0
 fi
 
+# autotests = false in the [package] table of Cargo.toml: tests/*.rs are then compiled only when a [[test]] target names them
+rust_autotests_off() { [ -f Cargo.toml ] && [ ! -L Cargo.toml ] && awk '/^\[/ { p = ($0 ~ /^\[package\][[:space:]]*(#.*)?$/) } p && /^[[:space:]]*autotests[[:space:]]*=[[:space:]]*false/ { f = 1 } END { exit !f }' Cargo.toml; }
+# --check-rust-tests: list top-level tests/*.rs and tests/*/main.rs that no [[test]] target covers (by path or by name) and fail
+rust_test_registration() {
+  rust_autotests_off || { echo "factory-stack: autotests is not false in Cargo.toml; nothing to check"; return 0; }
+  local reg f n miss=""
+  # every path = "..." and name = "..." inside a [[test]] table
+  reg=$(awk '/^\[/ { t = ($0 ~ /^\[\[test\]\][[:space:]]*(#.*)?$/) } t && /^[[:space:]]*(path|name)[[:space:]]*=/ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); gsub(/["\x27 \t\r]/, "", v); sub(/#.*/, "", v); print v }' Cargo.toml)
+  for f in tests/*.rs tests/*/main.rs; do
+    [ -f "$f" ] || continue
+    case "$f" in tests/*/main.rs) n=${f#tests/}; n=${n%/main.rs};; *) n=${f#tests/}; n=${n%.rs};; esac
+    printf '%s\n' "$reg" | grep -qxF -e "$f" -e "$n" && continue
+    miss="$miss $f"
+  done
+  if [ -n "$miss" ]; then
+    echo "FAIL: autotests = false, so these test files are never compiled or run (no [[test]] target names them):$miss" >&2
+    echo "      add a [[test]] entry (name = ..., path = ...) for each, or remove autotests = false." >&2
+    return 1
+  fi
+  return 0
+}
+
+if [ "$mode" = rustreg ]; then rust_test_registration; exit $?; fi
 st=(); nm=(); cm=(); sl=(); dr=(); rw=(); ov=()
 cur=.
 add() { st+=("$1"); nm+=("$2"); cm+=("$3"); sl+=("${4:-0}"); dr+=("$cur"); rw+=("$3"); ov+=(0); }
@@ -132,6 +167,16 @@ pyresolve() { # DIR TOOL: the virtualenv tool for a project dir (here, then each
 hasuvlock() { [ -f "$1/uv.lock" ]; }
 hasgradlew() { [ -x "$1/gradlew" ] && [ -f "$1/gradlew" ]; }
 
+# mypy_files_set: the current directory's mypy config (pyproject [tool.mypy], mypy.ini, .mypy.ini, setup.cfg [mypy]) sets `files`
+mypy_files_set() {
+  local f hdr
+  for f in pyproject.toml mypy.ini .mypy.ini setup.cfg; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    case "$f" in pyproject.toml) hdr='^\[tool\.mypy\][[:space:]]*(#.*)?$';; *) hdr='^\[mypy\][[:space:]]*(#.*)?$';; esac
+    awk -v h="$hdr" '/^\[/ { p = ($0 ~ h) } p && /^[[:space:]]*files[[:space:]]*=/ { f = 1 } END { exit !f }' "$f" && return 0
+  done
+  return 1
+}
 mfok() { [ -f "$1" ] && [ ! -L "$1" ]; }   # a symlinked manifest is never read (it could point at /dev/zero)
 has() { [ ! -L "$1" ] && grep -qE "$2" "$1" 2>/dev/null; }
 
@@ -141,7 +186,11 @@ for m in package.json pyproject.toml setup.cfg setup.py go.mod pom.xml build.gra
 done
 
 # Rust
-[ "$norust" = 0 ] && [ "$cur" = . ] && [ -f Cargo.toml ] && { add rust rust-fmt 'cargo fmt --all -- --check'; add rust rust-clippy 'cargo clippy --workspace --all-targets -- -D warnings' 1; }
+if [ "$norust" = 0 ] && [ "$cur" = . ] && [ -f Cargo.toml ]; then
+  add rust rust-fmt 'cargo fmt --all -- --check'; add rust rust-clippy 'cargo clippy --workspace --all-targets -- -D warnings' 1
+  add rust rust-test 'cargo test --workspace' 1
+  if rust_autotests_off; then add rust rust-test-registration 'bash scripts/factory-stack.sh --check-rust-tests'; fi
+fi
 
 # Node / TypeScript: only scripts the package.json actually defines, run through the package manager the lockfile names.
 if mfok package.json; then
@@ -179,7 +228,9 @@ if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; the
   if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "${uvr}ruff check .${kitruff:+ $kitruff}"; fi
   # mypy runs only when the project configures it: a bare `mypy .` fails on ordinary projects (duplicate modules under build/, files found twice)
   if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy'; then
-    add python python-mypy "${uvr}mypy . --exclude '(^|/)(build|dist|\.venv|venv|node_modules|\.tox)(/|\$)'${kitmypy:+ $kitmypy}"
+    # when the config sets `files`, plain `mypy` honours it; `mypy .` would check directories the project never checks
+    mt="."; if mypy_files_set; then mt=""; fi
+    add python python-mypy "${uvr}mypy${mt:+ $mt} --exclude '(^|/)(build|dist|\.venv|venv|node_modules|\.tox)(/|\$)'${kitmypy:+ $kitmypy}"
   elif inreq mypy; then
     [ "$mode" != run ] || echo "NOTE: python-mypy skipped in $cur: mypy is listed in requirements but not configured ([tool.mypy], mypy.ini or setup.cfg [mypy]); add a config to enable it." >&2
   fi

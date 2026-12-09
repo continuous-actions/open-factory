@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Tool-neutral Open Factory gate: works from any shell, CI or git hook, with or without an agent tool.
+# Runs from the git repo root even when started in a subdirectory (unless that directory holds its own copy of the kit).
 # Usage: scripts/factory-check.sh [--staged|--all|--changed [BASE]] [--quick] [--max-allow N] [--require-checks] [--install-hook]
 #   --all (default)  check every line of every tracked and untracked Rust file
 #   --staged         check only files staged for commit (for a pre-commit hook)
 #   --changed [BASE] check only lines changed since the merge-base with BASE (default origin/main, main or master), plus
 #                    uncommitted and untracked files: for repos with old panics you have not cleaned up yet (use in CI)
-#   --quick          skip clippy and the slow stack checks (tests, mvn verify, gradle check); the skipped checks are printed
+#   --quick          skip clippy, cargo test and the slow stack checks (tests, mvn verify, gradle check); the skipped checks are printed
 #   --max-allow N    fail if the project holds more than N `factory:allow-panic` markers
 #   --require-checks exit 1 when no check actually ran, stack checks were skipped, or stack detection was incomplete (cap, skipped dirs, symlinked manifests) (default: print NOTHING CHECKED / WARNING and exit 0)
 #   --bootstrap      first install the root Node project's dependencies when node_modules is missing (lockfile respected; runs the packages' install scripts, so use it only on code you trust)
@@ -13,7 +14,7 @@
 # --changed and --staged scope only the panic scan; fmt and clippy always cover the whole workspace (use --quick to skip clippy).
 #   In CI, --changed needs history back to the base (fetch-depth: 0); on pushes to main use --changed HEAD^.
 # Checks (stack-aware): for Rust, production panics (same scanner the agent hooks use; markers need a reason), `cargo fmt
-# --check` and `cargo clippy -D warnings` (the workspace `[workspace.lints.clippy]` table is the real gate), printed only
+# --check`, `cargo clippy -D warnings` and `cargo test --workspace` (the workspace `[workspace.lints.clippy]` table is the real gate), printed only
 # when Rust files are in scope; for other stacks, the checks scripts/factory-stack.sh detects.
 set -u
 mode=all; quick=0; maxallow=""; base=""; reqchecks=0; bootstrap=0
@@ -32,12 +33,18 @@ while [ $# -gt 0 ]; do
       # shellcheck disable=SC2016  # the $(...) is meant to be literal in the generated hook
       printf '#!/usr/bin/env bash\ncd "$(git rev-parse --show-toplevel)"/%q && exec bash scripts/factory-check.sh --staged --quick\n' "${prefix:-.}" > "$hook"
       chmod +x "$hook"; echo "installed $hook"; exit 0;;
-    -h|--help) sed -n 2,12p "$0"; exit 0;;
+    -h|--help) sed -n 2,13p "$0"; exit 0;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac; shift
 done
 command -v jq >/dev/null || { echo "factory-check: jq is required" >&2; exit 1; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Run from the repo root: from a subdirectory (or via a relative script path) nothing would be detected and the gate would be a false green.
+# A project that carries its own copy of the kit (the kit's parent directory is the current directory) is its own root.
+if [ "$(cd "$here/.." && pwd)" != "$PWD" ] && gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && [ "$gtop" != "$PWD" ]; then
+  cd "$gtop" || { echo "factory-check: cannot enter the repo root $gtop" >&2; exit 1; }
+  echo "factory-check: running from the repo root $gtop"
+fi
 hd=""
 for d in "$here/../.claude/hooks" "$here/../.agents/hooks" "$PWD/.claude/hooks" "$PWD/.agents/hooks"; do [ -f "$d/rust-panic-check.sh" ] && { hd=$d; break; }; done
 [ -n "$hd" ] || { echo "factory-check: rust-panic-check.sh not found (install the kit first)" >&2; exit 1; }
@@ -85,7 +92,19 @@ if [ -n "$maxallow" ] && [ "$markers" -gt "$maxallow" ]; then echo "FAIL: $marke
 
 if [ -f Cargo.toml ] && command -v cargo >/dev/null && [ -n "$rs" ]; then
   ran=1; echo "== cargo fmt"; cargo fmt --all -- --check >&2 || fail=1
-  if [ "$quick" = 0 ]; then echo "== cargo clippy"; cargo clippy --workspace --all-targets -- -D warnings >&2 || fail=1; else qskip="rust-clippy"; fi
+  if [ "$quick" = 0 ]; then
+    # the commands come from factory-stack.sh so a .factory/stack.conf override (rust-clippy=..., rust-test=...) is honoured
+    cclip='cargo clippy --workspace --all-targets -- -D warnings'; ctest='cargo test --workspace'
+    if [ -f "$here/factory-stack.sh" ]; then
+      rrows=$(bash "$here/factory-stack.sh" --list 2>/dev/null) || rrows=""
+      x=$(printf '%s\n' "$rrows" | awk -F'\t' '$2=="rust-clippy"{print $3; exit}'); [ -z "$x" ] || cclip=$x
+      x=$(printf '%s\n' "$rrows" | awk -F'\t' '$2=="rust-test"{print $3; exit}'); [ -z "$x" ] || ctest=$x
+    fi
+    echo "== cargo clippy"; bash -c "$cclip" </dev/null >&2 || fail=1
+    echo "== cargo test"; bash -c "$ctest" </dev/null >&2 || fail=1
+  else qskip="rust-clippy, rust-test"; fi
+  # autotests = false: a tests/*.rs file no [[test]] target names is never compiled, so the gates above pass without running it
+  if [ -f "$here/factory-stack.sh" ]; then bash "$here/factory-stack.sh" --check-rust-tests >&2 || fail=1; fi
 elif [ -f Cargo.toml ] && [ -n "$rs" ]; then echo "FAIL: Cargo.toml present but cargo is not installed, so fmt and clippy did not run" >&2; fail=1
 elif [ -f Cargo.toml ]; then echo "== cargo checks skipped (no Rust files in scope)"; fi
 # The Rust gate is root-only; say loudly when a nested Cargo.toml is therefore not covered.

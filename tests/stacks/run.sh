@@ -486,5 +486,61 @@ out=$(cd "$p" && PATH="$tmp/goa:$cpath" stack --list --quick | cut -f2 | tr '\n'
 out=$(cd "$p" && PATH="$cpath" stack --list | cut -f2 | tr '\n' ' '); eq go-hidden "$out" "go-fmt go-vet go-test "
 (cd "$p" && stack --init >/dev/null); has conf-template "$(cat "$p/.factory/stack.conf")" "go-gosec"; has conf-race "$(cat "$p/.factory/stack.conf")" "-race"
 
+# --- repo root resolution: a subdirectory (or a relative script path) must not give a false green
+kit "subdir"; echo module > "$p/go.mod"; mkdir -p "$p/pkg/deep"
+(cd "$p" && git init -q && git add -A && git -c user.email=a@b -c user.name=n commit -qm i)
+out=$(cd "$p/pkg/deep" && bash ../../scripts/factory-check.sh 2>&1); rc=$?
+eq subdir-check-rc $rc 0; has subdir-check-ran "$out" "== stacks"; has subdir-check-ok "$out" "factory-check: ok"
+case "$out" in *NOTHING*) bad "subdir false green";; *) ok;; esac
+out=$(cd "$p/pkg/deep" && FAIL_TOOL=go bash ../../scripts/factory-check.sh 2>&1); eq subdir-check-fail $? 1
+eq subdir-stack-list "$(cd "$p/pkg" && bash ../scripts/factory-stack.sh --list 2>/dev/null | cut -f2 | tr '\n' ' ')" "go-fmt go-vet go-test "
+printf 'x-test=echo hi\n' > "$tmp/rel.conf"; cp "$tmp/rel.conf" "$p/pkg/rel.conf"
+has subdir-config-rel "$(cd "$p/pkg" && bash ../scripts/factory-stack.sh --list --config rel.conf 2>/dev/null)" "x-test"
+# a project holding its own kit copy in a subdirectory stays its own root
+mkdir -p "$p/sub/scripts"; cp "$repo/scripts/factory-stack.sh" "$p/sub/scripts/"; echo module > "$p/sub/go.mod"
+eq subdir-own-kit "$(cd "$p/sub" && bash scripts/factory-stack.sh --list 2>/dev/null | cut -f2 | head -1)" "go-fmt"
+# no stack at the root of a git repo: still reported loudly, rc unchanged
+kit "nostack git"; (cd "$p" && git init -q); out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); eq nostack-git-rc $? 0; has nostack-git "$out" "NOTHING CHECKED"
+
+# --- Rust: cargo test is a default check (not --quick); autotests=false registration check
+p=$(newproj rs-test); printf '[package]\nname="x"\nversion="0.1.0"\n' > "$p/Cargo.toml"
+has rust-test-row "$(cd "$p" && stack --list)" "rust	rust-test	cargo test --workspace"
+eq rust-quick-no-test "$(cd "$p" && stack --list --quick | cut -f2 | tr '\n' ' ')" "rust-fmt "
+eq rust-no-reg-row "$(cd "$p" && stack --list | cut -f2 | tr '\n' ' ')" "rust-fmt rust-clippy rust-test "
+printf '[package]\nname="x"\nversion="0.1.0"\nautotests = false\n\n[[test]]\nname = "a"\npath = "tests/a.rs"\n\n[[test]]\nname = "dir"\n' > "$p/Cargo.toml"
+mkdir -p "$p/tests/dir" "$p/tests/helpers"; : > "$p/tests/a.rs"; : > "$p/tests/dir/main.rs"; : > "$p/tests/helpers/mod.rs"
+has rust-reg-row "$(cd "$p" && stack --list)" "rust-test-registration"
+out=$(cd "$p" && stack --check-rust-tests 2>&1); eq rust-reg-ok $? 0
+: > "$p/tests/new.rs"; out=$(cd "$p" && stack --check-rust-tests 2>&1); eq rust-reg-fail $? 1; has rust-reg-names "$out" "tests/new.rs"
+case "$out" in *tests/a.rs*|*tests/dir*) bad "registered tests reported";; *) ok;; esac
+printf '[package]\nname="x"\nautotests = false\n\n[[test]]\nname = "new"\n[[test]]\nname = "a"\n[[test]]\nname = "dir"\n' > "$p/Cargo.toml"; (cd "$p" && stack --check-rust-tests >/dev/null 2>&1); eq rust-reg-byname $? 0
+printf '[package]\nname="x"\n\n[lib]\nautotests = false\n' > "$p/Cargo.toml"; eq rust-reg-notpkg "$(cd "$p" && stack --list | cut -f2 | tr '\n' ' ')" "rust-fmt rust-clippy rust-test "
+printf '[package]\nname="x"\nautotests = false\n' > "$p/Cargo.toml"; (cd "$p" && stack --check-rust-tests >/dev/null 2>&1); eq rust-reg-fails-unregistered $? 1
+
+# --- python-mypy: plain `mypy` when the config sets `files`
+p=$(newproj mypyf); printf '[tool.mypy]\nfiles = ["src"]\n' > "$p/pyproject.toml"
+has mypy-files-pyproject "$(cd "$p" && stack --list | cut -f3)" "mypy --exclude"
+case "$(cd "$p" && stack --list | cut -f3)" in *"mypy ."*) bad "mypy . with files set";; *) ok;; esac
+printf '[tool.mypy]\nstrict = true\n[tool.other]\nfiles = 1\n' > "$p/pyproject.toml"; has mypy-nofiles "$(cd "$p" && stack --list | cut -f3)" "mypy . --exclude"
+printf '[mypy]\nfiles=pkg\n' > "$p/mypy.ini"; echo requests > "$p/requirements.txt"; rm "$p/pyproject.toml"; has mypy-files-ini "$(cd "$p" && stack --list | cut -f3)" "mypy --exclude"
+rm "$p/mypy.ini"; printf '[mypy]\n# files = x\nstrict = true\n' > "$p/setup.cfg"; has mypy-comment "$(cd "$p" && stack --list | cut -f3)" "mypy . --exclude"
+printf '[mypy]\nfiles = a, b\n' > "$p/setup.cfg"; l=$(cd "$p" && stack --list)
+al=$(printf '%s\n' "$l" | bash "$repo/scripts/factory-allowlist.sh" 2>/dev/null); eq mypy-allow "$(printf '%s\n' "$al" | grep -c '^mypy')" 2; has mypy-allow-plain "$al" "mypy"
+# --init template carries the opt-in clippy example
+p=$(newproj initc); (cd "$p" && stack --init >/dev/null); has init-clippy "$(cat "$p/.factory/stack.conf")" "# rust-clippy=cargo clippy --lib --tests -- -D warnings"
+
+# factory-check runs cargo test (stub cargo) and honours a rust-clippy override from stack.conf
+cs="$tmp/cargostub"; mkdir -p "$cs"; printf '#!/bin/bash\necho "cargo $*" >> "$STUB_LOG"\nexit 0\n' > "$cs/cargo"; chmod +x "$cs/cargo"
+kit "rs gate"; printf '[package]\nname="x"\nversion="0.1.0"\n' > "$p/Cargo.toml"; mkdir "$p/src"; echo 'fn main() {}' > "$p/src/main.rs"
+: > "$tmp/cl"; (cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash scripts/factory-check.sh >/dev/null 2>&1); eq rs-gate-rc $? 0
+has rs-gate-test "$(cat "$tmp/cl")" "cargo test --workspace"; has rs-gate-clippy "$(cat "$tmp/cl")" "--all-targets"
+: > "$tmp/cl"; (cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash scripts/factory-check.sh --quick >/dev/null 2>&1)
+case "$(cat "$tmp/cl")" in *"cargo test"*|*clippy*) bad "quick ran test/clippy";; *) ok;; esac
+mkdir "$p/.factory"; printf 'rust-clippy=cargo clippy --lib --tests -- -D warnings\n' > "$p/.factory/stack.conf"
+: > "$tmp/cl"; (cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash scripts/factory-check.sh >/dev/null 2>&1)
+has rs-clippy-override "$(cat "$tmp/cl")" "cargo clippy --lib --tests"
+printf '[package]\nname="x"\nautotests = false\n' > "$p/Cargo.toml"; mkdir "$p/tests"; : > "$p/tests/lost.rs"
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash scripts/factory-check.sh 2>&1); eq rs-autotests-rc $? 1; has rs-autotests "$out" "tests/lost.rs"
+
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

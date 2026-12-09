@@ -17,7 +17,7 @@
 #                        (s: lint typecheck test format:check)                             yarn --cwd DIR run <s> | bun --cwd DIR run <s>
 #   python-ruff          ruff check .[ flags]               ruff check .                  ruff check DIR
 #                        uv run --frozen ruff check .[ flags]  uv run --frozen ruff check .  uv run --frozen --directory DIR ruff check .
-#   python-mypy          mypy .[ flags] / uv run --frozen mypy .  same, without flags        mypy DIR / uv run --frozen --directory DIR mypy .
+#   python-mypy          mypy .[ flags] / mypy[ flags] (config sets `files`) / uv run --frozen mypy[ .]   mypy . and mypy (both)   mypy DIR / uv run --frozen --directory DIR mypy . and mypy
 #   python-pytest        pytest[ flags] / uv run --frozen pytest  same, without flags        pytest DIR / uv run --frozen --directory DIR pytest
 #   (uv: --frozen never resolves or rewrites uv.lock; uv run still creates .venv and installs the locked packages and the project)
 #   go-fmt               (built-in gofmt -l . snippet)      gofmt -l .                    gofmt -l DIR
@@ -80,9 +80,10 @@ map() {
         "uv run --frozen ruff check ."|"uv run --frozen ruff check . "*) if [ -z "$d" ]; then emit "uv run --frozen ruff check ."; else emit "uv run --frozen --directory $d ruff check ."; fi; return 0;;
       esac;;
     python-mypy)
+      # `mypy .` and plain `mypy` (the form used when the mypy config sets `files`) are both allowed, whichever one was listed
       case "$c" in
-        "mypy ."|"mypy . "*) if [ -z "$d" ]; then emit "mypy ."; else emit "mypy $d"; fi; return 0;;
-        "uv run --frozen mypy ."|"uv run --frozen mypy . "*) if [ -z "$d" ]; then emit "uv run --frozen mypy ."; else emit "uv run --frozen --directory $d mypy ."; fi; return 0;;
+        "mypy ."|"mypy . "*|"mypy"|"mypy --"*) if [ -z "$d" ]; then emit "mypy ."; emit "mypy"; else emit "mypy $d"; fi; return 0;;
+        "uv run --frozen mypy ."|"uv run --frozen mypy . "*|"uv run --frozen mypy"|"uv run --frozen mypy --"*) if [ -z "$d" ]; then emit "uv run --frozen mypy ."; emit "uv run --frozen mypy"; else emit "uv run --frozen --directory $d mypy ."; emit "uv run --frozen --directory $d mypy"; fi; return 0;;
       esac;;
     python-pytest)
       case "$c" in

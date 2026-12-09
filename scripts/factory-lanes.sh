@@ -1565,9 +1565,9 @@ show_derived() { # LABEL SOURCE ITEMS...
 }
 
 # ---- init: a starter manifest derived from the repo layout -------------------------------------------
-init_tmp_rm() { local x; for x in top sub root subcnt units sorted; do rm -f "$TMPF.$x"; done; }
+init_tmp_rm() { local x; for x in top sub root subcnt units units2 sorted; do rm -f "$TMPF.$x"; done; }
 cmd_init() {
-  local cwd0 out="" top n i f u c nm base lane sub rest ctr fl root_ok units="" cnt unit nl=0 txt tmp rootf=""
+  local mc cwd0 out="" top n i f u c nm base lane sub rest ctr fl root_ok units="" cnt unit nl=0 txt tmp rootf=""
   [ $# -le 1 ] || die "usage: init [FILE]   (FILE '-' prints to stdout)"
   case ${1-} in -?*) die "usage: init [FILE]" ;; esac
   out=${1-}
@@ -1583,6 +1583,7 @@ cmd_init() {
   while IFS= read -r -d '' f; do
     case $f in *[!A-Za-z0-9._/+@=-]*|-*) continue ;; esac
     if protected_path "$f"; then continue; fi
+    case $f in scripts/factory-*|scripts/audit-*|scripts/risk-tier.sh|scripts/reviewer-trust.sh|scripts/safe-merge.sh|scripts/pr-guard-paths.sh) continue ;; esac   # the kit's own installed scripts are never a lane
     case $f in
       */*) top=${f%%/*}; case $top in .*) continue ;; esac
            printf '%s\n' "$top" >> "$TMPF.top"
@@ -1603,6 +1604,11 @@ cmd_init() {
       printf '%s %s/\n' "$cnt" "$top" >> "$TMPF.units"
     fi
   done < <(sort "$TMPF.top" | uniq -c | sed 's/^ *//')
+  # schema changes belong in ONE lane (docs/parallel-lanes.md): fold migrations/ and alembic/ together
+  if [ "$(grep -cE '^[0-9]+ (migrations|alembic)/$' "$TMPF.units")" -ge 2 ]; then
+    mc=$(awk '/^[0-9]+ (migrations|alembic)\/$/{n+=$1} END{print n}' "$TMPF.units")
+    grep -vE '^[0-9]+ (migrations|alembic)/$' "$TMPF.units" > "$TMPF.units2"; printf '%s migrations/ alembic/\n' "$mc" >> "$TMPF.units2"; mv "$TMPF.units2" "$TMPF.units"
+  fi
   sort -k1,1nr -k2,2 "$TMPF.units" > "$TMPF.sorted"
   nl=$(wc -l < "$TMPF.sorted" | tr -d ' ')
   [ "$nl" -gt 0 ] || { init_tmp_rm; die "no lane-able directories found (tracked, not protected, safe names)"; }

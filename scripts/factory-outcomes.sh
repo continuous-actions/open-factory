@@ -40,7 +40,7 @@ tmp=$(mktemp) || die "mktemp failed"; trap 'rm -f "$tmp"' EXIT
 for f in "$RUNS"/*.json; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
   case "$f" in *.outcome.json|*.plan.json) continue;; esac
-  rec=$(jq -r 'select(type=="object" and (.outcome // "")=="completed") | "\((.id // "")|tostring)\t\((.tool // "unknown")|tostring)\t\((.branch // "")|tostring)\t\((.started // "")|tostring)"' "$f" 2>/dev/null) || continue
+  rec=$(jq -r 'select(type=="object" and (.outcome // "")=="completed" and ((.branch // "")|tostring)!="" and ((.id // "")|tostring)!="") | "\((.id // "")|tostring)\t\((.tool // "unknown")|tostring)\t\((.branch // "")|tostring)\t\((.started // "")|tostring)"' "$f" 2>/dev/null) || continue
   [ -n "$rec" ] || continue
   IFS=$'\t' read -r id tool br st <<< "$rec"
   case "$tool" in ''|*[!A-Za-z0-9._-]*) continue;; esac
@@ -59,3 +59,4 @@ for f in "$RUNS"/*.json; do
 done
 [ -s "$tmp" ] || { [ "$FAILED" = 0 ] && echo "factory-outcomes: no completed runs with a branch" || echo "factory-outcomes: $FAILED lookups failed" >&2; exit "$([ "$FAILED" = 0 ] && echo 0 || echo 1)"; }
 awk -F'\t' '{c[$1" "$2]++; t[$1]=1} END{for(k in t) printf "%-10s merged=%d closed=%d open=%d none=%d\n", k, c[k" merged"], c[k" closed"], c[k" open"], c[k" none"]}' "$tmp" | sort
+if [ "$FAILED" != 0 ]; then echo "factory-outcomes: $FAILED lookups failed; the counts above are partial" >&2; exit 1; fi

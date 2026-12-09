@@ -172,7 +172,7 @@ def read_outcomes(d):
     for name in names:
         try:
             v = json.loads(safe_read(os.path.join(d, name), MAX_FILE).decode("utf-8", "replace"))
-        except (OSError, ValueError, NotRegular, Oversize):
+        except Exception:  # deep nesting raises RecursionError; any unreadable file is just ignored
             continue
         if isinstance(v, dict) and isinstance(v.get("state"), str) and v["state"] in OUTCOME_STATES:
             c[v["state"]] += 1

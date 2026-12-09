@@ -4,7 +4,7 @@
 # detects (node, python, go, java), run its fast checks:
 #   bash <reviewed copy of scripts/factory-stack.sh> --run --quick --no-rust --config <reviewed copy of .factory/stack.conf>
 #   (lint, typecheck, format; never tests, installs or network)
-# Diff-scoped: it blocks (exit 2, FAIL lines plus the last 40 lines on stderr) only when the failure output names a file
+# Diff-scoped: it blocks (exit 2, FAIL lines plus the last 20 lines on stderr) only when the failure output names a file
 # you changed (its path relative to the repo root, the project dir or a sub-project dir). A failure that names none of
 # your files (an old lint error elsewhere, a missing tool) is reported to the user and does not block, with one exception:
 # output lines that were not in the last such failure (counts, line numbers and timings aside; kept per project and base) or
@@ -89,7 +89,7 @@ stackfile() { # stackfile <path>: set st to the stack (node, python, go, java) a
     *.go|go.mod) st=go;;
     *.java|*.kt|*.kts|*.groovy|pom.xml) st=java;;
   esac; }
-headnote="no default branch to compare with, so the stack check ran the scripts/factory-stack.sh and .factory/stack.conf committed at HEAD (only uncommitted changes are checked; weaker than an origin default branch: add an origin for strong protection). "
+headnote="no origin: checked with the stack script committed at HEAD (weaker; add an origin). "
 # headcommitted: in the HEAD-copy mode, did the last commit touch stack source? Then a stop with nothing (stack-related)
 # uncommitted is reported, not silent: the committed changes were never checked.
 headcommitted() {
@@ -144,7 +144,7 @@ smode=$(mode_at "$base" "$S")
 note=""
 if [ "$headonly" = 1 ]; then note=$headnote
 elif [ "$localbase" = 1 ]; then
-  note="no origin, so the stack check compared with the local $deflabel branch (weaker than an origin default branch, because a local branch can be moved; custom .factory/stack.conf rows are ignored; add an origin for strong protection). "
+  note="no origin: compared with the local $deflabel branch (weaker than an origin: it can be moved; custom .factory/stack.conf rows are ignored; add an origin). "
 fi
 case "$smode" in
   100644|100755) ;;
@@ -293,7 +293,7 @@ fi
   echo "stack checks failed on files you changed (first: $hitf), from bash scripts/factory-stack.sh --run --quick --no-rust. ${dnote}$(nb)Fix these, then stop again:"
   [ -n "$fails" ] && printf '%s\n' "$fails"
   [ -n "${newl:-}" ] && printf -- '--- new since the last check (an earlier failure elsewhere does not excuse these) ---\n%s\n' "$newl"
-  printf -- '--- last 40 lines ---\n'
-  tail -n 40 "$out"
+  printf -- '--- last 20 lines ---\n'
+  tail -n 20 "$out"
 } >&2
 exit 2

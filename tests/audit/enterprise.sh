@@ -15,6 +15,11 @@ bash "$SEAL" keygen --key-dir "$tmp/keys" >/dev/null; K="$tmp/keys/audit-seal.ke
 check "keygen private key is 0600" 600 "$(stat -c %a "$K" 2>/dev/null || stat -f %Lp "$K")"
 out=$(bash "$SEAL" seal --key "$K" 2>&1); check "seal ok" 0 $?
 out=$(bash "$SEAL" verify --pub "$P" 2>&1); check "verify ok" 0 $?
+case "$out" in *"WARNING"*"--expect-seq"*) ok "verify without --expect-seq warns";; *) bad "verify warns" "$out";; esac
+o2=$(bash "$SEAL" verify --pub "$P" --expect-seq 1 2>&1); case "$o2" in *WARNING*) bad "no warn with expect-seq" "$o2";; *) ok "no warn with --expect-seq";; esac
+o2=$(bash "$SEAL" seal --key "$tmp/PRIVATE.pem" 2>&1); case "$o2" in *audit-seal.key.pem*) ok "seal bad --key names keygen filename";; *) bad "seal key message" "$o2";; esac
+o2=$(OPEN_FACTORY_AUDIT_SEAL_DIR="$tmp/fresh/seals" bash "$SEAL" seal --key "$K" 2>&1); check "seal creates missing seal dir" 0 $?
+check "seal dir mode 700" 700 "$(stat -c %a "$tmp/fresh/seals" 2>/dev/null || stat -f %Lp "$tmp/fresh/seals")"
 case "$out" in *"0 chained line"*) ok "no unsealed tail";; *) bad "unsealed tail count" "$out";; esac
 printf '%s' '{"session_id":"s","cwd":"/p","tool_name":"Bash","tool_input":{"command":"echo 4"}}' | CLAUDE_PROJECT_DIR=/p bash "$HOOK" pre
 out=$(bash "$SEAL" verify --pub "$P" 2>&1); case "$out" in *"1 chained line"*) ok "unsealed tail reported";; *) bad "unsealed tail reported" "$out";; esac

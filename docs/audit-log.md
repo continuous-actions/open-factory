@@ -4,6 +4,22 @@ Layer 4 of the security defaults: see what agents did. `.claude/hooks/audit-log.
 
 **Opt-in.** The hook is wired in the shipped `settings.json` but does nothing (one cheap exit) until you turn it on: set `OPEN_FACTORY_AUDIT=1` (for example in `.claude/settings.local.json` under `env`) or create the file `.open-factory/audit.enabled`. Without that nothing is logged. The report's egress allowlist only **flags after the fact and blocks nothing**; the sandbox allowlist in `docs/unattended.md` is what blocks.
 
+## Unsealed logs are not tamper-evident
+
+**Without seals, the hash chain only catches edits in the middle.** Deleting the first lines, truncating the tail, deleting the newest file or editing the last line all still verify, because the chain is unkeyed and has nothing to anchor the ends. `audit-report.sh --verify` prints `WARNING unsealed` on stderr in that case, and says `possible truncation` when the chain starts at seq > 1 (retention pruning looks the same). Default exit codes are unchanged; add `--strict` to exit 3 when earlier files are missing.
+
+To get evidence you can rely on:
+
+```
+scripts/audit-seal.sh keygen --key-dir /secure/keys               # once, operator account; writes audit-seal.key.pem and audit-seal.pub.pem
+scripts/audit-seal.sh seal --key /secure/keys/audit-seal.key.pem  # on a timer; creates the seal dir (0700) if missing
+# note the printed "sealed seq N" off-host (ticket, CI variable, another machine)
+scripts/audit-seal.sh verify --pub /secure/keys/audit-seal.pub.pem --expect-seq N
+scripts/audit-report.sh --verify --strict --expect-seq N          # chain-only check against the same N
+```
+
+Only lines up to the newest seal are protected, and only `--expect-seq` catches deletion of the newest seals. `audit-seal.sh verify` warns the same way when `--expect-seq` is omitted. If `audit-report.sh` finds no audit directory the log is probably not enabled: see Opt-in above.
+
 ## What is logged, and what is not
 
 Logged: tool name, category, phase, session, agent tool and type, host, user, cwd, and target **metadata**: file path, glob, pattern, the shell command (secrets redacted, cut at 500 chars), URL without query, input key names, and for writes only `content_bytes` and `content_sha256`. A patch or unified diff passed in `command` is a body: bytes and sha256 only, never the text. Never logged: file bodies, patches, `new_string`, tool output, environment.
@@ -74,7 +90,7 @@ Point Filebeat (`filestream` + `ndjson`), Vector (`file` + `parse_json!`) or Spl
 
 ## Tamper evidence and its limits
 
-`audit-report.sh --verify` recomputes the chain across files and exits 3 on an edited, deleted or reordered line, a `gap` (deleted daily file, truncated tail of an older file, `chain.seq` jump) or a missing chain field. Pruned oldest files are not an error. Not detected by the chain alone: deleting the newest file or the tail of the newest file, or an attacker who rewrites everything and recomputes every hash; signed seals (below) close the rewrite case up to the newest seal. Ship off-host as lines are written, keep the dir off-tree, and where you can make files append-only (`chattr +a`, a write-only sink, object-lock storage). Without `flock` parallel hooks can race and show a false break.
+`audit-report.sh --verify` recomputes the chain across files and exits 3 on an edited, deleted or reordered line, a `gap` (deleted daily file, truncated tail of an older file, `chain.seq` jump) or a missing chain field. Pruned oldest files are not an error by default (`--strict` makes them one; `--expect-seq N` fails if the newest line is older than N). Not detected by the chain alone: deleting the newest file or the tail of the newest file, or an attacker who rewrites everything and recomputes every hash; signed seals (below) close the rewrite case up to the newest seal. Ship off-host as lines are written, keep the dir off-tree, and where you can make files append-only (`chattr +a`, a write-only sink, object-lock storage). Without `flock` parallel hooks can race and show a false break.
 
 ## Export to a SIEM
 

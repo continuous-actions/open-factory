@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Review the agent audit log written by .claude/hooks/audit-log.sh.
-# Usage: scripts/audit-report.sh [--verify] [--flags-only] [--json] [--since ISO8601] [--dir DIR] [FILE...]
+# Usage: scripts/audit-report.sh [--verify [--strict] [--expect-seq N]] [--flags-only] [--json] [--since ISO8601] [--dir DIR] [FILE...]
 #   --verify      only check the sha256 hash chain of every file; print the first broken line; exit 3 if broken
+#   --strict      with --verify: also exit 3 when the chain starts at seq>1 with earlier files absent (possible truncation)
+#   --expect-seq N with --verify: exit 3 unless the newest chained line has seq >= N (record N off-host; detects tail truncation)
 #   --flags-only  print only the flag list (no summary)
 #   --json        one flag object per line (JSONL, SIEM friendly)
 #   --since T     only analyse events at or after T (RFC3339 or YYYY-MM-DD); chain checks always cover whole files
@@ -14,11 +16,13 @@
 set -u
 # The single default egress allowlist (docs/audit-log.md points here). Extend with OPEN_FACTORY_EGRESS_ALLOW.
 DEFAULT_ALLOW="github.com,api.github.com,crates.io,index.crates.io,static.crates.io,static.rust-lang.org,localhost,127.0.0.1,[::1]"
-usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
-verify=0 flags_only=0 json=0 since="" dir="" files=()
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+verify=0 strict=0 expect="" flags_only=0 json=0 since="" dir="" files=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --verify) verify=1;;
+    --strict) strict=1;;
+    --expect-seq) [ $# -ge 2 ] || usage; expect=$2; shift;;
     --flags-only) flags_only=1;;
     --json) json=1;;
     --since) [ $# -ge 2 ] || usage; since=$2; shift;;
@@ -30,13 +34,14 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+case "$expect" in *[!0-9]*) echo "audit-report: --expect-seq must be a number" >&2; exit 2;; esac
 command -v jq >/dev/null || { echo "audit-report: requires jq" >&2; exit 2; }
 if [ -n "$since" ] && ! printf '%s' "$since" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9:.]+Z?)?$'; then
   echo "audit-report: --since must look like 2026-01-31 or 2026-01-31T08:00:00Z" >&2; exit 2
 fi
 if [ ${#files[@]} -eq 0 ]; then
   dir=${dir:-${OPEN_FACTORY_AUDIT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}/.open-factory/audit}}
-  [ -d "$dir" ] || { echo "audit-report: no audit directory at $dir" >&2; exit 2; }
+  [ -d "$dir" ] || { echo "audit-report: no audit directory at $dir (the audit log is off by default: enable it with OPEN_FACTORY_AUDIT=1 or by creating .open-factory/audit.enabled, see docs/audit-log.md)" >&2; exit 2; }
   for f in "$dir"/agent-actions-*.jsonl; do [ -f "$f" ] && files+=("$f"); done
   [ ${#files[@]} -gt 0 ] || { echo "audit-report: no agent-actions-*.jsonl files in $dir" >&2; exit 2; }
 fi
@@ -63,6 +68,7 @@ sha() {
 # the previous file's last line (hash and chain.seq), so a deleted file or truncated tail shows up as a gap. The first file may
 # start anywhere (older files pruned). Not detectable: deleting the newest file(s) or the tail of the newest file.
 ZERO=$(printf '%064d' 0)
+pruned=0
 vprev="" vseq="" vfile=""   # state carried from the previous file; empty = nothing to continue
 verify_file() { # <file> -> 0 ok, 1 broken (message on stdout); updates vprev/vseq/vfile
   local f=$1 n=0 cf cv chained=0 unch=0 line got gseq brk bad fields startseq=""
@@ -93,7 +99,7 @@ verify_file() { # <file> -> 0 ok, 1 broken (message on stdout); updates vprev/vs
     chained=$((chained + 1)); vprev=$(printf '%s' "$line" | sha); vseq=$gseq; vfile=$f
   done <"$f"
   printf 'ok     %s (%s lines, chain intact' "$cf" "$n"
-  [ -n "$startseq" ] && printf '; starts at seq %s, earlier files not present' "$startseq"
+  if [ -n "$startseq" ]; then printf '; starts at seq %s, earlier files not present (possible truncation, or normal retention pruning)' "$startseq"; pruned=1; fi
   [ "$unch" -gt 0 ] && printf '; %s UNCHAINED lines (lock timeout), see flag audit.unchained_line' "$unch"
   printf ')\n'
   return 0
@@ -101,6 +107,15 @@ verify_file() { # <file> -> 0 ok, 1 broken (message on stdout); updates vprev/vs
 if [ "$verify" = 1 ]; then
   rc=0
   for f in "${files[@]}"; do verify_file "$f" || rc=3; done
+  if [ "$rc" = 0 ]; then
+    sealdir=${OPEN_FACTORY_AUDIT_SEAL_DIR:-${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/open-factory/audit-seals}
+    if [ -n "$expect" ]; then
+      if [ -z "$vseq" ] || [ "$vseq" -lt "$expect" ]; then echo "BROKEN newest chained line is seq ${vseq:-none}, expected at least $expect (tail truncated or newest files deleted)"; rc=3; fi
+    elif ! ls "$sealdir"/seal-*.json >/dev/null 2>&1; then
+      echo "audit-report: WARNING unsealed: tail edits and truncation are NOT detectable; seal with scripts/audit-seal.sh and pass --expect-seq N (see docs/audit-log.md)" >&2
+    fi
+    if [ "$pruned" = 1 ] && [ "$strict" = 1 ]; then echo "audit-report: --strict: chain starts after seq 1, earlier files are absent: possible truncation" >&2; rc=3; fi
+  fi
   exit "$rc"
 fi
 

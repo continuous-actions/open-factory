@@ -293,6 +293,23 @@ sed -i '$d' "$D/agent-actions-2000-01-01.jsonl"; report --verify --dir "$D"; che
 case "$out" in *gap*) ok "truncated tail reported as gap";; *) bad "truncated tail wording" "$out";; esac
 rm -rf "$D"; cp -R "$tmp/chain3" "$D"; rm "$D/agent-actions-2000-01-01.jsonl"
 report --verify --dir "$D"; check "oldest file pruned (retention) is not an error" 0 "$rc"
+# unsealed logs: honest warning, --strict, --expect-seq
+export OPEN_FACTORY_AUDIT_SEAL_DIR="$tmp/no-seals"
+rm -rf "$D"; cp -R "$tmp/chain3" "$D"; rm "$D/agent-actions-2000-01-01.jsonl"
+report --verify --dir "$D"; check "pruned head default exit stays 0" 0 "$rc"
+case "$out" in *"WARNING unsealed"*"NOT detectable"*) ok "unsealed warning printed";; *) bad "unsealed warning" "$out";; esac
+case "$out" in *"possible truncation"*) ok "possible truncation wording";; *) bad "possible truncation wording" "$out";; esac
+report --verify --strict --dir "$D"; check "--strict exits 3 on pruned head" 3 "$rc"
+rm -rf "$D"; cp -R "$tmp/chain3" "$D"
+report --verify --strict --dir "$D"; check "--strict ok on full chain" 0 "$rc"
+last=$(cat "$D"/agent-actions-*.jsonl | jq -r '.["chain.seq"]' | tail -n 1)
+report --verify --expect-seq "$last" --dir "$D"; check "--expect-seq met exit 0" 0 "$rc"
+case "$out" in *WARNING*) bad "no warning with --expect-seq" "$out";; *) ok "no warning with --expect-seq";; esac
+report --verify --expect-seq $((last+1)) --dir "$D"; check "--expect-seq not met exit 3" 3 "$rc"
+unset OPEN_FACTORY_AUDIT_SEAL_DIR
+# missing audit dir explains how to enable
+report --dir "$tmp/nonexistent-audit"; check "no audit dir exit 2" 2 "$rc"
+case "$out" in *OPEN_FACTORY_AUDIT=1*audit.enabled*) ok "no-dir message says how to enable";; *) bad "no-dir message" "$out";; esac
 # lock timeout -> unchained line, flagged
 if command -v flock >/dev/null; then
   newdir; hook pre "$(bashev "echo first")"

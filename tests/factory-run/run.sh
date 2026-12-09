@@ -626,5 +626,29 @@ run --usage-total "task" >/dev/null 2>&1; [ $? = 2 ]; check $? "usage-total refu
 [ "$(ls -A "$T/repo/.factory/runs" | sort | tr '\n' ' ')" = "$before" ] && [ ! -e "$T/cursor-agent.argv" ]; check $? "usage-total writes nothing and runs no tool"
 newrepo; out=$(run --usage-total 2>&1); [ $? = 0 ] && echo "$out" | grep -q "no run records"; check $? "usage-total with no records is fine"
 
+# --- kill switch and retry breaker
+newrepo; mkdir -p "$T/repo/.factory"; : > "$T/repo/.factory/STOP"
+out=$(run "x" --tool claude 2>&1); rc=$?
+[ $rc = 2 ] && echo "$out" | grep -q "kill switch" && [ ! -e "$T/claude.argv" ]; check $? "STOP file refuses a run"
+out=$(run "x" --tool claude --dry-run 2>&1); [ $? = 2 ]; check $? "STOP file refuses even a dry run"
+rm -f "$T/repo/.factory/STOP"; run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "run allowed once STOP is removed"
+newrepo; ( cd "$T/repo" && git worktree add -q -b lane "$T/lane" ) ; mkdir -p "$T/repo/.factory"; : > "$T/repo/.factory/STOP"
+( cd "$T/lane" && bash "$SCRIPT" "x" --tool claude --dry-run ) >/dev/null 2>&1; rc=$?; [ $rc = 2 ]; check $? "STOP in the main checkout stops a lane worktree"
+rm -rf "$T/lane"
+newrepo; mkdir -p "$T/repo/.factory/runs"
+mk() { echo "{\"id\":\"$1\",\"started\":\"2026-01-0$2T00:00:00Z\",\"outcome\":\"$3\"}" > "$T/repo/.factory/runs/$1.json"; }
+mk a 1 failed; mk b 2 timed_out; mk c 3 main_modified
+out=$(run "x" --tool claude 2>&1); rc=$?
+[ $rc = 2 ] && echo "$out" | grep -q "retry breaker" && [ ! -e "$T/claude.argv" ]; check $? "three failures in a row trip the breaker"
+run "x" --tool claude --dry-run --ignore-breaker >/dev/null 2>&1; check $? "--ignore-breaker overrides it"
+mk d 4 completed
+run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "a success resets the breaker"
+mk c 3 completed; mk d 4 interrupted; mk e 5 plan_ready
+run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "interrupted and plan_ready runs do not count"
+mk c 3 failed; rm -f "$T/repo/.factory/runs/d.json" "$T/repo/.factory/runs/e.json"; mk f 4 failed
+run "x" --tool claude --dry-run >/dev/null 2>&1; [ $? = 2 ]; check $? "breaker looks only at the latest three"
+echo 'not json' > "$T/repo/.factory/runs/z.json"; mk f 4 completed
+run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "garbage record is ignored, success resets"
+
 [ "$fail" = 0 ] && echo "factory-run tests passed" || echo "factory-run tests FAILED"
 exit "$fail"

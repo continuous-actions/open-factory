@@ -48,7 +48,7 @@ PRIV=""; RUNLOCK=""; GATEWT=""; GATEPG=""
 on_exit() {
   [ -z "$GATEPG" ] || kill -s KILL -- "-$GATEPG" 2>/dev/null
   if [ -n "$GATEWT" ]; then g worktree remove --force "$GATEWT" >/dev/null 2>&1; g worktree prune >/dev/null 2>&1; fi
-  rm -f "$TMPF" "$TMPF.top" "$TMPF.sub" "$TMPF.root" "$TMPF.subcnt" "$TMPF.units" "$TMPF.sorted"; [ -z "$PRIV" ] || rm -rf "${PRIV:?}"
+  rm -f "$TMPF" "$TMPF.top" "$TMPF.sub" "$TMPF.root" "$TMPF.subcnt" "$TMPF.units" "$TMPF.units2" "$TMPF.sorted" "$TMPF.kit" "$TMPF.scr"; [ -z "$PRIV" ] || rm -rf "${PRIV:?}"
   [ -z "$RUNLOCK" ] || { rm -f "$RUNLOCK/pid"; rmdir "$RUNLOCK" 2>/dev/null; }
 }
 trap on_exit EXIT
@@ -1071,7 +1071,13 @@ cmd_merge() {
       now=$(g rev-parse --verify 'HEAD^{commit}')
       state_put "$run" "$base" "$now"
       [ "$into" -eq 1 ] || state_set itip "$now"
+      state_set origbranch "$cur"
     fi
+  fi
+  CHECKOUT_NOTE=""
+  if [ "$into" -eq 0 ] && [ "$(g symbolic-ref -q --short HEAD 2>/dev/null)" = "$target" ]; then
+    a=$(state_get origbranch); [ -n "$a" ] || a=$cur
+    [ "$a" = "$target" ] || CHECKOUT_NOTE="checked out: $target (the main checkout was on $a). It stays checked out for this run's later merge, check and clean; after clean, go back with: git checkout $a"
   fi
   for i in ${ready[@]+"${!ready[@]}"}; do
     lane=${ready[$i]}; sha=${readysha[$i]}; br="factory/$run/$lane"
@@ -1090,16 +1096,19 @@ cmd_merge() {
     else
       files=$(g diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ')
       g merge --abort >/dev/null 2>&1
+      [ -z "$CHECKOUT_NOTE" ] || echo "$CHECKOUT_NOTE" >&2
       die "conflict merging lane $lane (${files:-see git output}); merge aborted, earlier lanes stay merged. Resolve by hand, then re-run merge. git said: $mo"
     fi
   done
   [ "$NOCHECKS" -eq 1 ] || echo "gate logs: $GLOGS"
   if [ -n "$refused" ]; then
     echo "merge incomplete on $target; refused:$refused (fix, or rerun/drop those lanes, then merge again)"
+    [ -z "$CHECKOUT_NOTE" ] || echo "$CHECKOUT_NOTE"
     exit 1
   fi
   echo "merge OK on $target"
   [ "$into" -eq 1 ] || echo "next: run the full suite and an independent review on $target, then open a PR from it (nothing was pushed)"
+  [ -z "$CHECKOUT_NOTE" ] || echo "$CHECKOUT_NOTE"
 }
 
 # ---- drop / publish ---------------------------------------------------------
@@ -1332,7 +1341,12 @@ cmd_clean() {
     rm -f "${SD:?}/$lane.owned" "${SD:?}/$lane.task.md" "${PS:?}/$lane.owned"; echo "cleaned $lane"
   done
   [ "$archived" -eq 0 ] || echo "the clones' branches, stashes and HEADs are kept in this repo under refs/factory-archive/$run/ (delete them with git update-ref -d when you no longer need them)"
-  if [ "$left" -eq 0 ]; then state_remove; g worktree prune; echo "clean OK"; else exit 1; fi
+  local ob hb
+  ob=$(state_get origbranch); hb=$(g symbolic-ref -q --short HEAD 2>/dev/null) || hb=""
+  if [ "$left" -eq 0 ]; then
+    state_remove; g worktree prune; echo "clean OK"
+    case $ob in ''|-*|*[!A-Za-z0-9._/-]*) ;; *) [ "$ob" = "$hb" ] || echo "the main checkout is on ${hb:-a detached HEAD}; go back to your branch with: git checkout $ob" ;; esac
+  else exit 1; fi
 }
 
 # ---- run: one factory-run.sh per lane, in parallel --------------------------
@@ -1403,7 +1417,8 @@ lane_job() { # lane worktree taskfile
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
   cd "$wt" || { lane_mark "$lane" setup 1; exit 1; }
   local s argv
-  for s in ${SETUPS[@]+"${SETUPS[@]}"}; do
+  lane_cmds "$lane"
+  for s in ${LSETUPS[@]+"${LSETUPS[@]}"}; do
     # validated plain command; set -f is on and it holds no tabs or newlines
     # shellcheck disable=SC2206
     argv=($s)
@@ -1411,9 +1426,18 @@ lane_job() { # lane worktree taskfile
     env -- "${argv[@]}" < /dev/null >> "$LOGS/$lane.setup.log" 2>&1; rc=$?
     if [ "$rc" -ne 0 ]; then lane_mark "$lane" setup "$rc"; exit "$rc"; fi
   done
-  bash "$RSNAP" "${RUN_ARGS[@]}" --task-file "$task" < /dev/null > "$LOGS/$lane.run.log" 2>&1; rc=$?
+  bash "$RSNAP" "${LARGS[@]}" --task-file "$task" < /dev/null > "$LOGS/$lane.run.log" 2>&1; rc=$?
   lane_mark "$lane" run "$rc"
   exit "$rc"
+}
+CHECKOUT_NOTE=""; SCOPE_SETUP=0; SCOPE_ALLOW=0; ALLOWS=(); LSETUPS=(); LARGS=()
+lane_cmds() { # lane -> LSETUPS and LARGS (runner args) for that lane; derived commands are scoped to the lane's paths
+  local c
+  LSETUPS=(${SETUPS[@]+"${SETUPS[@]}"})
+  if [ "$SCOPE_SETUP" -eq 1 ]; then lane_scope "$1" ${SETUPS[@]+"${SETUPS[@]}"}; LSETUPS=(${SCOPED[@]+"${SCOPED[@]}"}); fi
+  LARGS=("${RUN_ARGS[@]}")
+  if [ "$SCOPE_ALLOW" -eq 1 ]; then lane_scope "$1" ${ALLOWS[@]+"${ALLOWS[@]}"}; else SCOPED=(${ALLOWS[@]+"${ALLOWS[@]}"}); fi
+  for c in ${SCOPED[@]+"${SCOPED[@]}"}; do LARGS+=(--allow-cmd "$c"); done
 }
 lane_mark() { printf '%s %s\n' "$2" "$3" > "$RES/$1.rc.tmp" && mv -f "$RES/$1.rc.tmp" "$RES/$1.rc"; }
 
@@ -1557,6 +1581,56 @@ derive_stack() { # [setup|allow|both]: fills DERIVED_SETUP / DERIVED_ALLOW (cwd 
   [ "$skipped" -eq 0 ] || DERIVE_NOTE="${DERIVE_NOTE:+$DERIVE_NOTE; }$skipped allow-list line(s) dropped (unexpected character)"
   rm -rf "${d:?}"
 }
+# Lane scoping of derived commands: a derived command for a sub-project (go -C DIR, npm --prefix DIR, ...) is given only
+# to lanes that own something in or above DIR; root-level commands go to every lane. Explicit --setup/--allow-cmd are never scoped.
+# TODO(least privilege): scripts/factory-run.sh still builds its own repo-wide allow list from the default branch's stack
+# scripts and only ADDS the --allow-cmd values given here, so this scoping narrows --setup and the values passed, not what
+# the agent tool list permits. Enforcing it needs a factory-run option to replace (not extend) that list.
+cmd_subdir() { # CMD -> the sub-project dir it runs in ("." for a root-level command)
+  local w prev="" d="" first="" n=0
+  # shellcheck disable=SC2086 # set -f is on; a plain command holds no tabs or newlines
+  set -- $1
+  first=${1-}
+  for w in "$@"; do
+    n=$((n + 1))
+    case $prev in -C|--prefix|--dir|--cwd|--directory|-p) d=$w; break ;; -f) d=${w%/*}; [ "$d" != "$w" ] || d=.; break ;; esac
+    case $n:$w in 1:./gradlew) ;; 1:*/gradlew) d=${w%/gradlew}; break ;; esac
+    prev=$w
+  done
+  if [ -z "$d" ]; then
+    # positional forms from factory-allowlist.sh: ruff check DIR, mypy DIR, pytest DIR, gofmt -l DIR
+    case $first in ruff|mypy|pytest|gofmt) [ "$n" -lt 2 ] || d=${*: -1}; case $d in -*) d="" ;; esac ;; esac
+  fi
+  while :; do case $d in *//*) d=${d//\/\//\/} ;; */./*) d=${d//\/.\//\/} ;; ./*) d=${d#./} ;; *) break ;; esac; done
+  d=${d%/}; d=${d%/.}; [ "$d" != . ] || d=""
+  [ -n "$d" ] || d=.
+  printf '%s' "$d"
+}
+lane_owns_dir() { # LANE DIR -> 0 when the lane owns DIR, something inside it, or something above it
+  local gl p d="$2/"
+  [ "$2" != . ] || return 0
+  [ -f "$PS/$1.owned" ] || return 1
+  while IFS= read -r gl || [ -n "$gl" ]; do
+    [ -n "$gl" ] || continue
+    p=$(literal_prefix "$gl")
+    if [ "$p" = "$gl" ]; then  # no glob characters: exact path or a directory boundary, so "pay" is not "payments/"
+      p=${p%/}/
+      case $d in "$p"*) return 0 ;; esac
+      case $p in "$d"*) return 0 ;; esac
+      continue
+    fi
+    case $d in "$p"*) return 0 ;; esac
+    case $p in "$d"*) return 0 ;; esac
+  done < "$PS/$1.owned"
+  return 1
+}
+SCOPED=()
+lane_scope() { # LANE CMD...: SCOPED gets the commands that are root-level or run in a dir the lane owns
+  local lane=$1 c; shift
+  SCOPED=()
+  for c in "$@"; do lane_owns_dir "$lane" "$(cmd_subdir "$c")" && SCOPED+=("$c"); done
+  return 0
+}
 show_derived() { # LABEL SOURCE ITEMS...
   local label=$1 src=$2 i; shift 2
   if [ $# -eq 0 ]; then echo "$label: none ($src)"; return 0; fi
@@ -1565,7 +1639,7 @@ show_derived() { # LABEL SOURCE ITEMS...
 }
 
 # ---- init: a starter manifest derived from the repo layout -------------------------------------------
-init_tmp_rm() { local x; for x in top sub root subcnt units units2 sorted; do rm -f "$TMPF.$x"; done; }
+init_tmp_rm() { local x; for x in top sub root subcnt units units2 sorted kit scr; do rm -f "$TMPF.$x"; done; }
 cmd_init() {
   local mc cwd0 out="" top n i f u c nm base lane sub rest ctr fl root_ok units="" cnt unit nl=0 txt tmp rootf=""
   [ $# -le 1 ] || die "usage: init [FILE]   (FILE '-' prints to stdout)"
@@ -1579,11 +1653,13 @@ cmd_init() {
   if [ "$out" != - ] && { [ -e "$out" ] || [ -L "$out" ]; }; then die "$out already exists; init never overwrites (pass another FILE)"; fi
   # unit keys: top-level dirs, and members one level down (top/sub) for every dir that has 2+ of them
   g ls-files -z > "$TMPF" || die "git ls-files failed"
-  : > "$TMPF.top"; : > "$TMPF.sub"; : > "$TMPF.root"
+  : > "$TMPF.top"; : > "$TMPF.sub"; : > "$TMPF.root"; : > "$TMPF.kit"; : > "$TMPF.scr"
   while IFS= read -r -d '' f; do
     case $f in *[!A-Za-z0-9._/+@=-]*|-*) continue ;; esac
     if protected_path "$f"; then continue; fi
-    case $f in scripts/factory-check.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-outcomes.sh|scripts/factory-scan.sh|scripts/factory-publish.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/risk-tier.sh|scripts/reviewer-trust.sh|scripts/safe-merge.sh|scripts/pr-guard-paths.sh) continue ;; esac   # the kit's own installed scripts are never a lane
+    # the installer's *.factory-new copies beside an edited kit file are kit files too
+    case ${f%.factory-new} in scripts/factory-check.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-outcomes.sh|scripts/factory-scan.sh|scripts/factory-publish.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/risk-tier.sh|scripts/reviewer-trust.sh|scripts/safe-merge.sh|scripts/pr-guard-paths.sh) echo k >> "$TMPF.kit"; continue ;; esac   # the kit's own installed scripts are never a lane
+    case $f in scripts/*) printf '%s\n' "$f" >> "$TMPF.scr" ;; esac
     case $f in
       */*) top=${f%%/*}; case $top in .*) continue ;; esac
            printf '%s\n' "$top" >> "$TMPF.top"
@@ -1598,7 +1674,13 @@ cmd_init() {
     [ -n "$top" ] || continue
     n=0; while read -r c sub; do case $sub in "$top"/*) n=$((n + 1)) ;; esac; done < "$TMPF.subcnt"
     case $top in crates|packages|apps|services|libs|modules|plugins|projects|components|cmd|internal) ctr=1 ;; *) ctr=0 ;; esac
-    if [ "$ctr" -eq 1 ] && [ "$n" -ge 2 ]; then
+    if [ "$top" = scripts ] && [ -s "$TMPF.kit" ]; then
+      # scripts/ also holds the kit's files: a 'scripts/' glob would hand them to a lane, so list the project's own
+      # files literally (subdirectories as dir/); with only kit files there, scripts/ gets no lane at all
+      printf '%s' "$cnt" >> "$TMPF.units"
+      sed -n 's#^\(scripts/[^/]*/\).*#\1#p; /^scripts\/[^/]*$/p' "$TMPF.scr" | sort -u | tr '\n' ' ' | sed 's/ $//; s/^/ /' >> "$TMPF.units"
+      echo >> "$TMPF.units"
+    elif [ "$ctr" -eq 1 ] && [ "$n" -ge 2 ]; then
       while read -r c sub; do case $sub in "$top"/*) printf '%s %s/\n' "$c" "$sub" >> "$TMPF.units" ;; esac; done < "$TMPF.subcnt"
     else
       printf '%s %s/\n' "$cnt" "$top" >> "$TMPF.units"
@@ -1633,7 +1715,9 @@ cmd_init() {
   i=0
   while read -r cnt unit; do
     i=$((i + 1))
-    if [ "$i" -le "$limit" ]; then mklane "$unit"; LN+=("$lane"); LG+=("$unit")
+    if [ "$i" -le "$limit" ]; then
+      case $unit in scripts/*" "*) mklane scripts ;; *) mklane "$unit" ;; esac
+      LN+=("$lane"); LG+=("$unit")
     else misc="$misc $unit"; fi
   done < "$TMPF.sorted"
   if [ -n "$misc" ]; then mklane misc; LN+=("$lane"); LG+=("${misc# }"); fi
@@ -1711,6 +1795,7 @@ cmd_run() {
   if [ -n "$RERUN_LANE" ]; then select_lanes "$RERUN_LANE"; LANES=("${SEL[@]}"); fi
   # explicit --setup / --allow-cmd always win; otherwise derive from the stack at HEAD (shown below)
   local ssrc=explicit asrc=explicit dnote=""
+  SCOPE_SETUP=0; SCOPE_ALLOW=0
   if [ "$NODERIVE" -eq 1 ]; then
     [ "${#SETUPS[@]}" -gt 0 ] || ssrc="none (--no-derive)"; [ "${#allow[@]}" -gt 0 ] || asrc="none (--no-derive)"
   elif [ "${#SETUPS[@]}" -eq 0 ] || [ "${#allow[@]}" -eq 0 ]; then
@@ -1720,12 +1805,12 @@ cmd_run() {
     derive_stack "$dw"; dnote=$DERIVE_NOTE
     if [ "${#SETUPS[@]}" -eq 0 ]; then
       if [ "${#DERIVED_SETUP[@]}" -eq 0 ] || lanes_at_base run "${LANES[@]}"; then
-        ssrc="derived from the stack at HEAD"; SETUPS=(${DERIVED_SETUP[@]+"${DERIVED_SETUP[@]}"})
+        ssrc="derived from the stack at HEAD"; SETUPS=(${DERIVED_SETUP[@]+"${DERIVED_SETUP[@]}"}); SCOPE_SETUP=1
       else
         ssrc="none (derivation skipped: $NOBASE_WHY; its manifests and package-manager config are agent-written; pass --setup 'CMD' to install)"
       fi
     fi
-    if [ "${#allow[@]}" -eq 0 ]; then asrc="derived from the stack at HEAD"; allow=(${DERIVED_ALLOW[@]+"${DERIVED_ALLOW[@]}"}); fi
+    if [ "${#allow[@]}" -eq 0 ]; then asrc="derived from the stack at HEAD"; allow=(${DERIVED_ALLOW[@]+"${DERIVED_ALLOW[@]}"}); SCOPE_ALLOW=1; fi
   fi
   # private dir outside the repo: runner snapshot, per-lane task copies (tasks/), lane results (res/)
   PRIV=$(mktemp -d "${TMPDIR:-/tmp}/factory-lanes-run.XXXXXX") || die "mktemp failed"
@@ -1781,6 +1866,7 @@ cmd_run() {
   echo "per lane:  max_turns=$turns max_budget_usd=$usd timeout_min=$min"
   show_derived "setup" "$ssrc" ${SETUPS[@]+"${SETUPS[@]}"}
   show_derived "allow-cmd" "$asrc" ${allow[@]+"${allow[@]}"}
+  [ "$SCOPE_SETUP$SCOPE_ALLOW" = 00 ] || echo "derived --setup and --allow-cmd values are scoped per lane (root-level ones plus those for directories the lane owns); factory-run still adds its own repo-wide allow list, so the agent tool list is not yet least-privilege"
   [ -z "$dnote" ] || echo "note: $dnote"
   if [ "$tool" = claude ]; then
     echo "total budget: $total USD ($usd per lane x $n lanes)"
@@ -1797,18 +1883,19 @@ cmd_run() {
   fi
   RUN_ARGS=(--tool "$tool" --max-turns "$turns" --max-budget-usd "$usd" --timeout-min "$min")
   [ "$high" -eq 0 ] || RUN_ARGS+=(--allow-high)
-  for c in ${allow[@]+"${allow[@]}"}; do RUN_ARGS+=(--allow-cmd "$c"); done
+  ALLOWS=(${allow[@]+"${allow[@]}"})
 
   if [ "$dry" -eq 1 ]; then
     echo "dry run: nothing is executed"
     [ -z "$RERUN_LANE" ] || echo "rerun: would reset lane $RERUN_LANE to the run's base $(state_get base)$([ "$rwork" -eq 0 ] || echo ', discarding its work (needs --yes)')"
     for lane in "${LANES[@]}"; do
       printf 'lane %s (cwd %s):\n' "$lane" "$LDIR/$lane"
-      for c in ${SETUPS[@]+"${SETUPS[@]}"}; do
+      lane_cmds "$lane"
+      for c in ${LSETUPS[@]+"${LSETUPS[@]}"}; do
         # shellcheck disable=SC2086
         echo "  setup: $(qcmd $c)"
       done
-      echo "  run:   bash factory-run.sh $(qcmd "${RUN_ARGS[@]}") --task-file <private copy of $SD/$lane.task.md>"
+      echo "  run:   bash factory-run.sh $(qcmd "${LARGS[@]}") --task-file <private copy of $SD/$lane.task.md>"
     done
     return 0
   fi

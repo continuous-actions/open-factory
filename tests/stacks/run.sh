@@ -174,6 +174,10 @@ printf 'bad line\n' > "$tmp/bad.conf"; out=$(cd "$p" && stack --list --config "$
 # factory-check wiring: needs the kit's scripts and hooks in the project
 kit() { p=$(newproj "$1"); mkdir -p "$p/scripts"; cp "$repo/scripts/factory-check.sh" "$repo/scripts/factory-stack.sh" "$p/scripts/"
   [ -d "$repo/.claude/hooks" ] && cp -r "$repo/.claude" "$p/.claude" || cp -r "$repo/.agents" "$p/.agents"; }
+# --bootstrap installs the root Node dependencies (lockfile respected) only when node_modules is missing
+kit "boot"; echo '{"scripts":{"test":"x"}}' > "$p/package.json"; : > "$p/pnpm-lock.yaml"
+out=$(cd "$p" && STUB_LOG="$tmp/boot.log" bash scripts/factory-check.sh --bootstrap 2>&1); has boot-log "$(cat "$tmp/boot.log")" "pnpm install --frozen-lockfile"; has boot-msg "$out" "--bootstrap: installing dependencies with pnpm"
+rm -f "$tmp/boot.log"; mkdir "$p/node_modules"; (cd "$p" && STUB_LOG="$tmp/boot.log" bash scripts/factory-check.sh --bootstrap >/dev/null 2>&1); case "$(cat "$tmp/boot.log" 2>/dev/null)" in *"install"*) bad boot-twice;; *) ok;; esac
 kit "no stack"
 out=$(cd "$p" && bash scripts/factory-check.sh 2>&1); rc=$?
 eq nostack-rc $rc 0; has nostack-msg "$out" "factory-check: NOTHING CHECKED (no supported stack detected)"

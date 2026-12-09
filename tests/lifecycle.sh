@@ -217,4 +217,16 @@ chk "reinstall after uninstall: same manifest" 'cmp -s "$tmp/ri.m" "$d/.open-fac
 chk "reinstall after uninstall: same .gitignore lines (order may differ)" '[ "$(LC_ALL=C sort "$tmp/ri.g")" = "$(LC_ALL=C sort "$d/.gitignore")" ]'
 rmdir "$d/.factory/runs" "$d/.open-factory/audit"; inst --uninstall "$d" >/dev/null 2>&1
 chk "second uninstall removes the created .gitignore" '[ ! -e "$d/.gitignore" ]'
+
+# 9. uninstall warns when it leaves a present .env unignored
+d="$tmp/envw"; mkdir -p "$d"; git -C "$d" init -q; inst --tool claude "$d" >/dev/null 2>&1
+echo SECRET=1 > "$d/.env"
+out=$(inst --uninstall "$d" 2>&1)
+chk "uninstall warns that .env is no longer ignored" 'echo "$out" | grep -q "^WARNING: .env is no longer ignored; add it to .gitignore before git add -A"'
+d="$tmp/envw2"; mkdir -p "$d"; git -C "$d" init -q; inst --tool claude "$d" >/dev/null 2>&1
+out=$(inst --uninstall "$d" 2>&1)
+chk "uninstall: no .env warning without a .env" '! echo "$out" | grep -q "no longer ignored"'
+d="$tmp/envw3"; mkdir -p "$d"; git -C "$d" init -q; printf '.env\n' > "$d/.gitignore"; inst --tool claude "$d" >/dev/null 2>&1
+echo SECRET=1 > "$d/.env"; out=$(inst --uninstall "$d" 2>&1)
+chk "uninstall: no .env warning when the user's own .env line stays" '! echo "$out" | grep -q "no longer ignored"'
 exit $fail

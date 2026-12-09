@@ -266,4 +266,31 @@ mk hi; echo '{}' > "$T/hi/package.json"; mkdir -p "$T/hi/a"; : > "$T/hi/a/x.pyc"
 h=$(grep 'git rm -r --cached' "$T/out")
 case "$h" in *"':(glob)**/*.pyc'"*) ok "hint: fixed glob pathspec";; *) bad "hint: fixed glob pathspec";; esac
 case "$h" in *PWNED*|*a.pyc*|*x.pyc*) bad "hint prints repo file names";; *) ok "hint prints no repo file names";; esac
+# other tracked-file linters: one note listing the kit paths; .prettierignore appended idempotently and undone
+mk qs; echo '{"scripts":{"postlint":"eclint check $(git ls-files)"},"devDependencies":{"eclint":"^2","prettier":"^3"}}' > "$T/qs/package.json"; echo 'root = true' > "$T/qs/.editorconfig"; printf 'dist\n' > "$T/qs/.prettierignore"
+inst --tool claude "$T/qs"; rc1=$?; inst --tool claude "$T/qs"
+[ "$rc1" = 0 ] && ok "linters: install does not fail" || bad "linters: install does not fail"
+grep -q 'eclint/editorconfig' "$T/out" && grep -q 'scripts/factory-\*' "$T/out" && grep -q '\.eclintignore' "$T/out" && ok "linters: note lists eclint hint and kit paths" || bad "linters: note lists eclint hint and kit paths"
+{ [ "$(grep -c '^dist$' "$T/qs/.prettierignore")" = 1 ] && [ "$(grep -c '^\.claude/$' "$T/qs/.prettierignore")" = 1 ] && grep -qxF '.factory/' "$T/qs/.prettierignore"; } && ok "prettierignore: appended once, kept yours" || bad "prettierignore: appended once, kept yours"
+grep -qF '"prettierignore": "appended"' "$T/qs/.open-factory/manifest.json" && ok "prettierignore: manifest records it" || bad "prettierignore: manifest records it"
+git -C "$T/qs" add -A >/dev/null 2>&1; inst --tool claude "$T/qs"
+grep -q 'git add.* \.prettierignore ' "$T/out" && ok "banner: .prettierignore in git add" || bad "banner: .prettierignore in git add"
+bash "$k/install.sh" --uninstall "$T/qs" >/dev/null 2>&1
+[ "$(cat "$T/qs/.prettierignore")" = dist ] && ok "prettierignore: uninstall removes added lines, keeps yours" || bad "prettierignore: uninstall removes added lines, keeps yours"
+mk pr2; echo '{"devDependencies":{"prettier":"^3"}}' > "$T/pr2/package.json"; inst --tool claude "$T/pr2"
+grep -qF '"prettierignore": "created"' "$T/pr2/.open-factory/manifest.json" && ok "prettierignore: created for a prettier dependency" || bad "prettierignore: created for a prettier dependency"
+bash "$k/install.sh" --uninstall "$T/pr2" >/dev/null 2>&1
+[ ! -e "$T/pr2/.prettierignore" ] && ok "prettierignore: created file removed on uninstall" || bad "prettierignore: created file removed on uninstall"
+mk nl; echo '{}' > "$T/nl/package.json"; inst --tool claude "$T/nl"
+{ [ ! -e "$T/nl/.prettierignore" ] && ! grep -q 'may check every tracked file' "$T/out"; } && ok "linters: no note without a linter" || bad "linters: no note without a linter"
+# secret-commit guard is Claude-only: banner says so; summary says so for non-Claude tools
+mk sg; inst --tool codex "$T/sg"
+{ grep -q "git add -f .env && git commit' still succeeds" "$T/out" && grep -q 'factory-check.sh --install-hook' "$T/out" && grep -q '^NOTE: the secret-commit guard is a Claude Code hook only' "$T/out"; } && ok "guard: codex install says the secret-commit guard is Claude-only" || bad "guard: codex install says the secret-commit guard is Claude-only"
+mk sg2; inst --tool claude "$T/sg2"
+{ grep -q "still succeeds" "$T/out" && ! grep -q '^NOTE: the secret-commit guard' "$T/out"; } && ok "guard: claude banner mentions it, no summary warning" || bad "guard: claude banner mentions it, no summary warning"
+# python venv hint
+mk pv; printf '[project]\nname="x"\n' > "$T/pv/pyproject.toml"; inst --tool claude "$T/pv"
+grep -q 'python-venv=1' "$T/out" && ok "python: venv hint" || bad "python: venv hint"
+mkdir "$T/pv/.venv"; inst --tool claude "$T/pv"
+! grep -q 'python-venv=1' "$T/out" && ok "python: no venv hint when .venv exists" || bad "python: no venv hint when .venv exists"
 exit $fail

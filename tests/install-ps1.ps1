@@ -401,5 +401,21 @@ $e2 = NewDir; [System.IO.File]::WriteAllText((Join-Path $e2 'package.json'), '{"
 & $inst $e2 -Tool claude *>&1 | Out-Null
 Check 'non-eslint lint script: no .eslintignore' (-not (Test-Path -LiteralPath (Join-Path $e2 '.eslintignore')))
 
+# other linters: .prettierignore is recorded and undone; secret-commit guard and .env warnings (UNVERIFIED here: pwsh absent when written)
+$q1 = NewDir; [System.IO.File]::WriteAllText((Join-Path $q1 'package.json'), '{"devDependencies":{"eclint":"^2","prettier":"^3"}}'); [System.IO.File]::WriteAllText((Join-Path $q1 '.prettierignore'), "dist`n")
+$q1out = (& $inst $q1 -Tool codex *>&1 | Out-String)
+$q1m = [System.IO.File]::ReadAllText((Join-Path $q1 '.open-factory\manifest.json'))
+Check 'linters: note lists the kit paths and eclint hint' ($q1out.Contains('eclint/editorconfig') -and $q1out.Contains('.eclintignore') -and $q1out.Contains('scripts/factory-*'))
+Check 'prettierignore appended and recorded' (((Get-Content (Join-Path $q1 '.prettierignore')) -contains '.claude/') -and $q1m.Contains('"prettierignore": "appended"') -and $null -ne ($q1m | ConvertFrom-Json))
+Check 'secret-commit guard is stated for a non-Claude install' ($q1out.Contains("secret-commit guard is a Claude Code hook only") -and $q1out.Contains('factory-check.sh --install-hook'))
+& $inst $q1 -Uninstall *>&1 | Out-Null
+Check 'uninstall removes the added .prettierignore lines, keeps yours' (@(Get-Content (Join-Path $q1 '.prettierignore')).Count -eq 1)
+$q2 = NewDir; & git -C $q2 init -q 2>$null; & $inst $q2 -Tool claude *>&1 | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $q2 '.env'), "A=1`n")
+$q2out = (& $inst $q2 -Uninstall *>&1 | Out-String)
+Check 'uninstall warns that .env is no longer ignored' ($q2out.Contains('.env is no longer ignored'))
+$q3 = NewDir; [System.IO.File]::WriteAllText((Join-Path $q3 'pyproject.toml'), "[project]`nname='x'`n")
+Check 'python venv hint' ((& $inst $q3 -Tool claude *>&1 | Out-String).Contains('python-venv=1'))
+
 if ($script:fail) { exit 1 }
 exit 0

@@ -254,6 +254,17 @@ jts() { local got; got=$(printf '%s' "$OUT" | python3 -I -c "$JT_STRICT" "$2" 2>
   if [ "$got" = "$3" ]; then ok "$1"; else bad "$1" "got '$got' want '$3'"; fi; }
 mkrec() { printf '%s' "$2" > "$1"; }
 
+# ---- harness_problems: recurring agent-reported harness faults become a suggestion ----
+H=$T/harness; mkdir -p "$H"
+mkrec "$H/20261201-1000-a.json" '{"goal":"a","status":"built","harness_problems":["gh api is slow","token ghp_abcdefghijklmnopqrstuvwxyz0123 rejected"]}'
+mkrec "$H/20261201-1100-b.json" '{"goal":"b","status":"built","harness_problems":["GH API is slow.",{"x":1},42]}'
+mkrec "$H/20261201-1150-b2.json" '{"goal":"b2","status":"built","harness_problems":["token ghp_abcdefghijklmnopqrstuvwxyz0123 rejected"]}'
+mkrec "$H/20261201-1200-c.json" '{"goal":"c","status":"built","harness_problems":"not a list"}'
+run --runs "$H" --json suggest
+rc_is "harness_problems suggest exits 0" 0
+jt "harness suggestions only of kind harness" 'sorted({s["kind"] for s in d["suggestions"]})' "['harness']"
+jt "no harness suggestion carries a secret" 'any("ghp_" in s["body"] or "ghp_" in s["command"] for s in d["suggestions"])' False
+
 # ---- M1: numeric hardening ----
 N=$T/num; mkdir -p "$N"
 python3 -I - "$N" <<'PYEOF'

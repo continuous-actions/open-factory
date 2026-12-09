@@ -18,14 +18,14 @@ param(
   [switch]$Workflow,
   # Install the Rust-only agents and rules even when the project has no Cargo.toml but another stack is detected.
   [switch]$WithRust,
-  # List every installed file (default: a per-category summary). Mirrors install.sh --verbose.
-  [switch]$Verbose,
   # Remove what the manifest says was installed (files you changed are kept).
   [switch]$Uninstall,
   # Lets install.sh-style flags work: --tool x, --tool=x, --workflow, --uninstall, --help
   [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest
 )
 $ErrorActionPreference = 'Stop'
+# -Verbose is PowerShell's built-in common parameter (CmdletBinding); it and the GNU-style -v/--verbose all list every installed file (mirrors install.sh --verbose)
+$showFiles = ($PSBoundParameters.ContainsKey('Verbose') -and [bool]$PSBoundParameters['Verbose'])
 
 $gnu = @()
 if ($Target -like '-*') { $gnu += $Target; $Target = '.' }
@@ -39,7 +39,7 @@ for ($gi = 0; $gi -lt $gnu.Count; $gi++) {
   elseif ($a -ceq '--uninstall') { $Uninstall = [switch]$true }
   elseif ($a -ceq '--workflow') { $Workflow = [switch]$true }
   elseif ($a -ceq '--with-rust') { $WithRust = [switch]$true }
-  elseif ($a -ceq '-v' -or $a -ceq '--verbose') { $Verbose = [switch]$true }
+  elseif ($a -ceq '-v' -or $a -ceq '--verbose') { $showFiles = $true }
   elseif ($a -ceq '-h' -or $a -ceq '--help') { Get-Help $PSCommandPath -Full; exit 0 }
   elseif ($a.StartsWith('-')) { [Console]::Error.WriteLine("unknown option: $a"); exit 1 }
   else { $Target = $a }
@@ -328,7 +328,7 @@ function Copy-Kit([string]$rel, [string]$outRel) {
     $have = $null
     if (Test-Path -LiteralPath $out -PathType Leaf) { $have = Get-Sha256 $out }
     if ($have -and $have -ceq $want) {
-      $script:unchanged++; if ($Verbose) { Write-Host "unchanged $shown" }
+      $script:unchanged++; if ($showFiles) { Write-Host "unchanged $shown" }
       if ($old) { $newEntries[$shown] = $want }
     } elseif ($have -and $old -and $have -ceq $old) {   # we installed it and you have not touched it: update
       Copy-Item -LiteralPath $from -Destination $out -Force
@@ -345,7 +345,7 @@ function Copy-Kit([string]$rel, [string]$outRel) {
     if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
     Copy-Item -LiteralPath $from -Destination $out
     $newEntries[$shown] = $want
-    $instLog.Add((Get-Category $shown)); if ($Verbose) { Write-Host "installed $shown" }
+    $instLog.Add((Get-Category $shown)); if ($showFiles) { Write-Host "installed $shown" }
   }
 }
 
@@ -658,7 +658,7 @@ if ($instLog.Count -gt 0 -or $script:unchanged -gt 0) {
   $line = "installed $($instLog.Count) files"
   if ($cats) { $line += ": $cats" }
   if ($script:unchanged -gt 0) { $line += "; $($script:unchanged) unchanged" }
-  if (-not $Verbose) { $line += ' (--verbose lists every file)' }
+  if (-not $showFiles) { $line += ' (--verbose lists every file)' }
   Write-Host $line
 }
 Write-Host 'Also installed scripts/safe-merge.sh: a guarded PR merge (head contains base, CI green on that exact head, merge pinned to the SHA).'
@@ -672,25 +672,33 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
   $ErrorActionPreference = $prevEap
 }
 if ($inGit) {
-  # pathspecs derived from the manifest: top-level folders (.github: its kit subfolders and workflow) plus top-level files
+  # pathspecs derived from the manifest (files and link entries, each validated: an old manifest is untrusted): top-level kit folders,
+  # the workflow file by itself, top-level files. .factory/ is limited to stack.conf; *.factory-new and *.factory-backup are excluded.
   $mfPath = Join-Path $dst $manifestRel
-  $top = @('.open-factory', '.gitignore', '.factory')
+  $top = @('.open-factory')
+  $giEdited = ($oldIgnored.Count -gt 0) -or ($script:giState -ne '')
+  if ($giEdited) { $top += '.gitignore' }
+  if (Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) { $top += '.factory/stack.conf' }
   if (Test-Path -LiteralPath $mfPath -PathType Leaf) {
     foreach ($ln in (Get-Content -LiteralPath $mfPath)) {
-      if ($ln -match '^    "([^"]+)": "[0-9a-f]+",?\s*$') {
-        $parts = $Matches[1].Split('/')
-        if ($parts[0] -ceq '.github' -and $parts.Count -gt 2) { $top += "$($parts[0])/$($parts[1])" } elseif ($parts[0] -ceq '.github') { $top += $Matches[1] } else { $top += $parts[0] }
-      }
+      $e = $null
+      if ($ln -match '^    "([^"]+)": "[0-9a-f]+",?\s*$') { $e = $Matches[1] }
+      elseif ($ln -match '^    "([^":]+):[a-z]+",?\s*$') { $e = $Matches[1] }
+      if (-not $e -or -not (Test-ValidRel $e)) { continue }
+      $parts = $e.Split('/')
+      if ($parts[0] -ceq '.github' -and $parts[1] -ceq 'workflows') { $top += $e } elseif ($parts[0] -ceq '.github' -and $parts.Count -gt 2) { $top += "$($parts[0])/$($parts[1])" } elseif ($parts[0] -ceq '.github') { $top += $e } else { $top += $parts[0] }
     }
   }
-  $kitPaths = @($top | Sort-Object -Unique -CaseSensitive | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) })
+  $q = { param($x) "'" + ($x -replace "'", "''") + "'" }
+  $kitPaths = @($top | Sort-Object -Unique -CaseSensitive | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) } | ForEach-Object { & $q $_ })
+  $kitPaths += (& $q ':(exclude)*.factory-new'); $kitPaths += (& $q ':(exclude)*.factory-backup')
   Write-Host ''
   Write-Host '+----------------------------------------------------------------------+'
   Write-Host '| NEXT STEP: commit the kit on your DEFAULT branch (then push)         |'
   Write-Host '+----------------------------------------------------------------------+'
-  Write-Host "  cd $dst && git add -- $($kitPaths -join ' ') && git commit -m 'Add Open Factory'"
+  Write-Host "  cd $(& $q $dst) && git add -- $($kitPaths -join ' ') && git commit -m 'Add Open Factory'"
   Write-Host '  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there.'
-  Write-Host '  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them.'
+  if ($giEdited) { Write-Host '  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them.' }
 } else {
   Write-Host "Next: start your tool in $dst and describe an outcome."
 }

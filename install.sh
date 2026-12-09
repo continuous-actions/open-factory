@@ -457,21 +457,30 @@ fi
 echo "Also installed scripts/safe-merge.sh: a guarded PR merge (head contains base, CI green on that exact head, merge pinned to the SHA)."
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
 if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
-  # pathspecs derived from the manifest: top-level folders (.github: its kit subfolders and workflow) plus top-level files; scripts/ is
-  # named as a folder, so the commit may also pick up scripts of your own (check `git status` first)
-  kit=$(sed -n 's/^    "\([^"]*\)": "[0-9a-f]*",\{0,1\}$/\1/p' "$dst/$manifest" 2>/dev/null | tr -d '\r' | awk -F/ '
-    $1==".github" { if (NF>2) print $1"/"$2; else print $0; next }
-    NF>1 { print $1; next } { print $0 }' | LC_ALL=C sort -u)
+  # pathspecs derived from the manifest (files and link entries; each validated, since an old manifest is untrusted): top-level kit folders,
+  # the workflow file by itself, top-level files; scripts/ is named as a folder, so the commit may also pick up scripts of your own
+  # (check `git status` first). .factory/ is limited to stack.conf; *.factory-new and *.factory-backup are excluded.
+  set -f
   kit_list=""
-  for p in $(printf '%s\n.open-factory\n.gitignore\n.factory\n' "$kit" | grep . | LC_ALL=C sort -u); do if [ -e "$dst/$p" ]; then kit_list="$kit_list$p "; fi; done
-  kit="$kit_list"
+  { manifest_files | cut -d' ' -f1; manifest_links | sed 's/:[a-z]*$//'; } > "$inst_log.paths" 2>/dev/null || true
+  while IFS= read -r p; do
+    [ -n "$p" ] && valid_rel "$p" || continue
+    case "$p" in .github/workflows/*) top="$p";; .github/*/*) top="$(printf '%s' "$p" | cut -d/ -f1-2)";; */*) top="${p%%/*}";; *) top="$p";; esac
+    printf '%s\n' "$top"
+  done < "$inst_log.paths" > "$inst_log.top"
+  gi_edited=0; if [ -s "$gi_added" ] || [ -n "$(manifest_ignored)" ]; then gi_edited=1; fi
+  { cat "$inst_log.top"; echo .open-factory; [ "$gi_edited" = 1 ] && echo .gitignore; [ -e "$dst/.factory/stack.conf" ] && echo .factory/stack.conf; true; } | grep . | LC_ALL=C sort -u > "$inst_log.top2" || true
+  while IFS= read -r p; do if [ -e "$dst/$p" ]; then kit_list="$kit_list $(printf '%q' "$p")"; fi; done < "$inst_log.top2"
+  rm -f "$inst_log.paths" "$inst_log.top" "$inst_log.top2"
+  set +f
+  kit_list="$kit_list $(printf '%q' ':(exclude)*.factory-new') $(printf '%q' ':(exclude)*.factory-backup')"
   echo ""
   echo "+----------------------------------------------------------------------+"
   echo "| NEXT STEP: commit the kit on your DEFAULT branch (then push)         |"
   echo "+----------------------------------------------------------------------+"
-  echo "  cd $dst && git add -- ${kit% } && git commit -m 'Add Open Factory'"
+  echo "  cd $(printf '%q' "$dst") && git add --$kit_list && git commit -m 'Add Open Factory'"
   echo "  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there."
-  echo "  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them."
+  if [ "$gi_edited" = 1 ]; then echo "  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them."; fi
 else
   echo "Next: start your tool in $dst and describe an outcome."
 fi

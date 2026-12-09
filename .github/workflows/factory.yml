@@ -109,7 +109,7 @@ jobs:
                   s=${nm#node-}; [ "$s" != format-check ] || s=format:check
                   for pm in npm pnpm yarn bun; do if [ "$cmd" = "$pm run $s" ]; then add "$pm run $s"; fi; done;;
                 python-ruff) case "$cmd" in "ruff check ."|"ruff check . "*) add "ruff check .";; esac;;
-                python-mypy) case "$cmd" in "mypy ."|"mypy . "*) add "mypy .";; esac;;
+                python-mypy) case "$cmd" in "mypy ."|"mypy . "*) add "mypy ."; add "mypy";; "mypy"|"mypy --"*) add "mypy ."; add "mypy";; esac;;
                 python-pytest) case "$cmd" in "pytest"|"pytest "*) add "pytest";; esac;;
                 go-fmt) add "gofmt -l .";;
                 go-vet) if [ "$cmd" = "go vet ./..." ]; then add "go vet ./..."; fi;;

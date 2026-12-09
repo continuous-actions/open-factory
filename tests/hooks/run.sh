@@ -910,6 +910,14 @@ lib/x.ts:2:2 error lasting"
   sck "stack: a project dir below the repo top runs the check and blocks" 2 "stack checks failed on files you changed \(first: app/src/app.ts" "$sm/app" "" STUB_FAIL=1
   ( cd "$sm" && printf 'node-lint=true\n' > app/.factory/stack.conf && gc commit -qm conf -- app/.factory && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
   sck "stack: a sub-directory project uses its base stack.conf" 0 "" "$sm/app" "" STUB_FAIL=1
+  # H1: a project 3+ levels below the repo top is checked where it is (the reviewed script never jumps to the toplevel), and its reviewed stack.conf applies
+  sd="$tmp/sdeep"; mkdir -p "$sd"; smk "$sd/a/b/c"; rm -rf "$sd/a/b/c/.git"
+  mkdir -p "$sd/a/b/c/.factory"; printf '# reviewed\n' > "$sd/a/b/c/.factory/stack.conf"
+  ( cd "$sd" && git init -q . && git config user.email t@t && git config user.name t && git add -A && gc commit -qm init && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+  printf 'export const a = 1;\nconst x = 2;\n' > "$sd/a/b/c/src/app.ts"
+  sck "stack: a project 3 levels below the repo top blocks on its own checks" 2 "stack checks failed on files you changed \(first: a/b/c/src/app.ts" "$sd/a/b/c" "" STUB_FAIL=1
+  ( cd "$sd" && printf 'node-lint=true\n' > a/b/c/.factory/stack.conf && gc commit -qm conf -- a/b/c/.factory && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+  sck "stack: a project 3 levels below the repo top uses its reviewed stack.conf override" 0 "" "$sd/a/b/c" "" STUB_FAIL=1
   # finding 8: refs/replace cannot swap the reviewed factory-stack.sh
   ( cd "$sm" && printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/weak.sh" && w=$(git hash-object -w "$tmp/weak.sh") && o=$(git rev-parse HEAD:app/scripts/factory-stack.sh) && git replace "$o" "$w" && git rm -qf app/.factory/stack.conf && gc commit -qm noconf && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
   [ "$(cd "$sm" && git show HEAD:app/scripts/factory-stack.sh 2>/dev/null)" = "$(cat "$tmp/weak.sh")" ] && ok "stack: (setup) git replace swaps the blob" || bad "stack: replace setup" "replace not active"

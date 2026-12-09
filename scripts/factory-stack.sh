@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stack detection for the Open Factory gate: finds the non-Rust (and Rust) stacks in the current directory and lists or runs their checks.
-# Usage: scripts/factory-stack.sh --list|--run [--no-rust] [--quick] [--require-complete] [--full-output] [--config PATH] | --init
+# Usage: scripts/factory-stack.sh --list|--run [--no-rust] [--quick] [--require-complete] [--full-output] [--config PATH] [--no-root] | --init
 #   --init      write a commented .factory/stack.conf template if none exists (never overwrites)
 #   --list      print one line per check: stack<TAB>name<TAB>command
 #   --run       run every check; a missing tool or a failing command is a FAIL (exit 1), never a silent skip
@@ -9,24 +9,27 @@
 #               (java-quick=1 in the config, or OPEN_FACTORY_JAVA_QUICK=1): they run the project's build code, with network
 #   --require-complete  exit 3 when detection was incomplete (projects over the cap, skipped directories or symlinked manifests)
 #   --full-output  with --run: print a failing check's whole output (default: first 10 + last 15 lines and a saved log; in CI the full log in a group, nothing saved)
+#   --no-root   stay in the current directory (the project root) instead of jumping to the git toplevel (the Stop hook and the installer pass it)
 #   --config PATH  read overrides from PATH instead of .factory/stack.conf (which is then ignored); PATH must be a regular file
 # Detection looks at the root and manifests up to 2 directories deep, at most 12 projects (see docs/stacks.md). `.factory/stack.conf` (`name=command` lines) overrides or extends the
 # built-in checks. In CI that file must come from the default branch, never from the PR under test: its commands run through `bash -c`.
 set -u
 # Resolve the repo root first: run from a subdirectory (or through a relative script path) this would otherwise detect nothing and report a false green.
-# A project that carries its own copy of the kit (this script's parent directory is the current directory) is its own root.
-sdir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); origpwd=$PWD
+# The jump happens only when this script itself lives inside the repo (a copy kept elsewhere, such as the Stop hook's reviewed copy or the
+# installer's source, serves the directory it was started in) and never with --no-root. A project that carries its own copy of the kit
+# (this script's parent directory is the current directory) is its own root.
+sdir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P); origpwd=$PWD; noroot=0
 mode=""; fullout=0; norust=0; quick=0; reqcomplete=0; incomplete=0; conf=.factory/stack.conf; confset=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --check-rust-tests) mode=rustreg;; --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;; --full-output) fullout=1;;
+    --check-rust-tests) mode=rustreg;; --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;; --no-root) noroot=1;; --full-output) fullout=1;;
     --config) [ $# -ge 2 ] && [ -n "$2" ] || { echo "factory-stack: --config needs a file path" >&2; exit 2; }; conf=$2; confset=1; shift;;
-    -h|--help) sed -n 2,14p "$0"; exit 0;;
+    -h|--help) sed -n 2,15p "$0"; exit 0;;
     *) echo "factory-stack: unknown option: $1" >&2; exit 2;;
   esac; shift
 done
 [ -n "$mode" ] || { echo "factory-stack: pass --list, --run or --init" >&2; exit 2; }
-if [ "$(cd "$sdir/.." && pwd)" != "$PWD" ] && gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && [ "$gtop" != "$PWD" ]; then
+if [ "$noroot" = 0 ] && [ "$(cd "$sdir/.." && pwd -P)" != "$(pwd -P)" ] && gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && [ "$gtop" != "$(pwd -P)" ] && case "$sdir/" in "$gtop"/*) true;; *) false;; esac; then
   # a relative --config path was given from the original directory
   if [ "$confset" = 1 ]; then case "$conf" in /*) ;; *) conf="$origpwd/$conf";; esac; fi
   cd "$gtop" || { echo "factory-stack: cannot enter the repo root $gtop" >&2; exit 2; }
@@ -66,21 +69,60 @@ fi
 
 # autotests = false in the [package] table of Cargo.toml: tests/*.rs are then compiled only when a [[test]] target names them
 rust_autotests_off() { [ -f Cargo.toml ] && [ ! -L Cargo.toml ] && awk '/^\[/ { p = ($0 ~ /^\[package\][[:space:]]*(#.*)?$/) } p && /^[[:space:]]*autotests[[:space:]]*=[[:space:]]*false/ { f = 1 } END { exit !f }' Cargo.toml; }
-# --check-rust-tests: list top-level tests/*.rs and tests/*/main.rs that no [[test]] target covers (by path or by name) and fail
+# --check-rust-tests: list top-level tests/*.rs and tests/*/main.rs that no [[test]] target covers and fail. A [[test]] with a path covers that
+# file; one without a path covers tests/NAME.rs or tests/NAME/main.rs. Files a covered target pulls in with `mod x;` or #[path = "..."] (resolved
+# from the target's directory, as for a crate root) are covered too (helper modules such as tests/util.rs).
 rust_test_registration() {
   rust_autotests_off || { echo "factory-stack: autotests is not false in Cargo.toml; nothing to check"; return 0; }
-  local reg f n miss=""
-  # every path = "..." and name = "..." inside a [[test]] table
-  reg=$(awk '/^\[/ { t = ($0 ~ /^\[\[test\]\][[:space:]]*(#.*)?$/) } t && /^[[:space:]]*(path|name)[[:space:]]*=/ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); gsub(/["\x27 \t\r]/, "", v); sub(/#.*/, "", v); print v }' Cargo.toml)
+  local reg f miss="" cov="" work="" roots="" w dir m p k cand
+  reg=$(awk '
+    function flush() { if (t) { if (path != "") print "P\t" path; else if (name != "") print "N\t" name } path = ""; name = "" }
+    function val(   v) { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*#.*$/, "", v); gsub(/["\047 \t\r]/, "", v); return v }
+    /^\[/ { flush(); t = ($0 ~ /^\[\[test\]\][[:space:]]*(#.*)?$/); next }
+    t && /^[[:space:]]*path[[:space:]]*=/ { path = val() }
+    t && /^[[:space:]]*name[[:space:]]*=/ { name = val() }
+    END { flush() }' Cargo.toml)
+  while IFS=$'\t' read -r k p; do
+    [ -n "$p" ] || continue
+    p=${p#./}
+    if [ "$k" = P ]; then cand="$p"; else cand="tests/$p.rs
+tests/$p/main.rs"; fi
+    while IFS= read -r f; do [ -f "$f" ] && [ ! -L "$f" ] && { work="$work$f"$'\n'; roots="$roots|$f"; }; done <<EOF3
+$cand
+EOF3
+  done <<EOF4
+$reg
+EOF4
+  local guard=0
+  while [ -n "$work" ] && [ "$guard" -lt 500 ]; do
+    guard=$((guard+1))
+    w=${work%%$'\n'*}; work=${work#*$'\n'}
+    case "$cov" in *"|$w|"*) continue;; esac
+    cov="$cov|$w|"
+    # a target (crate root) or mod.rs resolves `mod x;` beside itself; any other module file inside a directory named after it
+    case "|$roots|" in *"|$w|"*) dir=${w%/*};; *) case "$w" in */mod.rs) dir=${w%/*};; *) dir=${w%.rs};; esac;; esac
+    while IFS= read -r m; do
+      [ -n "$m" ] || continue
+      for cand in "$dir/$m.rs" "$dir/$m/mod.rs"; do [ -f "$cand" ] && [ ! -L "$cand" ] && work="$work$cand"$'\n'; done
+    done <<EOF5
+$(grep -hoE '^[[:space:]]*(pub(\([a-z]+\))?[[:space:]]+)?mod[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*;' "$w" 2>/dev/null | sed -E 's/^[[:space:]]*(pub(\([a-z]+\))?[[:space:]]+)?mod[[:space:]]+//; s/[[:space:]]*;$//')
+EOF5
+    while IFS= read -r m; do
+      [ -n "$m" ] || continue
+      cand="${w%/*}/$m"; cand=${cand#./}
+      [ -f "$cand" ] && [ ! -L "$cand" ] && work="$work$cand"$'\n'
+    done <<EOF6
+$(grep -hoE '#\[path[[:space:]]*=[[:space:]]*"[^"]+"\]' "$w" 2>/dev/null | sed -E 's/^#\[path[[:space:]]*=[[:space:]]*"//; s/"\]$//')
+EOF6
+  done
   for f in tests/*.rs tests/*/main.rs; do
     [ -f "$f" ] || continue
-    case "$f" in tests/*/main.rs) n=${f#tests/}; n=${n%/main.rs};; *) n=${f#tests/}; n=${n%.rs};; esac
-    printf '%s\n' "$reg" | grep -qxF -e "$f" -e "$n" && continue
+    case "$cov" in *"|$f|"*) continue;; esac
     miss="$miss $f"
   done
   if [ -n "$miss" ]; then
-    echo "FAIL: autotests = false, so these test files are never compiled or run (no [[test]] target names them):$miss" >&2
-    echo "      add a [[test]] entry (name = ..., path = ...) for each, or remove autotests = false." >&2
+    echo "FAIL: autotests = false, so these test files are never compiled or run (no [[test]] target names or includes them):$miss" >&2
+    echo "      add a [[test]] entry (name = ..., path = ...) for each, remove autotests = false, or opt out with rust-test-registration=true in .factory/stack.conf." >&2
     return 1
   fi
   return 0
@@ -167,13 +209,15 @@ pyresolve() { # DIR TOOL: the virtualenv tool for a project dir (here, then each
 hasuvlock() { [ -f "$1/uv.lock" ]; }
 hasgradlew() { [ -x "$1/gradlew" ] && [ -f "$1/gradlew" ]; }
 
-# mypy_files_set: the current directory's mypy config (pyproject [tool.mypy], mypy.ini, .mypy.ini, setup.cfg [mypy]) sets `files`
+# mypy_files_set: does the mypy config that mypy itself would read set `files`? mypy tries mypy.ini, .mypy.ini, pyproject.toml ([tool.mypy]),
+# setup.cfg ([mypy]) in that order and uses the first one that has the section; the others are ignored.
 mypy_files_set() {
   local f hdr
-  for f in pyproject.toml mypy.ini .mypy.ini setup.cfg; do
+  for f in mypy.ini .mypy.ini pyproject.toml setup.cfg; do
     [ -f "$f" ] && [ ! -L "$f" ] || continue
     case "$f" in pyproject.toml) hdr='^\[tool\.mypy\][[:space:]]*(#.*)?$';; *) hdr='^\[mypy\][[:space:]]*(#.*)?$';; esac
-    awk -v h="$hdr" '/^\[/ { p = ($0 ~ h) } p && /^[[:space:]]*files[[:space:]]*=/ { f = 1 } END { exit !f }' "$f" && return 0
+    grep -qE "$hdr" "$f" 2>/dev/null || continue
+    awk -v h="$hdr" '/^\[/ { p = ($0 ~ h) } p && /^[[:space:]]*files[[:space:]]*=/ { f = 1 } END { exit !f }' "$f"; return
   done
   return 1
 }
@@ -189,7 +233,8 @@ done
 if [ "$norust" = 0 ] && [ "$cur" = . ] && [ -f Cargo.toml ]; then
   add rust rust-fmt 'cargo fmt --all -- --check'; add rust rust-clippy 'cargo clippy --workspace --all-targets -- -D warnings' 1
   add rust rust-test 'cargo test --workspace' 1
-  if rust_autotests_off; then add rust rust-test-registration 'bash scripts/factory-stack.sh --check-rust-tests'; fi
+  # the invoking script's own path (not scripts/factory-stack.sh in the project), and --no-root: the check reads the current directory's Cargo.toml
+  if rust_autotests_off; then add rust rust-test-registration "bash $(printf '%q' "$sdir/factory-stack.sh") --check-rust-tests --no-root"; fi
 fi
 
 # Node / TypeScript: only scripts the package.json actually defines, run through the package manager the lockfile names.
@@ -304,6 +349,8 @@ if [ -f "$conf" ]; then
     n="${line%%=*}"; c="${line#*=}"
     n="${n%"${n##*[![:space:]]}"}"; c="${c#"${c%%[![:space:]]*}"}"
     case "$n" in ''|-*|*[!A-Za-z0-9_.:/@+-]*) echo "factory-stack: $conf:$ln: bad check name" >&2; exit 2;; esac
+    # --no-rust leaves the Rust rows to the caller (which runs cargo itself): an override of one must not come back as a custom row
+    if [ "$norust" = 1 ]; then case "$n" in rust-fmt|rust-clippy|rust-test|rust-test-registration) continue;; esac; fi
     case "$c" in *$'\t'*) echo "factory-stack: $conf:$ln: tabs are not allowed in a command" >&2; exit 2;; esac
     [ -n "$c" ] || { echo "factory-stack: $conf:$ln: empty command for '$n' (a check cannot be silently disabled)" >&2; exit 2; }
     # reserved option: python-venv=1 lets --run prefer the project's own .venv/venv tools (off by default: the repo controls that file)

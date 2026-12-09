@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tool-neutral Open Factory gate: works from any shell, CI or git hook, with or without an agent tool.
-# Runs from the git repo root even when started in a subdirectory (unless that directory holds its own copy of the kit).
+# Runs from the project root even when started in a subdirectory: the nearest directory above (or at) the current one that holds a copy of the kit, else the git
+# repo root; when the kit lives above a project that has its own Cargo.toml (examples/*), the directory holding that Cargo.toml.
 # Usage: scripts/factory-check.sh [--staged|--all|--changed [BASE]] [--quick] [--max-allow N] [--require-checks] [--install-hook]
 #   --all (default)  check every line of every tracked and untracked Rust file
 #   --staged         check only files staged for commit (for a pre-commit hook)
@@ -39,11 +40,30 @@ while [ $# -gt 0 ]; do
 done
 command -v jq >/dev/null || { echo "factory-check: jq is required" >&2; exit 1; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# Run from the repo root: from a subdirectory (or via a relative script path) nothing would be detected and the gate would be a false green.
-# A project that carries its own copy of the kit (the kit's parent directory is the current directory) is its own root.
-if [ "$(cd "$here/.." && pwd)" != "$PWD" ] && gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && [ "$gtop" != "$PWD" ]; then
-  cd "$gtop" || { echo "factory-check: cannot enter the repo root $gtop" >&2; exit 1; }
-  echo "factory-check: running from the repo root $gtop"
+# Run from the project root: from a subdirectory (or via a relative script path) nothing would be detected and the gate would be a false green.
+# Walk up from here to the git toplevel and stop at the first directory that is the kit's parent or holds scripts/factory-check.sh (a project with its
+# own copy of the kit is its own root); none found: the toplevel. If that directory has no Cargo.toml but one nearer to the start does (the kit sits above
+# a Rust project, as in examples/*), that Cargo.toml's directory is the root so the Rust gate still runs.
+herep=$(cd "$here/.." && pwd -P)
+if gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && [ "$gtop" != "$(pwd -P)" ]; then
+  stop=""; wd=$(pwd -P)
+  while :; do
+    if [ "$wd" = "$herep" ] || [ -f "$wd/scripts/factory-check.sh" ]; then stop=$wd; break; fi
+    [ "$wd" != "$gtop" ] && [ "$wd" != / ] && [ -n "$wd" ] || break
+    wd=${wd%/*}
+  done
+  [ -n "$stop" ] || stop=$gtop
+  if [ "$stop" != "$(pwd -P)" ] && [ ! -f "$stop/Cargo.toml" ]; then
+    wd=$(pwd -P)
+    while [ "$wd" != "$stop" ] && [ -n "$wd" ] && [ "$wd" != / ]; do
+      if [ -f "$wd/Cargo.toml" ]; then stop=$wd; break; fi
+      wd=${wd%/*}
+    done
+  fi
+  if [ "$stop" != "$(pwd -P)" ]; then
+    cd "$stop" || { echo "factory-check: cannot enter the project root $stop" >&2; exit 1; }
+    echo "factory-check: running from the project root $stop"
+  fi
 fi
 hd=""
 for d in "$here/../.claude/hooks" "$here/../.agents/hooks" "$PWD/.claude/hooks" "$PWD/.agents/hooks"; do [ -f "$d/rust-panic-check.sh" ] && { hd=$d; break; }; done
@@ -73,6 +93,9 @@ elif [ "$mode" != all ]; then echo "factory-check: --$mode needs a git repositor
 else files=$(find . -name '*.rs' -not -path './target/*' | sed 's#^\./##'); fi
 # evals/tasks/*/hidden and */ref hold deliberately bad Rust (the eval reference answers and hidden tests): not production code
 rs=$(printf '%s\n' "$files" | grep '\.rs$' | grep -Ev '^(.*/)?evals/tasks/[^/]+/(hidden|ref)/' || true)
+# Rust gate scope: Rust files, or a changed Cargo.toml / Cargo.lock (a dependency or [[test]] edit can break the build with no .rs change)
+rsgate=$rs
+if printf '%s\n' "$files" | grep -qE '(^|/)Cargo\.(toml|lock)$'; then rsgate=${rsgate:-Cargo manifest}; fi
 
 # The Rust panic scan and its lines are printed only when Rust files are in scope (no Rust noise in other stacks).
 n=0; markers=0
@@ -90,23 +113,28 @@ if [ -n "$rs" ]; then
 fi
 if [ -n "$maxallow" ] && [ "$markers" -gt "$maxallow" ]; then echo "FAIL: $markers allow-panic markers exceed --max-allow $maxallow" >&2; fail=1; fi
 
-if [ -f Cargo.toml ] && command -v cargo >/dev/null && [ -n "$rs" ]; then
+if [ -f Cargo.toml ] && command -v cargo >/dev/null && [ -n "$rsgate" ]; then
   ran=1; echo "== cargo fmt"; cargo fmt --all -- --check >&2 || fail=1
   if [ "$quick" = 0 ]; then
     # the commands come from factory-stack.sh so a .factory/stack.conf override (rust-clippy=..., rust-test=...) is honoured
     cclip='cargo clippy --workspace --all-targets -- -D warnings'; ctest='cargo test --workspace'
     if [ -f "$here/factory-stack.sh" ]; then
-      rrows=$(bash "$here/factory-stack.sh" --list 2>/dev/null) || rrows=""
+      rrows=$(bash "$here/factory-stack.sh" --list --no-root 2>/dev/null) || rrows=""
       x=$(printf '%s\n' "$rrows" | awk -F'\t' '$2=="rust-clippy"{print $3; exit}'); [ -z "$x" ] || cclip=$x
       x=$(printf '%s\n' "$rrows" | awk -F'\t' '$2=="rust-test"{print $3; exit}'); [ -z "$x" ] || ctest=$x
     fi
     echo "== cargo clippy"; bash -c "$cclip" </dev/null >&2 || fail=1
     echo "== cargo test"; bash -c "$ctest" </dev/null >&2 || fail=1
   else qskip="rust-clippy, rust-test"; fi
-  # autotests = false: a tests/*.rs file no [[test]] target names is never compiled, so the gates above pass without running it
-  if [ -f "$here/factory-stack.sh" ]; then bash "$here/factory-stack.sh" --check-rust-tests >&2 || fail=1; fi
-elif [ -f Cargo.toml ] && [ -n "$rs" ]; then echo "FAIL: Cargo.toml present but cargo is not installed, so fmt and clippy did not run" >&2; fail=1
+elif [ -f Cargo.toml ] && [ -n "$rsgate" ]; then echo "FAIL: Cargo.toml present but cargo is not installed, so fmt and clippy did not run" >&2; fail=1
 elif [ -f Cargo.toml ]; then echo "== cargo checks skipped (no Rust files in scope)"; fi
+# autotests = false: a tests/*.rs file no [[test]] target names is never compiled, so the gates above pass without running it. This check is cheap and
+# needs no cargo, so it runs whenever a Cargo.toml exists, whatever is in scope. The command comes from the stack list so a rust-test-registration=...
+# override in .factory/stack.conf (for example `true`) is honoured.
+if [ -f Cargo.toml ] && [ -f "$here/factory-stack.sh" ]; then
+  rtr=$(bash "$here/factory-stack.sh" --list --no-root 2>/dev/null | awk -F'\t' '$2=="rust-test-registration"{print $3; exit}')
+  if [ -n "$rtr" ]; then ran=1; echo "== rust test registration"; bash -c "$rtr" </dev/null >&2 || fail=1; fi
+fi
 # The Rust gate is root-only; say loudly when a nested Cargo.toml is therefore not covered.
 if [ ! -f Cargo.toml ]; then
   find . -maxdepth 3 \( -name node_modules -o -name .git -o -name target -o -name vendor -o -name dist -o -name build -o -name .venv -o -name .factory \) -prune -o -type f -name Cargo.toml -print 2>/dev/null | sed 's#^\./##; s#/[^/]*$##' | LC_ALL=C sort -u | head -12 |
@@ -129,11 +157,11 @@ if [ -f "$stk" ]; then
   stkargs="--no-rust"; [ "$quick" = 1 ] && stkargs="--no-rust --quick"
   # shellcheck disable=SC2086  # fixed flags, word splitting intended
   rcflag=""; [ "$reqchecks" = 1 ] && rcflag="--require-complete"
-  rows=$(bash "$stk" --list $stkargs $rcflag); src=$?
+  rows=$(bash "$stk" --list --no-root $stkargs $rcflag); src=$?
   if [ "$src" = 3 ]; then echo "FAIL: stack detection incomplete (--require-checks): projects were skipped or dropped, see warnings" >&2; fail=1
   elif [ "$src" != 0 ]; then echo "FAIL: factory-stack.sh could not read its configuration" >&2; fail=1; rows=""; fi
   if [ "$quick" = 1 ]; then
-    allrows=$(bash "$stk" --list --no-rust 2>/dev/null | cut -f2) || allrows=""
+    allrows=$(bash "$stk" --list --no-root --no-rust 2>/dev/null | cut -f2) || allrows=""
     keptrows=$(printf '%s\n' "$rows" | cut -f2)
     for nmx in $allrows; do case " $(printf '%s ' $keptrows)" in *" $nmx "*) ;; *) qskip="${qskip:+$qskip, }$nmx";; esac; done
   fi
@@ -142,7 +170,7 @@ if [ -f "$stk" ]; then
     echo "== stacks ($nstack check(s))"
     ran=1
     # shellcheck disable=SC2086
-    bash "$stk" --run $stkargs || fail=1
+    bash "$stk" --run --no-root $stkargs || fail=1
   fi
 else
   stkmissing=1

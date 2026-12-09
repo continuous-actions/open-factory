@@ -542,5 +542,54 @@ has rs-clippy-override "$(cat "$tmp/cl")" "cargo clippy --lib --tests"
 printf '[package]\nname="x"\nautotests = false\n' > "$p/Cargo.toml"; mkdir "$p/tests"; : > "$p/tests/lost.rs"
 out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash scripts/factory-check.sh 2>&1); eq rs-autotests-rc $? 1; has rs-autotests "$out" "tests/lost.rs"
 
+# --- H1: the root jump happens only for a script that lives inside the repo, and never with --no-root
+kit "noroot"; echo module > "$p/go.mod"; mkdir -p "$p/pkg/deep"; echo module > "$p/pkg/deep/go.mod"
+(cd "$p" && git init -q && git add -A && git -c user.email=a@b -c user.name=n commit -qm i)
+eq noroot-injrepo-jumps "$(cd "$p/pkg/deep" && bash ../../scripts/factory-stack.sh --list 2>/dev/null | cut -f2 | grep -c ':pkg/deep')" 3
+eq noroot-flag "$(cd "$p/pkg/deep" && bash ../../scripts/factory-stack.sh --list --no-root 2>/dev/null | cut -f2 | tr '\n' ' ')" "go-fmt go-vet go-test "
+mkdir -p "$tmp/outkit"; cp "$repo/scripts/factory-stack.sh" "$tmp/outkit/"
+eq noroot-outside-script "$(cd "$p/pkg/deep" && bash "$tmp/outkit/factory-stack.sh" --list 2>/dev/null | cut -f2 | tr '\n' ' ')" "go-fmt go-vet go-test "
+(cd "$p/pkg/deep" && bash "$tmp/outkit/factory-stack.sh" --init >/dev/null 2>&1); [ -f "$p/pkg/deep/.factory/stack.conf" ] && [ ! -e "$p/.factory/stack.conf" ] && ok || bad "init outside script wrote outside the project"
+# M2: the nearest directory holding a kit copy is the root; a kit above a Rust project leaves the gate in that project
+mkdir -p "$p/sub/scripts" "$p/sub/a/b"; cp "$repo/scripts/factory-check.sh" "$repo/scripts/factory-stack.sh" "$p/sub/scripts/"; echo module > "$p/sub/go.mod"
+out=$(cd "$p/sub/a/b" && bash ../../../scripts/factory-check.sh --quick 2>&1); has walk-nearest-kit "$out" "running from the project root $(cd "$p/sub" && pwd -P)"
+kit "exroot"; mkdir -p "$p/examples/ex/src"; printf '[package]\nname="x"\nversion="0.1.0"\n' > "$p/examples/ex/Cargo.toml"; echo 'fn main() {}' > "$p/examples/ex/src/main.rs"
+(cd "$p" && git init -q && git add -A && git -c user.email=a@b -c user.name=n commit -qm i)
+: > "$tmp/cl"; out=$(cd "$p/examples/ex" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash ../../scripts/factory-check.sh --all 2>&1); eq example-style-rc $? 0
+has example-style-cargo "$(cat "$tmp/cl")" "cargo test --workspace"; case "$out" in *"running from"*) bad "example-style run jumped to the toplevel";; *) ok;; esac
+# M3: a rust-* override does not come back as a custom row under --no-rust (factory-check --quick, the Stop hook)
+kit "rs ov"; printf '[package]\nname="x"\n' > "$p/Cargo.toml"; mkdir "$p/.factory"; printf 'rust-clippy=cargo clippy --lib\nrust-test=echo t\nrust-fmt=echo f\nmy-check=echo c\n' > "$p/.factory/stack.conf"
+eq norust-override "$(cd "$p" && stack --list --no-rust --quick | cut -f2 | tr '\n' ' ')" "my-check "
+eq rust-override-listed "$(cd "$p" && stack --list | cut -f2 | tr '\n' ' ')" "rust-fmt rust-clippy rust-test my-check "
+: > "$tmp/cl"; mkdir -p "$p/src"; echo 'fn main() {}' > "$p/src/main.rs"; out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash scripts/factory-check.sh --quick 2>&1)
+case "$out" in *"== stacks (1 check"*) ok;; *) bad "quick with rust override: $out";; esac; case "$(cat "$tmp/cl")" in *clippy*|*"cargo test"*) bad "quick ran an overridden rust row";; *) ok;; esac
+# M4/L1: helper modules a registered test includes are covered; a name next to a path does not cover tests/NAME.rs; opt-out through stack.conf
+p=$(newproj rs-mod); printf '[package]\nname="x"\nautotests = false\n\n[[test]]\nname = "a"\npath = "./tests/a.rs"\n' > "$p/Cargo.toml"
+mkdir -p "$p/tests/common" "$p/tests/support"; printf 'mod util;\nmod common;\n#[path = "support/s.rs"]\nmod s;\n' > "$p/tests/a.rs"
+: > "$p/tests/util.rs"; : > "$p/tests/common/mod.rs"; : > "$p/tests/support/s.rs"
+(cd "$p" && stack --check-rust-tests >/dev/null 2>&1); eq rs-mod-covered $? 0
+: > "$p/tests/loose.rs"; out=$(cd "$p" && stack --check-rust-tests 2>&1); eq rs-mod-loose $? 1; has rs-mod-loose-name "$out" "tests/loose.rs"
+printf '[package]\nname="x"\nautotests = false\n\n[[test]]\nname = "loose"\npath = "tests/a.rs"\n' > "$p/Cargo.toml"
+out=$(cd "$p" && stack --check-rust-tests 2>&1); eq rs-name-with-path $? 1; has rs-name-with-path-msg "$out" "tests/loose.rs"
+mkdir "$p/.factory"; printf 'rust-test-registration=true\n' > "$p/.factory/stack.conf"
+has rs-reg-override-row "$(cd "$p" && stack --list)" "rust-test-registration	true"
+kit "rs regov"; cp -r "$p/tests" "$p/Cargo.toml" "$p/.factory" "$tmp/rs-mod/" 2>/dev/null; cp -r "$tmp/rs-mod/tests" "$tmp/rs-mod/Cargo.toml" "$tmp/rs-mod/.factory" "$p/"; mkdir -p "$p/src"; echo 'fn main() {}' > "$p/src/main.rs"
+: > "$tmp/cl"; (cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash scripts/factory-check.sh >/dev/null 2>&1); eq rs-reg-override-gate $? 0
+# M5: a changed Cargo.toml alone puts the Rust gate in scope (--changed); the registration check runs without Rust files in scope
+kit "rs manifest"; printf '[package]\nname="x"\nversion="0.1.0"\n' > "$p/Cargo.toml"; mkdir "$p/src"; echo 'fn main() {}' > "$p/src/main.rs"
+(cd "$p" && git init -q -b main && git add -A && git -c user.email=a@b -c user.name=n commit -qm i); printf '# c\n' >> "$p/Cargo.toml"
+: > "$tmp/cl"; (cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash scripts/factory-check.sh --changed HEAD >/dev/null 2>&1); has rs-manifest-scope "$(cat "$tmp/cl")" "cargo fmt"
+printf '[package]\nname="x"\nautotests = false\n' > "$p/Cargo.toml"; mkdir "$p/tests"; : > "$p/tests/lost.rs"; (cd "$p" && git add -A && git -c user.email=a@b -c user.name=n commit -qm l)
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash scripts/factory-check.sh --changed HEAD 2>&1); eq rs-reg-no-scope $? 1; has rs-reg-no-scope-msg "$out" "tests/lost.rs"
+# H1: the installer's --init into a subdirectory of a git repo that also holds the kit source writes only inside the target
+ig="$tmp/instrepo"; rm -rf "$ig"; mkdir -p "$ig/a/b/c"; (cd "$repo" && tar --exclude=.git -cf - .) | (mkdir -p "$ig/kit" && cd "$ig/kit" && tar -xf -)
+(cd "$ig" && git init -q); echo module > "$ig/a/b/c/go.mod"
+bash "$ig/kit/install.sh" --tool claude "$ig/a/b/c" >/dev/null 2>&1
+[ -f "$ig/a/b/c/.factory/stack.conf" ] && [ ! -e "$ig/.factory" ] && [ ! -e "$ig/a/.factory" ] && ok || bad "installer --init wrote outside the target subdirectory"
+# L5: only the first mypy config that has the section counts (mypy.ini, .mypy.ini, pyproject.toml, setup.cfg)
+p=$(newproj mypyorder); printf '[tool.mypy]\nfiles = ["src"]\n' > "$p/pyproject.toml"; printf '[mypy]\nstrict = true\n' > "$p/mypy.ini"
+has mypy-order-ini "$(cd "$p" && stack --list | cut -f3)" "mypy . --exclude"
+rm "$p/mypy.ini"; printf '[mypy]\nstrict = true\n' > "$p/setup.cfg"; has mypy-order-pyproject "$(cd "$p" && stack --list | cut -f3)" "mypy --exclude"
+
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

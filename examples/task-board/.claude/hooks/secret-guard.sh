@@ -160,40 +160,47 @@ tok_print() { # tok_print <what>: block a command that prints a credential
 # command (split on ; & | ( ) and newlines) after git's own global options (-C dir, -c k=v, --git-dir x, ...) and wrappers
 # (sudo, env, command, time) are skipped. A plain git push, git push -u origin branch and git push origin HEAD:refs/heads/x pass.
 push_guard() {
-  local seg a bad="" w n gi
+  local seg w
   while IFS= read -r seg; do
-    seg=${seg//[\"\'\\]/}   # quotes and backslashes: "push", pu\sh, \+main
-    set -f; set -- $seg; set +f
+    case "$seg" in *git*) ;; *) continue;; esac   # cheap skip: no git word
+    # remaining quotes and backslashes are dropped ("push", pu\sh, \+main)
+    seg=${seg//[\"\'\\]/}
     case "${seg# }" in echo\ *|printf\ *) continue;; esac   # text that only mentions a push
-    gi=0   # find a git word anywhere (after if/then/do/eval/timeout/sh -c ...), not only at the start
-    while [ $# -gt 0 ]; do w=${1##*/}; [ "$w" = git ] && { gi=1; shift; break; }; shift; done
-    [ "$gi" = 1 ] || continue
-    while [ $# -gt 0 ]; do   # git global options
-      case "$1" in
-        -c) shift; case "${1:-}" in *mirror*|*push*|*alias*|*force*) bad="-c $1";; esac; shift;;
-        -C|--git-dir|--work-tree|--namespace|--exec-path|--config-env) shift; shift;;
-        -*) shift;;
-        *) break;;
-      esac
+    set -f; set -- $seg; set +f
+    while [ $# -gt 0 ]; do   # every git word in the segment (sudo -u git git push ...), not only the first
+      w=${1##*/}; shift
+      [ "$w" = git ] && push_guard_args "$@"
     done
-    [ -z "$bad" ] || [ "${1:-}" = push ] || bad=""
-    [ "${1:-}" = push ] || continue; shift
-    for a in "$@"; do
-      [ -n "$bad" ] && break
-      case "$a" in
-        --)  ;;
-        --*) w=${a#--}; w=${w%%=*}   # long options may be abbreviated (--mirr, --del, --force-w): any prefix of the dangerous ones
-          if [ -n "$w" ]; then for n in force force-with-lease force-if-includes mirror prune delete; do case "$n" in "$w"*) bad=$a;; esac; done; fi;;
-        -*) case "${a#-}" in *[fd]*) bad=$a;; esac;;
-        +*|:?*) bad=$a;;
-      esac
-    done
-    if [ -n "$bad" ]; then
-      echo "Blocked: git push with '$bad' rewrites or deletes remote history. Push normally (git push -u origin <branch>); if a force or delete is truly needed, the user must run it themselves. If the command only mentions it in text (a commit message or PR body), write the text to a file and use git commit -F or gh pr create --body-file." >&2; exit 2
-    fi
   done <<EOF
-$(printf '%s\n' "$1" | tr ';&|()`' '\n\n\n\n\n\n')
+$(printf '%s\n' "$1" | sed -E -e 's/"[^"]* [^"]*"/Q/g' -e "s/'[^']* [^']*'/Q/g" | tr ';&|()`' '\n\n\n\n\n\n')
 EOF
+}
+# push_guard_args <words after git>: exits 2 when the git command is a dangerous push
+push_guard_args() {
+  local a n w bad=""
+  while [ $# -gt 0 ]; do   # git global options
+    case "$1" in
+      -c) shift; case "${1:-}" in *mirror*|*push*|*alias*|*force*) bad="-c $1";; esac; shift;;
+      -C|--git-dir|--work-tree|--namespace|--exec-path|--config-env) shift; shift;;
+      -*) shift;;
+      *) break;;
+    esac
+  done
+  [ "${1:-}" = push ] || [ -n "$bad" ] || return 0
+  [ "${1:-}" = push ] && shift
+  for a in "$@"; do
+    [ -n "$bad" ] && break
+    case "$a" in
+      --) ;;
+      --*) w=${a#--}; w=${w%%=*}   # long options may be abbreviated (--mirr, --del, --force-w): any prefix of the dangerous ones
+        if [ -n "$w" ]; then for n in force force-with-lease force-if-includes mirror prune delete; do case "$n" in "$w"*) bad=$a;; esac; done; fi;;
+      -*) case "${a#-}" in *[fd]*) bad=$a;; esac;;
+      +*|:?*) bad=$a;;
+    esac
+  done
+  if [ -n "$bad" ]; then
+    echo "Blocked: git push with '$bad' rewrites or deletes remote history. Push normally (git push -u origin <branch>); if a force or delete is truly needed, the user must run it themselves. If the command only mentions it in text (a commit message or PR body), write the text to a file and use git commit -F or gh pr create --body-file." >&2; exit 2
+  fi
 }
 # Bash: best-effort scan of the command's words for secret files (cat .env, echo > .env, source .env,
 # grep K path/.env, cp ~/.ssh/id_rsa x, anything under ~/.config/gcloud even when @ splits the word). Not a sandbox: variables, globs and scripts can still reach files.

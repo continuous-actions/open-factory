@@ -8,7 +8,7 @@
 #   --quick     leave out slow checks (tests, mvn verify, gradle check); Java compile checks run in their place only when opted in
 #               (java-quick=1 in the config, or OPEN_FACTORY_JAVA_QUICK=1): they run the project's build code, with network
 #   --require-complete  exit 3 when detection was incomplete (projects over the cap, skipped directories or symlinked manifests)
-#   --full-output  with --run: print a failing check's whole output (default: first 10 + last 15 lines and a saved log; in CI the full log in a group)
+#   --full-output  with --run: print a failing check's whole output (default: first 10 + last 15 lines and a saved log; in CI the full log in a group, nothing saved)
 #   --config PATH  read overrides from PATH instead of .factory/stack.conf (which is then ignored); PATH must be a regular file
 # Detection looks at the root and manifests up to 2 directories deep, at most 12 projects (see docs/stacks.md). `.factory/stack.conf` (`name=command` lines) overrides or extends the
 # built-in checks. In CI that file must come from the default branch, never from the PR under test: its commands run through `bash -c`.
@@ -60,11 +60,14 @@ javaquick=0; [ "${OPEN_FACTORY_JAVA_QUICK:-}" = 1 ] && javaquick=1
 # Python virtualenv preference at --run time: opt-in (python-venv=1 in the config, or OPEN_FACTORY_VENV=1)
 pyvenv=0; [ "${OPEN_FACTORY_VENV:-}" = 1 ] && pyvenv=1
 clog=""; logdir=""
+# CI mode (::group:: output): GITHUB_ACTIONS or CI set to something other than empty, false or 0
+ci=0
+for cv in "${GITHUB_ACTIONS:-}" "${CI:-}"; do case "$cv" in ''|false|FALSE|False|0) ;; *) ci=1;; esac; done
 # Manifests at depth 1-2 (skipping dependency and build dirs). Cargo.toml is not a stack-script project.
 # NUL-separated so a newline in a name cannot split it; unsupported names and dirs we skip on purpose are reported, never silent.
 start=$PWD; list=""
 fdir=$(mktemp -d "${TMPDIR:-/tmp}/factory-stack.XXXXXX" 2>/dev/null) || fdir=""
-trap '[ -z "$fdir" ] || rm -rf "$fdir"; [ "${failed:-0}" != 0 ] || [ -z "${logdir:-}" ] || rm -rf "$logdir"' EXIT
+trap '[ -z "$fdir" ] || rm -rf "$fdir"' EXIT
 if [ -z "$fdir" ]; then echo "factory-stack: WARNING no scratch directory (mktemp failed): sub-project detection skipped" >&2; incomplete=1; fi
 # find runs to a file so its exit status and errors are seen: an unreadable directory means detection is incomplete, never silently empty
 if [ -n "$fdir" ]; then
@@ -344,18 +347,24 @@ while [ "$i" -lt "${#nm[@]}" ]; do
       lg=/dev/null; keep=""
       if [ -n "$clog" ]; then
         lg=$clog
-        # persist the full log (the scratch dir is removed on exit); logs of failed checks only, removed again when the whole run passes
-        if [ -z "$logdir" ]; then logdir=$(mktemp -d "${TMPDIR:-/tmp}/factory-stack-logs.XXXXXX" 2>/dev/null) || logdir=""; fi
-        [ -z "$logdir" ] || { lname="$i.${nm[$i]//[\/:]/_}.log"; cp "$clog" "$logdir/$lname" 2>/dev/null && keep="$logdir/$lname"; }
         tot=$(wc -l < "$clog" | tr -d ' ')
-        if [ "$fullout" = 1 ]; then cat "$clog" >&2
-        elif [ -n "${GITHUB_ACTIONS:-}${CI:-}" ]; then
-          echo "::group::full output of ${nm[$i]}" >&2; cat "$clog" >&2; echo "::endgroup::" >&2
-        elif [ "$tot" -le 25 ]; then cat "$clog" >&2
+        if [ "$fullout" = 1 ] || [ "$ci" = 1 ]; then
+          # everything is printed, so no extra log is saved (nothing to leak)
+          if [ "$fullout" = 1 ]; then cat "$clog" >&2
+          else echo "::group::full output of ${nm[$i]}" >&2; cat "$clog" >&2; echo "::endgroup::" >&2; fi
+          keep="printed above"
         else
-          head -n 10 "$clog" >&2
-          echo "... ($((tot-25)) line(s) omitted${keep:+; full log: $keep}) ..." >&2
-          tail -n 15 "$clog" >&2
+          # persist the full log (the scratch dir is removed on exit); only for a failing check that is shown capped
+          if [ -z "$logdir" ]; then logdir=$(mktemp -d "${TMPDIR:-/tmp}/factory-stack-logs.XXXXXX" 2>/dev/null) || logdir=""; fi
+          [ -z "$logdir" ] || { lname="$i.${nm[$i]//[\/:]/_}.log"; cp "$clog" "$logdir/$lname" 2>/dev/null && keep="$logdir/$lname"; }
+          if [ "$tot" -le 25 ] || [ -z "$keep" ]; then
+            cat "$clog" >&2   # short, or no log could be saved: never hide output that cannot be recovered
+            [ "$tot" -le 25 ] || echo "factory-stack: could not save a log (mktemp or copy failed); the whole output is shown above (--full-output also prints it all)" >&2
+          else
+            head -n 10 "$clog" >&2
+            echo "... ($((tot-25)) line(s) omitted; full log: $keep) ..." >&2
+            tail -n 15 "$clog" >&2
+          fi
         fi
       fi
       [ "$rc" = 127 ] && echo "FAIL: ${nm[$i]}: command or tool not found (a missing tool is a failure, not a skip)" >&2 || echo "FAIL: ${nm[$i]} exited $rc" >&2

@@ -553,6 +553,17 @@ STUB
   # the output cap shown to people must not hide a changed file's diagnostic from the diff-scoped check: 20 old lines, the new one, 20 more
   big=$(for n in $(seq 1 20); do echo "src/a$n.ts:$n:1 error old $n"; done; echo "src/new.ts:5:5 error fresh problem"; for n in $(seq 21 40); do echo "src/z$n.ts:$n:1 error old $n"; done)
   sck "stack: a changed file's diagnostic in the middle of >40 lines still blocks" 2 "stack checks failed on files you changed \\(first: src/new.ts" "$sp" "" STUB_FAIL=1 "STUB_OUT=$big"
+  # a failing run leaves no factory-stack-logs.* behind: the child's TMPDIR is the hook's private dir
+  stl="$tmp/stl"; mkdir -p "$stl"
+  sck "stack: failing run with a private TMPDIR still blocks" 2 "stack checks failed" "$sp" "" STUB_FAIL=1 "STUB_OUT=$big" TMPDIR="$stl"
+  [ -z "$(ls "$stl" 2>/dev/null)" ] && ok "stack: a failing run leaks no temp or log directories" || bad "stack: leaked dirs" "$(ls "$stl")"
+  # an older base copy of factory-stack.sh without --full-output: probe fails, the run goes without it, the changed file is still found
+  so="$tmp/sold"; smk "$so"; sed -i 's/ --full-output) fullout=1;;//' "$so/scripts/factory-stack.sh"
+  ( cd "$so" && git add -A && gc commit -qm old && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+  bash "$so/scripts/factory-stack.sh" --list --full-output >/dev/null 2>&1; [ $? = 2 ] && ok "stack: old copy rejects --full-output (fixture)" || bad "stack: old copy fixture" "still accepts the option"
+  printf 'export const n = 1;\n' > "$so/src/new.ts"
+  sck "stack: an older base copy without --full-output still blocks on a changed file" 2 "stack checks failed on files you changed" "$so" "" STUB_FAIL=1 "STUB_OUT=src/new.ts:1:1 error bad"
+  sck "stack: an older base copy passes when the checks pass" 0 "" "$so"
   sck "stack: an absolute path to new.ts blocks" 2 "stack checks failed" "$sp" "" STUB_FAIL=1 "STUB_OUT=$sp/src/new.ts"
   sck "stack: a longer name (src/new.tsx) is not new.ts" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=src/new.tsx:1:1 error"
   sck "stack: a missing tool (no file named) does not block" 0 "names none" "$sp" "" STUB_FAIL=1 "STUB_OUT=sh: eslint: not found"

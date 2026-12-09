@@ -2,7 +2,7 @@
 # Tests for scripts/factory-stack.sh and its wiring in factory-check.sh. Stub tools only; no network.
 set -u
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); export TMPDIR=$tmp; trap 'rm -rf "$tmp"' EXIT
 pass=0; fails=0
 ok() { pass=$((pass+1)); }
 bad() { fails=$((fails+1)); echo "FAIL: $1"; }
@@ -434,11 +434,18 @@ has noisy-head "$out" "noise line 10"; case "$out" in *"noise line 11"*) bad "no
 has noisy-tail "$out" "No module named text_unidecode"; has noisy-omitted "$out" "line(s) omitted; full log:"; has noisy-hint "$out" "wrong interpreter"
 lg=$(printf '%s\n' "$out" | sed -n 's/.*full log: \(.*\)) \.\.\.$/\1/p' | head -1); [ -f "$lg" ] && grep -q "noise line 20" "$lg" && ok || bad "noisy-log [$lg]"
 case "$lg" in */0.python-pytest.log) ok;; *) bad "log name has the check index [$lg]";; esac
-rm -rf "$(dirname "$lg")"
+[ -n "$lg" ] && rm -rf "$(dirname "$lg")"
 # --full-output: nothing is cut
 out=$(cd "$p" && env -u CI -u GITHUB_ACTIONS PATH="$tmp/noisy:$PATH" bash "$repo/scripts/factory-stack.sh" --run --full-output 2>&1); has full-mid "$out" "noise line 20"; case "$out" in *omitted*) bad full-no-omit;; *) ok;; esac
 # CI: the whole log inside a group
 out=$(cd "$p" && CI=true PATH="$tmp/noisy:$PATH" stack --run 2>&1); has ci-group "$out" "::group::"; has ci-endgroup "$out" "::endgroup::"; has ci-mid "$out" "noise line 20"
+# CI=false / CI=0 are not CI; full-output and CI print everything and save no log directory
+out=$(cd "$p" && env -u GITHUB_ACTIONS CI=false PATH="$tmp/noisy:$PATH" bash "$repo/scripts/factory-stack.sh" --run 2>&1); case "$out" in *"::group::"*) bad ci-false-nogroup;; *) ok;; esac
+out=$(cd "$p" && env -u GITHUB_ACTIONS CI=0 PATH="$tmp/noisy:$PATH" bash "$repo/scripts/factory-stack.sh" --run 2>&1); case "$out" in *"::group::"*) bad ci-zero-nogroup;; *) ok;; esac
+ltmp=$(mktemp -d)
+(cd "$p" && env -u GITHUB_ACTIONS CI=true TMPDIR=$ltmp PATH="$tmp/noisy:$PATH" bash "$repo/scripts/factory-stack.sh" --run >/dev/null 2>&1); eq ci-no-logdir "$(ls "$ltmp" | wc -l | tr -d ' ')" 0
+(cd "$p" && env -u CI -u GITHUB_ACTIONS TMPDIR=$ltmp PATH="$tmp/noisy:$PATH" bash "$repo/scripts/factory-stack.sh" --run --full-output >/dev/null 2>&1); eq fulloutput-no-logdir "$(ls "$ltmp" | wc -l | tr -d ' ')" 0
+rm -rf "$ltmp"
 # a passing run leaves no log directories behind; a failing one keeps them (and says where)
 ltmp=$(mktemp -d); p2=$(newproj okp); printf '[tool.pytest.ini_options]\n' > "$p2/pyproject.toml"
 (cd "$p2" && TMPDIR=$ltmp stack --run >/dev/null 2>&1); eq pass-no-leftovers "$(ls "$ltmp" | wc -l | tr -d ' ')" 0
@@ -448,6 +455,10 @@ rm -rf "$ltmp"
 p=$(newproj twofail); printf '[tool.ruff]\n[tool.pytest.ini_options]\n' > "$p/pyproject.toml"; ltmp=$(mktemp -d)
 mkdir -p "$tmp/allfail"; for t in ruff pytest; do printf '#!/bin/bash\necho %s-out\nexit 1\n' $t > "$tmp/allfail/$t"; chmod +x "$tmp/allfail/$t"; done
 (cd "$p" && TMPDIR=$ltmp PATH="$tmp/allfail:$PATH" stack --run >/dev/null 2>&1); eq two-logs "$(ls "$ltmp"/factory-stack-logs.*/ | wc -l | tr -d ' ')" 2; rm -rf "$ltmp"
+# a log dir that cannot be created: a long failing output is shown whole, with a note
+ltmp=$(mktemp -d); mkdir -p "$tmp/nolog"; printf '#!/bin/bash\ncase "$*" in *factory-stack-logs*) exit 1;; esac\nexec "$(PATH=/usr/bin:/bin command -v mktemp)" "$@"\n' > "$tmp/nolog/mktemp"; chmod +x "$tmp/nolog/mktemp"
+p3=$(newproj nologp); printf '[tool.pytest.ini_options]\n' > "$p3/pyproject.toml"
+out=$(cd "$p3" && env -u CI -u GITHUB_ACTIONS PATH="$tmp/nolog:$tmp/noisy:$PATH" bash "$repo/scripts/factory-stack.sh" --run 2>&1); has nolog-mid "$out" "noise line 20"; has nolog-note "$out" "could not save a log"; rm -rf "$ltmp"
 # mktemp failing: output still reaches stderr, no fixed /tmp name
 mkdir -p "$tmp/nomk"; printf '#!/bin/bash\nexit 1\n' > "$tmp/nomk/mktemp"; chmod +x "$tmp/nomk/mktemp"
 out=$(cd "$p" && PATH="$tmp/nomk:$tmp/allfail:$PATH" stack --run 2>&1); has nomktemp-out "$out" "ruff-out"; has nomktemp-fail "$out" "FAIL: python-ruff exited 1"

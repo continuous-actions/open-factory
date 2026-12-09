@@ -59,7 +59,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/fmt-check.sh"
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}\"/.claude/hooks/fmt-check.sh",
+            "timeout": 330
           }
         ]
       },

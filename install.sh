@@ -373,7 +373,11 @@ if has claude; then
   else
     gi_existed=0; [ -e "$dst/.gitignore" ] && gi_existed=1
     touch "$dst/.gitignore"
-    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example'; do   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
+    # build artifacts of the detected stack, appended only when missing (a Python or Node project should not commit them)
+    stack_ign=""
+    if [ -f "$dst/package.json" ]; then stack_ign="$stack_ign node_modules/"; fi
+    if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/setup.py" ] || [ -f "$dst/setup.cfg" ] || compgen -G "$dst/requirements*.txt" >/dev/null; then stack_ign="$stack_ign build/ dist/ *.egg-info/ .venv/"; fi
+    for g in .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' $stack_ign; do   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
       if ! has_line "$dst/.gitignore" "$g"; then
         append_line "$dst/.gitignore" "$g"; echo "$g" >> "$gi_added"   # only lines the installer itself adds are recorded, and removed on uninstall
         if [ "$g" = .claude/settings.local.json ]; then if [ "$gi_existed" = 1 ]; then gi_state=appended; else gi_state=created; fi; fi
@@ -381,6 +385,25 @@ if has claude; then
     done
   fi
 fi
+# Lint isolation: the kit's scripts/*.mjs and tool folders are not the project's code and may not satisfy a strict eslint
+# config (old ecmaVersion), which would turn a green `npm run lint` red. Legacy eslintrc gets .eslintignore lines
+# (appended idempotently, never clobbered); flat config and other linters get a note.
+lint_note=""
+if [ -f "$dst/package.json" ] || [ -n "$(ls -A "$dst" 2>/dev/null | grep -E '^(\.eslintrc|eslint\.config\.)' | head -1)" ]; then
+  has_flat=0; ls "$dst" 2>/dev/null | grep -qE '^eslint\.config\.' && has_flat=1
+  has_legacy=0; ls -A "$dst" 2>/dev/null | grep -qE '^\.eslintrc' && has_legacy=1
+  [ -f "$dst/.eslintignore" ] && has_legacy=1
+  if [ "$has_flat" = 0 ] && [ "$has_legacy" = 0 ] && [ -f "$dst/package.json" ] && grep -q '"eslint' "$dst/package.json" 2>/dev/null; then has_legacy=1; fi
+  if [ "$has_flat" = 1 ]; then
+    lint_note="eslint flat config detected: add ignores for scripts/factory-*, .claude/, .agents/, .open-factory/ (ignores: [...] in eslint.config.*) so 'npm run lint' does not lint the kit."
+  elif [ "$has_legacy" = 1 ] || { [ -f "$dst/package.json" ] && grep -q '"lint"' "$dst/package.json" 2>/dev/null; }; then
+    if safe_write .eslintignore; then
+      for g in 'scripts/factory-*' .claude/ .agents/ .open-factory/; do has_line "$dst/.eslintignore" "$g" || { append_line "$dst/.eslintignore" "$g"; lint_note="added kit paths to .eslintignore so 'npm run lint' skips them (a flat eslint config needs ignores: [...] instead)."; }; done
+    else refuse .eslintignore; fi
+  fi
+fi
+[ -n "$lint_note" ] && echo "note: $lint_note"
+if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/.flake8" ] || [ -f "$dst/.golangci.yml" ]; then echo "note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/ and .open-factory/ so the kit does not fail your lint."; fi
 has codex   && copy_tree dist/codex/.codex ".codex/"
 has cursor  && copy_tree dist/cursor/.cursor ".cursor/"
 has gemini  && { copy dist/gemini/GEMINI.md GEMINI.md; link_contract GEMINI.md import; copy_tree dist/gemini/.gemini ".gemini/"; }
@@ -480,6 +503,8 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   echo "+----------------------------------------------------------------------+"
   echo "  cd $(printf '%q' "$dst") && git add --$kit_list && git commit -m 'Add Open Factory'"
   echo "  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there."
+  echo "  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review)."
+  echo "  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md). The secret guard is a regex guardrail, not a security boundary or sandbox."
   if [ "$gi_edited" = 1 ]; then echo "  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them."; fi
 else
   echo "Next: start your tool in $dst and describe an outcome."

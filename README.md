@@ -228,6 +228,8 @@ The plugin is Claude Code only and provides the agents, skills and hooks (not `s
 <!-- USAGE -->
 ## Usage
 
+> **Security note:** the secret guard is a regex guardrail, not a sandbox. Shell indirection such as `cat $(printf ".e%s" nv)` bypasses it; use an OS sandbox and no standing credentials for real containment ([docs/security.md](docs/security.md)). Lane and branch risk tiers are computed against the default branch, so land the kit and `.factory/stack.conf` there first ([docs/risk-tiers.md](docs/risk-tiers.md)).
+
 Describe an outcome, not steps:
 
 > Add retry with backoff to the HTTP client in `crates/platform`. It must not affect `crates/core`.

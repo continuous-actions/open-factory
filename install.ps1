@@ -566,7 +566,10 @@ if ($useClaude) {
   if (Test-SafeWrite '.gitignore') {
     $giExisted = Test-Path -LiteralPath (Join-Path $dst '.gitignore')
     # only the lines the installer itself adds are recorded (and removed on uninstall)
-    foreach ($g in '.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') {
+    $stackIgn = @()
+    if (Test-Path -LiteralPath (Join-Path $dst 'package.json')) { $stackIgn += 'node_modules/' }
+    if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -or (Test-Path -LiteralPath (Join-Path $dst 'setup.py')) -or (Test-Path -LiteralPath (Join-Path $dst 'setup.cfg')) -or (Get-ChildItem -LiteralPath $dst -Filter 'requirements*.txt' -File -ErrorAction SilentlyContinue)) { $stackIgn += 'build/', 'dist/', '*.egg-info/', '.venv/' }
+    foreach ($g in (@('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') + $stackIgn)) {
       if (Add-Line (Join-Path $dst '.gitignore') $g) {
         $script:giAdded.Add($g)
         if ($g -ceq '.claude/settings.local.json') { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
@@ -574,6 +577,21 @@ if ($useClaude) {
     }
   } else { Block-Write '.gitignore' }
 }
+# Lint isolation (see install.sh): legacy eslintrc gets .eslintignore lines appended idempotently; flat config gets a note.
+$pkgPath = Join-Path $dst 'package.json'
+$hasFlat = [bool](Get-ChildItem -LiteralPath $dst -Filter 'eslint.config.*' -File -Force -ErrorAction SilentlyContinue)
+$hasLegacy = [bool](Get-ChildItem -LiteralPath $dst -Filter '.eslintrc*' -File -Force -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $dst '.eslintignore'))
+$pkgText = if (Test-Path -LiteralPath $pkgPath) { [System.IO.File]::ReadAllText($pkgPath) } else { '' }
+if ($hasFlat) {
+  Write-Host 'note: eslint flat config detected: add ignores for scripts/factory-*, .claude/, .agents/, .open-factory/ (ignores: [...] in eslint.config.*) so npm run lint does not lint the kit.'
+} elseif ($hasLegacy -or $pkgText.Contains('"lint"') -or $pkgText.Contains('"eslint')) {
+  if (Test-SafeWrite '.eslintignore') {
+    $added = $false
+    foreach ($g in 'scripts/factory-*', '.claude/', '.agents/', '.open-factory/') { if (Add-Line (Join-Path $dst '.eslintignore') $g) { $added = $true } }
+    if ($added) { Write-Host "note: added kit paths to .eslintignore so 'npm run lint' skips them (a flat eslint config needs ignores: [...] instead)." }
+  } else { Block-Write '.eslintignore' }
+}
+if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -or (Test-Path -LiteralPath (Join-Path $dst '.flake8')) -or (Test-Path -LiteralPath (Join-Path $dst '.golangci.yml'))) { Write-Host 'note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/ and .open-factory/ so the kit does not fail your lint.' }
 if ($sel -contains 'codex')   { Copy-Tree 'dist\codex\.codex' '.codex' }
 if ($sel -contains 'cursor')  { Copy-Tree 'dist\cursor\.cursor' '.cursor' }
 if ($sel -contains 'gemini')  { Copy-Kit 'dist\gemini\GEMINI.md' 'GEMINI.md'; Install-Contract 'GEMINI.md' 'import'; Copy-Tree 'dist\gemini\.gemini' '.gemini' }
@@ -698,6 +716,8 @@ if ($inGit) {
   Write-Host '+----------------------------------------------------------------------+'
   Write-Host "  cd $(& $q $dst) && git add -- $($kitPaths -join ' ') && git commit -m 'Add Open Factory'"
   Write-Host '  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there.'
+  Write-Host '  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review).'
+  Write-Host '  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md). The secret guard is a regex guardrail, not a security boundary or sandbox.'
   if ($giEdited) { Write-Host '  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them.' }
 } else {
   Write-Host "Next: start your tool in $dst and describe an outcome."

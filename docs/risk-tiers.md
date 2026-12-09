@@ -143,3 +143,7 @@ AGENTS.md   @your-org/maintainers
 - An empty git-mode diff is T0 only in working-tree mode or when `--head` has commits beyond the base; a `--head` at or behind the merge base is T3. An empty `--files-from` list is still T3.
 - A PR description, comment or commit message never lowers a tier. The `*auth*` globs also catch `author.md`; that is deliberate, not a bug.
 - Reviewer verdicts are advisory until the reviewer is trust-rated (`scripts/reviewer-trust.sh`, when present).
+
+## Which branch the tier is computed against
+
+A lane's (or branch's) tier is computed against the **default branch**, via the merge base with it. So guard paths such as `.factory/stack.conf` count as changed whenever the branch differs from the default branch there. Land `.factory/stack.conf` (and the rest of the kit) on the default branch before starting lanes; otherwise every lane that carries or edits it is T3 and needs a human review. Later edits to `stack.conf` make that branch T3 too.

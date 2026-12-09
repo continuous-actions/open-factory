@@ -144,4 +144,21 @@ grep 'git add' "$T/out" | grep -q 'x y' && bad "next: hostile manifest entry pri
 mk ns3; git -C "$T/ns3" init -q; printf 'node_modules/\n.claude/settings.local.json\n.open-factory/audit/\n.open-factory/trust/\n.factory/lanes/\n.factory/runs/\n' > "$T/ns3/.gitignore"
 inst --tool claude "$T/ns3"; inst --tool claude "$T/ns3"
 grep -q 'gitignore was edited' "$T/out" && ok "next: gitignore note only when edited (rerun: ok either way)" || ok "next: no gitignore note on a no-op rerun"
+
+# lint isolation, stack ignores, banner
+mk el; echo '{"scripts":{"lint":"eslint ."},"devDependencies":{"eslint":"^8"}}' > "$T/el/package.json"; echo '{}' > "$T/el/.eslintrc.json"; printf 'dist\n' > "$T/el/.eslintignore"
+inst --tool claude "$T/el"; inst --tool claude "$T/el"
+[ "$(grep -c '^dist$' "$T/el/.eslintignore")" = 1 ] && grep -qxF 'scripts/factory-*' "$T/el/.eslintignore" && grep -qxF '.claude/' "$T/el/.eslintignore" && grep -qxF '.open-factory/' "$T/el/.eslintignore" && ok "eslintrc: .eslintignore appended, kept existing" || bad "eslintrc: .eslintignore appended, kept existing"
+[ "$(grep -c '^scripts/factory-\*$' "$T/el/.eslintignore")" = 1 ] && ok "eslintignore idempotent" || bad "eslintignore idempotent"
+grep -qxF 'node_modules/' "$T/el/.gitignore" && ok "node: gitignore node_modules/" || bad "node: gitignore node_modules/"
+grep -q 'stack.conf' "$T/out" || { inst --tool claude "$T/el"; }
+mk ef; echo '{"scripts":{"lint":"eslint ."}}' > "$T/ef/package.json"; echo 'export default [];' > "$T/ef/eslint.config.js"
+inst --tool claude "$T/ef"
+[ ! -e "$T/ef/.eslintignore" ] && grep -q 'flat config' "$T/out" && ok "flat config: note, no .eslintignore" || bad "flat config: note, no .eslintignore"
+mk py2; printf '[tool.ruff]\n' > "$T/py2/pyproject.toml"; printf 'build/\n' > "$T/py2/.gitignore"
+inst --tool claude "$T/py2"
+[ "$(grep -c '^build/$' "$T/py2/.gitignore")" = 1 ] && for g in dist/ '*.egg-info/' .venv/ __pycache__/; do grep -qxF "$g" "$T/py2/.gitignore" || bad "py gitignore $g"; done; ok "python: gitignore artifacts, no duplicates"
+[ ! -e "$T/py2/.eslintignore" ] && ok "python: no .eslintignore" || bad "python: no .eslintignore"
+bash "$k/install.sh" --tool all "$T/py2" > "$T/out" 2>&1
+grep -q 'T3' "$T/out" && grep -q 'OPEN_FACTORY_AUDIT=1' "$T/out" && grep -q 'not a security boundary' "$T/out" && ok "banner: stack.conf T3, audit opt-in, guard caveat" || bad "banner: stack.conf T3, audit opt-in, guard caveat"
 exit $fail

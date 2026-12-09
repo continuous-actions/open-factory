@@ -372,5 +372,20 @@ Check 'uninstall keeps an empty .gitignore that was yours' ((Test-Path -LiteralP
 $g2 = NewDir; & $inst $g2 --tool claude *>&1 | Out-Null; & $inst $g2 --tool claude *>&1 | Out-Null
 Check 'manifest keeps gitignore created across a re-run' ([System.IO.File]::ReadAllText((Join-Path $g2 '.open-factory\manifest.json')).Contains('"gitignore": "created"'))
 
+# .eslintignore is tracked in the manifest and undone on uninstall; the stack lines are anchored; keep-while-on-disk
+$e1 = NewDir; [System.IO.File]::WriteAllText((Join-Path $e1 'package.json'), '{"devDependencies":{"eslint":"^8"}}'); [System.IO.File]::WriteAllText((Join-Path $e1 'pyproject.toml'), "[project]`nname='x'`n")
+New-Item -ItemType Directory (Join-Path $e1 'node_modules') | Out-Null; New-Item -ItemType Directory (Join-Path $e1 'build') | Out-Null
+& $inst $e1 -Tool claude *>&1 | Out-Null
+$e1m = [System.IO.File]::ReadAllText((Join-Path $e1 '.open-factory\manifest.json'))
+Check 'eslintignore created and recorded' ((Test-Path -LiteralPath (Join-Path $e1 '.eslintignore')) -and $e1m.Contains('"eslintignore": "created"') -and $e1m.Contains('"eslintignored": ['))
+Check 'gitignore has anchored /build/ and /dist/' (((Get-Content (Join-Path $e1 '.gitignore')) -contains '/build/') -and ((Get-Content (Join-Path $e1 '.gitignore')) -contains '/dist/'))
+Check 'manifest is still valid JSON' ($null -ne ($e1m | ConvertFrom-Json))
+& $inst $e1 -Uninstall *>&1 | Out-Null
+Check 'uninstall removes the created .eslintignore' (-not (Test-Path -LiteralPath (Join-Path $e1 '.eslintignore')))
+Check 'uninstall keeps node_modules/ and /build/ while on disk' (((Get-Content (Join-Path $e1 '.gitignore')) -contains 'node_modules/') -and ((Get-Content (Join-Path $e1 '.gitignore')) -contains '/build/') -and -not ((Get-Content (Join-Path $e1 '.gitignore')) -contains '/dist/'))
+$e2 = NewDir; [System.IO.File]::WriteAllText((Join-Path $e2 'package.json'), '{"scripts":{"lint":"prettier ."}}')
+& $inst $e2 -Tool claude *>&1 | Out-Null
+Check 'non-eslint lint script: no .eslintignore' (-not (Test-Path -LiteralPath (Join-Path $e2 '.eslintignore')))
+
 if ($script:fail) { exit 1 }
 exit 0

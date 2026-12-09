@@ -95,8 +95,8 @@ if ($oldManifestText) {
   }
 }
 # the manifest is untrusted: only lines the installer can itself add are ever removed
-$knownIgnored = @('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example', 'node_modules/', '*.egg-info/', '.venv/', '/build/', '/dist/', 'build/', 'dist/')
-$knownEslintIgnored = @('scripts/factory-*', '.claude/', '.agents/', '.open-factory/')
+$knownIgnored = @('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example', 'node_modules/', '*.egg-info/', '.venv/', '/build/', '/dist/', 'build/', 'dist/', '/target/', 'target/')
+$knownEslintIgnored = @('scripts/factory-*', '.claude/', '.agents/', '.open-factory/', '.factory/lanes/', '.factory/runs/')
 $oldIgnored = New-Object System.Collections.Generic.List[string](, [string[]]@($oldIgnored | Where-Object { $knownIgnored -ccontains $_ }))
 $oldEslintIgnored = New-Object System.Collections.Generic.List[string](, [string[]]@($oldEslintIgnored | Where-Object { $knownEslintIgnored -ccontains $_ }))
 # a manifest from before per-line records that says 'created' made the whole file, so it owns all five lines
@@ -126,6 +126,11 @@ function Get-LinesLf([string]$path) {
   return , $ls
 }
 
+function Get-KeptDir([string]$g) { # ignore line -> folder whose presence keeps the line on uninstall ('' when it never needs keeping)
+  if ($g -ceq '.open-factory/audit/') { return '.open-factory/audit' } elseif ($g -ceq '.factory/runs/') { return '.factory/runs' } elseif ($g -ceq '.gradle/') { return '.gradle' } elseif ($g -ceq 'node_modules/') { return 'node_modules' } elseif ($g -ceq '.venv/') { return '.venv' }
+  elseif ($g -ceq 'build/' -or $g -ceq '/build/') { return 'build' } elseif ($g -ceq 'dist/' -or $g -ceq '/dist/') { return 'dist' } elseif ($g -ceq 'target/' -or $g -ceq '/target/') { return 'target' }
+  return ''
+}
 function Test-PathAny([string]$p) { $null -ne (Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue) }
 
 # Never write through a symlink that leads outside the target (mirrors install.sh safe_write): a cloned repo could
@@ -251,12 +256,13 @@ if ($Uninstall) {
     Write-Host "unlinked $lf from the kit contract"
   }
   $gif = Join-Path $dst '.gitignore'
+  $giKeep = New-Object System.Collections.Generic.List[string]   # kit lines that stay because local data exists
   if ($oldIgnored.Count -gt 0 -and (Test-Path -LiteralPath $gif -PathType Leaf) -and (Test-PlainWrite '.gitignore')) {
     $drop = New-Object System.Collections.Generic.List[string]
     foreach ($g in $oldIgnored) {
       # local data written by the audit log and the runner stays ignored while it is on disk
-      $dir = $(if ($g -ceq '.open-factory/audit/') { '.open-factory/audit' } elseif ($g -ceq '.factory/runs/') { '.factory/runs' } elseif ($g -ceq '.gradle/') { '.gradle' } elseif ($g -ceq 'node_modules/') { 'node_modules' } elseif ($g -ceq '.venv/') { '.venv' } elseif ($g -ceq 'build/' -or $g -ceq '/build/') { 'build' } elseif ($g -ceq 'dist/' -or $g -ceq '/dist/') { 'dist' } else { '' })
-      if ($dir -and (Test-Path -LiteralPath (Join-Path $dst $dir) -PathType Container)) { Write-Host "kept $g in .gitignore: $dir still holds local data"; continue }
+      $dir = Get-KeptDir $g
+      if ($dir -and (Test-Path -LiteralPath (Join-Path $dst $dir) -PathType Container)) { Write-Host "kept $g in .gitignore: $dir still holds local data"; $giKeep.Add($g); continue }
       $drop.Add($g)
     }
     Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $drop -cnotcontains $_.TrimEnd("`r") })
@@ -271,6 +277,19 @@ if ($Uninstall) {
   if ($oldEslintIgnored.Count -gt 0 -and (Test-Path -LiteralPath $eif -PathType Leaf) -and -not (Test-PlainWrite '.eslintignore')) { Write-Host 'kept .eslintignore (it is a symlink or sits under .git, so its kit lines were not removed)' }
   Remove-Item -LiteralPath $oldManifest -Force
   $md = Split-Path -Parent $oldManifest
+  $stubState = $oldGitignore; if ($stubState -ceq 'true') { $stubState = 'appended' }
+  if ($giKeep.Count -gt 0 -and (Test-Path -LiteralPath $gif -PathType Leaf) -and ($stubState -ceq 'created' -or $stubState -ceq 'appended')) {
+    # lines kept because local data exists are still the kit's: leave a stub manifest that records them (and whether the kit
+    # made .gitignore), so a reinstall restores the same state from evidence and a later uninstall removes them
+    $kl = [string[]]@($giKeep | Select-Object -Unique); [System.Array]::Sort($kl, $ordinal)
+    $sm = New-Object System.Collections.Generic.List[string]
+    $sm.Add('{'); $sm.Add('  "kit": "open-factory",'); $sm.Add('  "version": "stub",'); $sm.Add('  "tools": "",'); $sm.Add('  "settings": "none",'); $sm.Add('  "files": {'); $sm.Add('  },'); $sm.Add('  "links": [],')
+    $sm.Add("  `"gitignore`": `"$stubState`","); $sm.Add('  "ignored": [')
+    for ($i = 0; $i -lt $kl.Count; $i++) { $sm.Add("    `"$($kl[$i])`"" + $(if ($i -lt $kl.Count - 1) { ',' } else { '' })) }
+    $sm.Add('  ],'); $sm.Add('  "eslintignore": false,'); $sm.Add('  "eslintignored": []'); $sm.Add('}')
+    Write-LinesLf $oldManifest $sm.ToArray()
+    Write-Host "kept a stub $manifestRel recording the .gitignore lines above (a reinstall restores them; --uninstall again removes them once the folders are gone)"
+  }
   if (-not (Get-ChildItem -LiteralPath $md -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $md -Force }
   Write-Host "Uninstalled: removed $removed unmodified kit file(s)."
   if ($keptAny) { Write-Host 'Files you changed were kept; delete them by hand if you no longer want them.' }
@@ -600,34 +619,65 @@ if ($useClaude) {
   Install-Contract 'CLAUDE.md' 'import'
   Merge-ClaudeConfig
   foreach ($d in 'agents', 'skills', 'hooks', 'rules') { Copy-Tree ".claude\$d" ".claude\$d" }
-  if (Test-PlainWrite '.gitignore') {
-    $giExisted = Test-Path -LiteralPath (Join-Path $dst '.gitignore')
-    # only the lines the installer itself adds are recorded (and removed on uninstall)
-    $stackIgn = @()
-    if (Test-Path -LiteralPath (Join-Path $dst 'package.json')) { $stackIgn += 'node_modules/' }
-    if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -or (Test-Path -LiteralPath (Join-Path $dst 'setup.py')) -or (Test-Path -LiteralPath (Join-Path $dst 'setup.cfg')) -or (Get-ChildItem -LiteralPath $dst -Filter 'requirements*.txt' -File -ErrorAction SilentlyContinue)) {
-      $stackIgn += '*.egg-info/', '.venv/'
-      foreach ($d in 'build', 'dist') {   # anchored to the root; skipped when git tracks files under it (not build output then) or the user already ignores it
-        $tracked = ''
-        if (Get-Command git -ErrorAction SilentlyContinue) { $pe = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $tracked = (& git -c core.fsmonitor=false -C $dst ls-files -- $d 2>$null | Select-Object -First 1); $ErrorActionPreference = $pe }
-        $gif0 = Join-Path $dst '.gitignore'
-        $have = $false
-        if (Test-Path -LiteralPath $gif0 -PathType Leaf) { foreach ($gl in ($utf8.GetString([System.IO.File]::ReadAllBytes($gif0)) -split "`n")) { $t = $gl.TrimEnd("`r"); if ($t -ceq "$d/" -or $t -ceq "/$d/") { $have = $true } } }
-        if ($tracked) { Write-Host "not ignoring /$d/ in .gitignore: git tracks files under $d/" }
-        elseif (-not $have) { $stackIgn += "/$d/" }
-      }
-    }
-    foreach ($g in (@('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') + $stackIgn)) {
-      if ($g.Contains("`n") -or $g.Contains("`r")) { continue }
-      try { $addedLine = Add-Line (Join-Path $dst '.gitignore') $g } catch { $warnings.Add(".gitignore: could not add $g"); continue }
-      if ($addedLine) {
-        $script:giAdded.Add($g)
-        if ($g -ceq '.claude/settings.local.json') { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
-      }
-    }
-    if ($script:giAdded.Count -gt 0) { Write-Host "added to .gitignore: $($script:giAdded -join ' ')" }
-  } else { Block-Write '.gitignore' }
 }
+if (Test-PlainWrite '.gitignore') {
+  $giExisted = Test-Path -LiteralPath (Join-Path $dst '.gitignore')
+  # an earlier install (or the stub an uninstall left) already recorded whether the kit made this file: that evidence wins
+  if ($oldGitignore -ceq 'created') { $script:giState = 'created' } elseif ($oldGitignore -ceq 'appended' -or $oldGitignore -ceq 'true') { $script:giState = 'appended' }
+  # only the lines the installer itself adds are recorded (and removed on uninstall)
+  $stackIgn = @()
+  if (Test-Path -LiteralPath (Join-Path $dst 'package.json')) { $stackIgn += 'node_modules/' }
+  if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -or (Test-Path -LiteralPath (Join-Path $dst 'setup.py')) -or (Test-Path -LiteralPath (Join-Path $dst 'setup.cfg')) -or (Get-ChildItem -LiteralPath $dst -Filter 'requirements*.txt' -File -ErrorAction SilentlyContinue)) {
+    $stackIgn += '*.egg-info/', '.venv/'
+    foreach ($d in 'build', 'dist') {   # anchored to the root; skipped when git tracks files under it (not build output then) or the user already ignores it
+      $tracked = ''
+      if (Get-Command git -ErrorAction SilentlyContinue) { $pe = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $tracked = (& git -c core.fsmonitor=false -C $dst ls-files -- $d 2>$null | Select-Object -First 1); $ErrorActionPreference = $pe }
+      $gif0 = Join-Path $dst '.gitignore'
+      $have = $false
+      if (Test-Path -LiteralPath $gif0 -PathType Leaf) { foreach ($gl in ($utf8.GetString([System.IO.File]::ReadAllBytes($gif0)) -split "`n")) { $t = $gl.TrimEnd("`r"); if ($t -ceq "$d/" -or $t -ceq "/$d/") { $have = $true } } }
+      if ($tracked) { Write-Host "not ignoring /$d/ in .gitignore: git tracks files under $d/" }
+      elseif (-not $have) { $stackIgn += "/$d/" }
+    }
+  }
+  if (Test-AnyCargo $dst) {   # Rust build output: only for a Cargo.toml at the root (an unanchored target/ could hide source folders named target)
+    $tracked = ''
+    if (Get-Command git -ErrorAction SilentlyContinue) { $pe = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $tracked = (& git -c core.fsmonitor=false -C $dst ls-files -- target 2>$null | Select-Object -First 1); $ErrorActionPreference = $pe }
+    $have = $false; $gif0 = Join-Path $dst '.gitignore'
+    if (Test-Path -LiteralPath $gif0 -PathType Leaf) { foreach ($gl in ($utf8.GetString([System.IO.File]::ReadAllBytes($gif0)) -split "`n")) { $t = $gl.TrimEnd("`r"); if (@('target/', '/target/', '/target', 'target') -ccontains $t) { $have = $true } } }
+    if (-not (Test-Path -LiteralPath (Join-Path $dst 'Cargo.toml') -PathType Leaf)) { Write-Host 'note: Cargo.toml is not at the repo root, so target/ was not added to .gitignore; add /<crate dir>/target/ for your crates' }
+    elseif ($tracked) { Write-Host 'not ignoring target/ in .gitignore: git tracks files under target/' }
+    elseif (-not $have) { $stackIgn += '/target/' }
+  }
+  $claudeIgn = @(); if ($useClaude) { $claudeIgn = @('.claude/settings.local.json') }
+  foreach ($g in ($claudeIgn + @('.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') + $stackIgn)) {
+    if ($g.Contains("`n") -or $g.Contains("`r")) { continue }
+    try { $addedLine = Add-Line (Join-Path $dst '.gitignore') $g } catch { $warnings.Add(".gitignore: could not add $g"); continue }
+    if ($addedLine) {
+      $script:giAdded.Add($g)
+      if (-not $script:giState) { $script:giState = $(if ($giExisted) { 'appended' } else { 'created' }) }
+    }
+  }
+  if ($script:giAdded.Count -gt 0) { Write-Host "added to .gitignore: $($script:giAdded -join ' ')" }
+  # the kit's ignore lines do nothing for files git already tracks: suggest untracking them (no action taken)
+  if (Get-Command git -ErrorAction SilentlyContinue) {
+    $pe = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & git -C $dst rev-parse --git-dir *>$null
+    if ($LASTEXITCODE -eq 0) {
+      $trackedIgn = @()
+      $giLines = @(); $gifT = Join-Path $dst '.gitignore'
+      if (Test-Path -LiteralPath $gifT -PathType Leaf) { $giLines = @($utf8.GetString([System.IO.File]::ReadAllBytes($gifT)) -split "`n" | ForEach-Object { $_.TrimEnd("`r") }) }
+      foreach ($pat in 'node_modules', '.venv', '.gradle', '.factory/lanes', '.factory/runs', '.open-factory/audit') {
+        if ($pat -ceq '.venv' -and -not ($giLines -ccontains '.venv/')) { continue }
+        if ($pat -ceq 'node_modules' -and -not (Test-Path -LiteralPath (Join-Path $dst 'package.json'))) { continue }
+        if (& git -c core.fsmonitor=false -C $dst ls-files -- ":(glob)**/$pat/**" 2>$null | Select-Object -First 1) { $trackedIgn += "':(glob)**/$pat'" }
+      }
+      if ((Test-Path -LiteralPath (Join-Path $dst 'Cargo.toml') -PathType Leaf) -and (@('/target/', 'target/', '/target', 'target') | Where-Object { $giLines -ccontains $_ }) -and (& git -c core.fsmonitor=false -C $dst ls-files -- target 2>$null | Select-Object -First 1)) { $trackedIgn += "'target'" }
+      if (& git -c core.fsmonitor=false -C $dst ls-files -- ':(glob)**/*.pyc' ':(glob)**/__pycache__/**' 2>$null | Select-Object -First 1) { $trackedIgn += "':(glob)**/__pycache__'", "':(glob)**/*.pyc'" }
+      if ($trackedIgn.Count -gt 0) { Write-Host "note: git already tracks files the kit ignores (.gitignore does not apply to tracked files); to untrack them: git rm -r --cached --ignore-unmatch -- $($trackedIgn -join ' ')" }
+    }
+    $ErrorActionPreference = $pe
+  }
+} else { Block-Write '.gitignore' }
 # Lint isolation (see install.sh): legacy eslintrc gets .eslintignore lines appended idempotently; flat config gets a note.
 $pkgPath = Join-Path $dst 'package.json'
 $hasFlat = [bool](Get-ChildItem -LiteralPath $dst -Filter 'eslint.config.*' -File -Force -ErrorAction SilentlyContinue)
@@ -636,18 +686,19 @@ $pkgText = ''
 if (Test-Path -LiteralPath $pkgPath -PathType Leaf) { try { $pkgText = [System.IO.File]::ReadAllText($pkgPath) } catch { $pkgText = '' } }
 if ($pkgText.Contains('"eslint') -or $pkgText -match '"lint"\s*:\s*"[^"]*eslint') { $hasLegacy = $true }
 if ($hasFlat) {
-  Write-Host 'note: eslint flat config detected: add ignores for scripts/factory-*, .claude/, .agents/, .open-factory/ (ignores: [...] in eslint.config.*) so npm run lint does not lint the kit.'
+  Write-Host 'note: eslint flat config detected: add ignores for scripts/factory-*, .claude/, .agents/, .open-factory/, .factory/lanes/, .factory/runs/ (ignores: [...] in eslint.config.*) so npm run lint does not lint the kit.'
 } elseif ($hasLegacy) {
   if (Test-PlainWrite '.eslintignore') {
     $elExisted = Test-Path -LiteralPath (Join-Path $dst '.eslintignore')
-    foreach ($g in 'scripts/factory-*', '.claude/', '.agents/', '.open-factory/') {
+    foreach ($g in 'scripts/factory-*', '.claude/', '.agents/', '.open-factory/', '.factory/lanes/', '.factory/runs/') {
       try { $addedLine = Add-Line (Join-Path $dst '.eslintignore') $g } catch { $warnings.Add(".eslintignore: could not add $g"); continue }
       if ($addedLine) { $script:elAdded.Add($g); if (-not $script:elState) { $script:elState = $(if ($elExisted) { 'appended' } else { 'created' }) } }
     }
     if ($script:elAdded.Count -gt 0) { Write-Host "note: added to .eslintignore so 'npm run lint' skips the kit: $($script:elAdded -join ' ') (a flat eslint config needs ignores: [...] instead)." }
   } else { Block-Write '.eslintignore' }
 }
-if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -or (Test-Path -LiteralPath (Join-Path $dst '.flake8')) -or (Test-Path -LiteralPath (Join-Path $dst '.golangci.yml'))) { Write-Host 'note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/ and .open-factory/ so the kit does not fail your lint.' }
+if ((Test-Path -LiteralPath (Join-Path $dst 'pyproject.toml')) -or (Test-Path -LiteralPath (Join-Path $dst '.flake8')) -or (Test-Path -LiteralPath (Join-Path $dst '.golangci.yml'))) { Write-Host 'note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/, .open-factory/ and .factory/lanes/ so the kit does not fail your lint.' }
+if (Test-Path -LiteralPath (Join-Path $dst 'package.json')) { Write-Host "note: lane worktrees live in .factory/lanes/ while lanes exist: add '.factory/**' to the exclude of vitest/jest (exclude: ['.factory/**']) and to tsconfig `"exclude`", or they run and compile the lane copies." }
 if ($sel -contains 'codex')   { Copy-Tree 'dist\codex\.codex' '.codex' }
 if ($sel -contains 'cursor')  { Copy-Tree 'dist\cursor\.cursor' '.cursor' }
 if ($sel -contains 'gemini')  { Copy-Kit 'dist\gemini\GEMINI.md' 'GEMINI.md'; Install-Contract 'GEMINI.md' 'import'; Copy-Tree 'dist\gemini\.gemini' '.gemini' }

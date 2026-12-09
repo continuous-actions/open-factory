@@ -130,7 +130,9 @@ Check 'codex files' (Test-Path (Join-Path $w6 '.codex\agents'))
 Check 'cursor rules' (Test-Path (Join-Path $w6 '.cursor\rules'))
 Check 'gemini files' ((Test-Path (Join-Path $w6 'GEMINI.md')) -and (Test-Path (Join-Path $w6 '.gemini\agents')))
 Check 'copilot files' (Test-Path (Join-Path $w6 '.github\agents'))
-Check 'no .gitignore entry without claude' (-not (Test-Path (Join-Path $w6 '.gitignore')))
+$w6g = @(Get-Content (Join-Path $w6 '.gitignore'))
+Check 'gitignore secrets/local data without claude' (($w6g -contains '.env') -and ($w6g -contains '.factory/runs/') -and ($w6g -contains '.open-factory/audit/') -and ($w6g -contains '.factory/lanes/'))
+Check 'no claude-only gitignore line without claude' (-not ($w6g -contains '.claude/settings.local.json'))
 $w8 = NewDir
 & $inst $w8 -Tool all *>&1 | Out-Null
 Check '-Tool all installs everything' ((Test-Path (Join-Path $w8 '.claude\settings.json')) -and (Test-Path (Join-Path $w8 '.codex')) -and (Test-Path (Join-Path $w8 '.github\instructions')))
@@ -383,6 +385,18 @@ Check 'manifest is still valid JSON' ($null -ne ($e1m | ConvertFrom-Json))
 & $inst $e1 -Uninstall *>&1 | Out-Null
 Check 'uninstall removes the created .eslintignore' (-not (Test-Path -LiteralPath (Join-Path $e1 '.eslintignore')))
 Check 'uninstall keeps node_modules/ and /build/ while on disk' (((Get-Content (Join-Path $e1 '.gitignore')) -contains 'node_modules/') -and ((Get-Content (Join-Path $e1 '.gitignore')) -contains '/build/') -and -not ((Get-Content (Join-Path $e1 '.gitignore')) -contains '/dist/'))
+Check 'uninstall leaves a stub manifest recording the kept lines' ((Test-Path -LiteralPath (Join-Path $e1 '.open-factory\manifest.json')) -and [System.IO.File]::ReadAllText((Join-Path $e1 '.open-factory\manifest.json')).Contains('"node_modules/"'))
+& $inst $e1 -Tool claude *>&1 | Out-Null
+Check 'reinstall restores created state from the stub' ([System.IO.File]::ReadAllText((Join-Path $e1 '.open-factory\manifest.json')).Contains('"gitignore": "created"'))
+# the user's own .gitignore is never truncated or rewritten
+$u1 = NewDir; [System.IO.File]::WriteAllText((Join-Path $u1 'package.json'), '{}'); [System.IO.File]::WriteAllText((Join-Path $u1 '.gitignore'), "node_modules/`ndist/`n"); New-Item -ItemType Directory (Join-Path $u1 'node_modules') | Out-Null
+& $inst $u1 -Tool claude *>&1 | Out-Null
+Remove-Item -Recurse -Force (Join-Path $u1 'node_modules')
+& $inst $u1 -Uninstall *>&1 | Out-Null
+Check 'user node_modules/ + dist/ survive install, rm, uninstall' ((Test-Path -LiteralPath (Join-Path $u1 '.gitignore')) -and ((Get-Content (Join-Path $u1 '.gitignore')) -contains 'dist/') -and ((Get-Content (Join-Path $u1 '.gitignore')) -contains 'node_modules/') -and -not ((Get-Content (Join-Path $u1 '.gitignore')) -contains '.env'))
+$u2 = NewDir; [System.IO.File]::WriteAllText((Join-Path $u2 'Cargo.toml'), "[package]`nname='x'`n"); [System.IO.File]::WriteAllText((Join-Path $u2 '.gitignore'), "target/`n")
+& $inst $u2 -Tool claude *>&1 | Out-Null
+Check 'user target/ stays as written' (((Get-Content (Join-Path $u2 '.gitignore')) -contains 'target/') -and -not ((Get-Content (Join-Path $u2 '.gitignore')) -contains '/target/'))
 $e2 = NewDir; [System.IO.File]::WriteAllText((Join-Path $e2 'package.json'), '{"scripts":{"lint":"prettier ."}}')
 & $inst $e2 -Tool claude *>&1 | Out-Null
 Check 'non-eslint lint script: no .eslintignore' (-not (Test-Path -LiteralPath (Join-Path $e2 '.eslintignore')))

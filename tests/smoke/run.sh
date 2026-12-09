@@ -62,6 +62,10 @@ else skip gemini; fi
 # Claude Code: plugin validator covers manifest, skills, agents and hooks.
 if command -v claude >/dev/null; then
   claude plugin validate "$kit" >/dev/null 2>&1 && ok "claude plugin validate" || { bad "claude plugin validate"; claude plugin validate "$kit" 2>&1 | tail -15; }
+  # The generated plugin bundle must pass with warnings as errors (the repo root cannot: CLAUDE.md there is a known warning).
+  if [ -d "$kit/dist/plugin" ]; then
+    claude plugin validate --strict "$kit/dist/plugin" >/dev/null 2>&1 && ok "claude plugin validate --strict dist/plugin" || { bad "claude plugin validate --strict dist/plugin"; claude plugin validate --strict "$kit/dist/plugin" 2>&1 | tail -15; }
+  fi
 else skip claude; fi
 
 # Cursor and Copilot have no offline CLI: check files against the documented schemas.

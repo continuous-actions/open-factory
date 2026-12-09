@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # PreToolUse / PostToolUse (matcher "*"): append one tamper-evident JSON line per tool call. Usage: audit-log.sh [pre|post]
+# Guard hooks that block a call (secret-guard, connector-guard, pr-reviewer-gh-guard) also run: audit-log.sh denied HOOK RULE with the
+# same payload on stdin, which appends a phase "denied" line (guard.hook, guard.rule, event.outcome "denied"; same metadata-only target,
+# never content). Same opt-in as everything else here: no line unless OPEN_FACTORY_AUDIT=1 or .open-factory/audit.enabled.
 # This hook NEVER blocks (always exit 0): logging must not become a denial-of-service lever, and hooks run in
 # parallel, so it cannot depend on the guard hooks. It logs the ATTEMPT in `pre`, so calls that secret-guard or
 # another hook then blocks are still visible. Metadata only: file bodies, patches, new_string and tool output are never logged.
@@ -13,7 +16,11 @@
 # No network code, nothing from the env or the payload is executed.
 # Opt-in: does nothing (one cheap exit, no jq) unless OPEN_FACTORY_AUDIT=1 or the file .open-factory/audit.enabled exists.
 [ "${OPEN_FACTORY_AUDIT:-}" = 1 ] || [ -e "${CLAUDE_PROJECT_DIR:-$PWD}/.open-factory/audit.enabled" ] || exit 0
-phase=${1:-pre}; case "$phase" in pre|post) ;; *) phase=pre;; esac
+phase=${1:-pre}; case "$phase" in pre|post|denied) ;; *) phase=pre;; esac
+ghook=""; grule=""
+if [ "$phase" = denied ]; then   # names come from the calling hook; keep them short and plain
+  ghook=$(printf '%s' "${2:-}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-60); grule=$(printf '%s' "${3:-}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-60)
+fi
 umask 077
 have() { command -v "$1" >/dev/null 2>&1; }
 warn() { echo "open-factory audit-log: $*" >&2; }
@@ -134,6 +141,8 @@ def category($n; $hascmd):
                                 else "unknown" end) }
             + (if ($code | type) == "number" then {"process.exit_code": $code} else {} end)
         else { "event.outcome": "unknown" } end ) )
+  elif $phase == "denied" then
+    . + {"event.outcome": "denied", "guard.hook": $ghook, "guard.rule": $grule}
   else . end
 '
 cbytes=""; csha=""
@@ -149,7 +158,7 @@ build() {
     [ -n "$csha" ] || cbytes=""
   fi
   base=$(printf '%s' "$in" | jq -c --arg phase "$phase" --arg ts "$ts" --arg host "$host" --arg user "$user" --arg envtool "$envtool" \
-    --arg project "$project" --arg cwd "${PWD:-}" --arg cbytes "$cbytes" --arg csha "$csha" "$JQ_NORM $JQ_PROG" 2>/dev/null) || base=""
+    --arg project "$project" --arg cwd "${PWD:-}" --arg ghook "$ghook" --arg grule "$grule" --arg cbytes "$cbytes" --arg csha "$csha" "$JQ_NORM $JQ_PROG" 2>/dev/null) || base=""
   case "$base" in
     '{'*'}') printf '%s' "$base";;
     *) fallback "unparseable payload";;

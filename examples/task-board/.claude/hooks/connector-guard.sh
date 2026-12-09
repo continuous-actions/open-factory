@@ -7,7 +7,17 @@
 # agent that can write .claude/settings.local.json could set them for later sessions, so keep that file out of agent reach.
 set -u
 command -v jq >/dev/null 2>&1 || { echo "connector-guard: jq is required; blocking." >&2; exit 2; }
-name=$(jq -er '.tool_name' 2>/dev/null) || { echo "connector-guard: could not read the tool name; blocking." >&2; exit 2; }
+in=$(cat)
+rule=""
+audit_denied() {   # a block (exit 2) is recorded as a "denied" audit line (opt-in; metadata only)
+  local rc=$? d
+  [ "$rc" = 2 ] || return 0
+  [ "${OPEN_FACTORY_AUDIT:-}" = 1 ] || [ -e "${CLAUDE_PROJECT_DIR:-$PWD}/.open-factory/audit.enabled" ] || return 0
+  d=$(dirname -- "${BASH_SOURCE[0]}"); [ -f "$d/audit-log.sh" ] || return 0
+  printf '%s' "$in" | bash "$d/audit-log.sh" denied connector-guard "${rule:-unclassified}" >/dev/null 2>&1 || true
+}
+trap audit_denied EXIT
+name=$(printf '%s' "$in" | jq -er '.tool_name' 2>/dev/null) || { rule=unreadable-payload; echo "connector-guard: could not read the tool name; blocking." >&2; exit 2; }
 case "$name" in mcp__*) ;; *) exit 0;; esac
 [ "${OPEN_FACTORY_ALLOW_RELEASE:-}" = 1 ] && exit 0
 case ",${OPEN_FACTORY_ALLOW_TOOLS:-}," in *",$name,"*) exit 0;; esac
@@ -20,22 +30,22 @@ risky="move restore execute"   # only judged when the name does not start like a
 case "$tok" in list_*|get_*|search_*|read_*|describe_*|fetch_*|find_*|query_*|check_*) readonly=1;; *) readonly=0;; esac
 if [ "$readonly" = 0 ]; then
   for v in $risky; do
-    if has "$v" && ! has draft; then echo "Blocked: connector tool '$name' looks like it moves, restores or executes something ($v). A human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2; fi
+    if has "$v" && ! has draft; then rule=moves-or-executes; echo "Blocked: connector tool '$name' looks like it moves, restores or executes something ($v). A human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2; fi
   done
 fi
-if [ "$readonly" = 0 ] && has run && has action; then echo "Blocked: connector tool '$name' is a catch-all action runner that can release anything. A human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2; fi
+if [ "$readonly" = 0 ] && has run && has action; then rule=action-runner; echo "Blocked: connector tool '$name' is a catch-all action runner that can release anything. A human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2; fi
 weak="reply forward post comment create update respond"
 for v in $strong; do
   if has "$v"; then
     if has draft && ! has send && ! has publish && ! has delete; then continue; fi
-    echo "Blocked: connector tool '$name' looks like it releases ($v). Draft instead and let a human release it, or the human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2
+    rule=releases; echo "Blocked: connector tool '$name' looks like it releases ($v). Draft instead and let a human release it, or the human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2
   fi
 done
 for v in $weak; do
   if has "$v"; then
     has draft && continue
     # create/update only matter for things other people see
-    case "$v" in create|update|respond) for o in event events message pull request issue comment invoice subscription page pages file calendar; do has "$o" && { echo "Blocked: connector tool '$name' writes something others see ($v $o). Draft instead, or the human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2; }; done;; *) echo "Blocked: connector tool '$name' looks like it sends or posts ($v). Draft instead, or the human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2;; esac
+    case "$v" in create|update|respond) for o in event events message pull request issue comment invoice subscription page pages file calendar; do has "$o" && { rule=writes-shared; echo "Blocked: connector tool '$name' writes something others see ($v $o). Draft instead, or the human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2; }; done;; *) rule=sends-or-posts; echo "Blocked: connector tool '$name' looks like it sends or posts ($v). Draft instead, or the human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2;; esac
   fi
 done
 exit 0

@@ -120,6 +120,7 @@ Exit 0 clean, 1 any high flag, 2 usage, 3 chain broken. Both `pre` and `post` ev
 | `gh.pr_merge`, `gh.api_admin_write` | high | `gh pr merge`; gh api writes to protection, rulesets, collaborators, secrets, keys, hooks |
 | `egress.unlisted_host`, `egress.exfil_shape` | high (medium for a URL tool or `-d @file` to a listed host) | network command to an unlisted or unresolvable host; base64 to network, file upload |
 | `cmd.obfuscation` | high | `base64 -d \| sh`, `eval`, `$(curl ...)`, pipe to a shell |
+| `guard.denied` | high for `secret-guard` rules on secrets, credentials, private keys and the kit's own files; medium for other denials | a guard hook blocked a call. `secret-guard.sh`, `connector-guard.sh` and `pr-reviewer-gh-guard.sh` append a `denied` line (`event.phase`, `event.outcome` `denied`, `guard.hook`, `guard.rule`, tool and path, never content) through `audit-log.sh denied HOOK RULE`; nothing is written unless audit is on |
 | `rate.burst`, `time.outside_hours`, `attempts.denied_or_failed` | medium, low, low | over `OPEN_FACTORY_AUDIT_BURST` (120) calls per 60 s; outside `OPEN_FACTORY_AUDIT_HOURS` (`HH-HH` UTC); over 20% of `pre` events without `post` |
 
 ## Morning checklist

@@ -426,5 +426,37 @@ check "empty payload cwd falls back to PWD" "$PWD" "$(head -n 1 "$(logfile)" | j
 newdir; hook pre "$(bashev ls)"
 check "payload cwd preferred" "/p/proj" "$(head -n 1 "$(logfile)" | jq -r '.["process.cwd"]')"
 
+# ------------------------------------------------------------ denied calls from the guard hooks
+GH="$ROOT/.claude/hooks"
+guard() { # guard <script> <json> -> rc in $grc; runs it with the audit opt-in as set by the caller
+  printf '%s' "$2" | CLAUDE_PROJECT_DIR=/p/proj bash "$GH/$1" >"$tmp/g.out" 2>"$tmp/g.err"; grc=$?
+}
+newdir
+guard secret-guard.sh "$(toolev Read /p/proj/.env)"
+check "secret-guard still blocks .env (exit 2)" 2 "$grc"
+F=$(logfile); [ -n "$F" ] && l=$(tail -n 1 "$F") || l=""
+check "blocked .env read writes a denied line" "denied,secret-guard,env-file,Read,/p/proj/.env" "$(printf '%s' "$l" | jq -r '[.["event.phase"], .["guard.hook"], .["guard.rule"], .["event.action"], .target.file_path] | join(",")')"
+check "denied line has outcome denied" denied "$(printf '%s' "$l" | jq -r '.["event.outcome"]')"
+guard secret-guard.sh "$(jq -nc '{session_id:"s9",cwd:"/p/proj",tool_name:"Write",tool_input:{file_path:"/p/proj/a.txt",content:"TOPSECRETBODY AKIAIOSFODNN7EXAMPLE"}}')"
+check "secret content write is blocked" 2 "$grc"
+l=$(tail -n 1 "$F"); case "$l" in *TOPSECRETBODY*|*AKIAIOSFODNN7EXAMPLE*) bad "denied line holds no content" "$l";; *) ok "denied line holds no content";; esac
+check "secret content rule name" "secret-content" "$(printf '%s' "$l" | jq -r '.["guard.rule"]')"
+guard connector-guard.sh '{"tool_name":"mcp__mail__send_message","tool_input":{"to":"x"}}'
+check "connector-guard still blocks" 2 "$grc"
+check "connector denial recorded" "denied,connector-guard,releases" "$(tail -n 1 "$F" | jq -r '[.["event.phase"], .["guard.hook"], .["guard.rule"]] | join(",")')"
+guard pr-reviewer-gh-guard.sh '{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5"}}'
+check "pr-reviewer guard still blocks" 2 "$grc"
+check "pr-reviewer denial recorded" "denied,pr-reviewer-gh-guard,not-allowed-command" "$(tail -n 1 "$F" | jq -r '[.["event.phase"], .["guard.hook"], .["guard.rule"]] | join(",")')"
+nl0=$(wc -l < "$F"); guard secret-guard.sh "$(toolev Read /p/proj/ok.txt)"
+check "an allowed call adds no denied line" "$nl0" "$(wc -l < "$F")"
+check "chain stays valid with denied lines" 0 "$(bash "$REPORT" --verify --dir "$D" >/dev/null 2>&1; echo $?)"
+report --dir "$D" --flags-only; check "denied calls are flagged (exit 1: a high flag)" 1 "$rc"
+case "$out" in *guard.denied*"blocked by secret-guard (rule env-file)"*) ok "report flags guard.denied for the .env block";; *) bad "guard.denied flag" "$out";; esac
+case "$out" in *"blocked by connector-guard (rule releases)"*) ok "report flags the connector denial";; *) bad "connector flag" "$out";; esac
+# opt-in: nothing is written unless audit is on
+newdir
+( unset OPEN_FACTORY_AUDIT; guard secret-guard.sh "$(toolev Read /p/proj/.env)"; check "blocked with audit off still exits 2" 2 "$grc" )
+[ -z "$(logfile)" ] && ok "no denied line unless OPEN_FACTORY_AUDIT=1" || bad "audit off wrote a line" "$(cat "$(logfile)")"
+
 echo; echo "audit tests: $pass passed, $fail failed"
 [ "$fail" = 0 ]

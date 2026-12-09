@@ -6,7 +6,9 @@
 # merge gates every lane at a pinned sha: scripts/factory-check.sh --require-checks in a fresh detached
 # worktree of that sha (after any --setup commands) and scripts/risk-tier.sh, both copied from the main
 # checkout's HEAD, against the lane's merge-base with the tip it lands on. A lane that fails checks is refused;
-# a T3 lane is refused unless --accept-t3 LANE. Lanes merge into the integration branch lanes/<plan>,
+# a T3 lane is refused unless --accept-t3 LANE. A lane's tier is that of its OWN diff (run base to lane tip).
+# Without --setup the gate tree gets the same derived setup as `run --dry-run` shows (e.g. npm ci --ignore-scripts), unless a lane
+# changed a manifest, lockfile or package-manager config (then pass --setup) or --no-derive is given. Lanes merge into the integration branch lanes/<plan>,
 # never into the checked-out branch unless --into-default.
 # `init [FILE]` writes a starter manifest derived from the repo layout (never overwrites; default <repo-parent>/<repo>.lanes).
 # run/rerun/merge/publish derive --setup and --allow-cmd defaults from the stack at HEAD (see derive_stack) unless given or --no-derive.
@@ -829,11 +831,11 @@ gate_prepare() { # [nologs]: private dirs, snapshot of the gate scripts from HEA
   if [ "$NOCHECKS" -eq 0 ] && [ "$NODERIVE" -eq 0 ] && [ "${#GATE_SETUPS[@]}" -eq 0 ]; then
     derive_stack setup
     if [ "${#DERIVED_SETUP[@]}" -gt 0 ]; then
-      if lanes_at_base gate "${SEL[@]}"; then
+      if lanes_keep_installs "${SEL[@]}"; then
         GATE_SETUPS=("${DERIVED_SETUP[@]}")
         show_derived "gate setup" "derived from the stack at HEAD (--no-derive or --setup overrides)" "${GATE_SETUPS[@]}"
       else
-        DERIVE_NOTE="${DERIVE_NOTE:+$DERIVE_NOTE; }gate setup derivation skipped: $NOBASE_WHY, so its manifests and package-manager config are agent-written; pass --setup 'CMD' to install"
+        DERIVE_NOTE="${DERIVE_NOTE:+$DERIVE_NOTE; }gate setup derivation skipped: $NOBASE_WHY, so the install would run over agent-written manifests or package-manager config; pass --setup 'CMD' to install"
       fi
     fi
     [ -z "$DERIVE_NOTE" ] || echo "note: $DERIVE_NOTE"
@@ -908,12 +910,13 @@ lane_at() { # lane sha: the lane branch and its worktree HEAD are both exactly s
   h=$(lg "$1" rev-parse --verify -q 'HEAD^{commit}') || return 1
   [ "$t" = "$2" ] && [ "$h" = "$2" ]
 }
-gate_tier() { # base sha -> GATE_TIER, GATE_REVIEW; anything unreadable is T3
+gate_tier() { # base sha -> GATE_TIER, GATE_REVIEW, GATE_T3WHY (the paths that made it T3); anything unreadable is T3
   local out t r
-  GATE_TIER=T3; GATE_REVIEW=human
+  GATE_TIER=T3; GATE_REVIEW=human; GATE_T3WHY=""
   if [ ! -f "$GSNAP/scripts/risk-tier.sh" ]; then GATE_REVIEW="human (scripts/risk-tier.sh not committed at HEAD, so T3)"; return 0; fi
-  out=$(cd "$TOP" && hard_env bash "$GSNAP/scripts/risk-tier.sh" --base "$1" --head "$2" < /dev/null 2>/dev/null)
+  out=$(cd "$TOP" && hard_env bash "$GSNAP/scripts/risk-tier.sh" --base "$1" --head "$2" --explain < /dev/null 2>/dev/null)
   t=$(printf '%s\n' "$out" | sed -n 's/^TIER=\(T[0-3]\)$/\1/p' | head -n 1)
+  GATE_T3WHY=$(printf '%s\n' "$out" | sed -n 's/^FILE=T3 //p' | head -n 3 | tr '\n' ';' | sed 's/;$//')
   r=$(printf '%s\n' "$out" | sed -n 's/^REVIEW=\([a-z-]*\)$/\1/p' | head -n 1)
   [ -z "$t" ] || { GATE_TIER=$t; GATE_REVIEW=${r:-unknown}; }
 }
@@ -931,10 +934,14 @@ gate_check_desc() {
 }
 # Pins every selected lane: TIPS[i] is its branch tip, read once; everything after uses the sha.
 # LBASES[i] is the lane's own base: its merge-base with the target tip, at or after the recorded base.
-TIPS=(); TIERS=(); REVIEWS=(); LBASES=()
+# TIERS[i] is the tier of the lane's OWN diff: from the commit the lane was branched from (the run's base) to its tip, so a
+# guard-path change already on the feature branch does not make every lane T3. A lane that really touches a guard path is still T3.
+TIPS=(); TIERS=(); REVIEWS=(); LBASES=(); T3WHY=()
 pin_and_tier() { # target-tip
   local i lane why
-  TIPS=(); TIERS=(); REVIEWS=(); LBASES=()
+  local rb tb
+  TIPS=(); TIERS=(); REVIEWS=(); LBASES=(); T3WHY=()
+  rb=$(state_get base)
   for i in "${!SEL[@]}"; do
     lane=${SEL[$i]}
     TIPS[$i]=$(g rev-parse --verify "refs/heads/factory/$(state_get run)/$lane^{commit}") || die "cannot read lane $lane's branch"
@@ -946,7 +953,10 @@ pin_and_tier() { # target-tip
   done
   # every tier before any lane's checks run, so no lane's tests can influence another lane's tier
   for i in "${!SEL[@]}"; do
-    gate_tier "$1" "${TIPS[$i]}"; TIERS[$i]=$GATE_TIER; REVIEWS[$i]=$GATE_REVIEW
+    tb=$1
+    # the lane's own start base, when it is an ancestor of the tip (else fall back to the target tip, as before)
+    if [ -n "$rb" ] && g cat-file -e "$rb^{commit}" 2>/dev/null && [ "$rb" != "${TIPS[$i]}" ] && is_ancestor "$rb" "${TIPS[$i]}"; then tb=$rb; fi
+    gate_tier "$tb" "${TIPS[$i]}"; TIERS[$i]=$GATE_TIER; REVIEWS[$i]=$GATE_REVIEW; T3WHY[$i]=$GATE_T3WHY
   done
 }
 nochecks_warning() {
@@ -1050,6 +1060,7 @@ cmd_merge() {
       hit=0; for a in ${accept[@]+"${accept[@]}"}; do [ "$a" = "$lane" ] && hit=1; done
       if [ "$hit" -eq 0 ]; then
         echo "refuse $lane: tier T3 needs a human review; once a human has reviewed it, merge with --accept-t3 $lane"
+        [ -z "${T3WHY[$i]}" ] || echo "  T3 because of this lane's own change: ${T3WHY[$i]} (a guard-path change must land on the default branch first, in its own reviewed PR)"
         refused="$refused $lane"; continue
       fi
       echo "accept $lane: T3 accepted with --accept-t3"
@@ -1077,7 +1088,7 @@ cmd_merge() {
   CHECKOUT_NOTE=""
   if [ "$into" -eq 0 ] && [ "$(g symbolic-ref -q --short HEAD 2>/dev/null)" = "$target" ]; then
     a=$(state_get origbranch); [ -n "$a" ] || a=$cur
-    [ "$a" = "$target" ] || CHECKOUT_NOTE="checked out: $target (the main checkout was on $a). It stays checked out for this run's later merge, check and clean; after clean, go back with: git checkout $a"
+    [ "$a" = "$target" ] || CHECKOUT_NOTE="checked out: $target (the main checkout was on $a). It stays checked out because this run's later merge, check and clean expect it (they compare against the integration tip); to go back now: git checkout $a (merge will switch to $target again); after clean, go back with: git checkout $a"
   fi
   for i in ${ready[@]+"${!ready[@]}"}; do
     lane=${ready[$i]}; sha=${readysha[$i]}; br="factory/$run/$lane"
@@ -1253,6 +1264,7 @@ cmd_publish() {
 
 Review before merging. A T3 lane needs a human reviewer."
     echo "lane $lane: checks $(gate_check_desc), tier $GATE_TIER (review: $GATE_REVIEW)"
+    [ "$GATE_TIER" != T3 ] || [ -z "${T3WHY[$i]}" ] || echo "  T3 because of this lane's own change: ${T3WHY[$i]} (a guard-path change must land on the default branch first)"
     [ -z "${logs[$i]}" ] || [ "$GATE_CHECK" = pass ] || echo "  check log: ${logs[$i]}"
     if [ "$dry" -eq 1 ]; then
       echo "  would push: git push origin ${sha:0:12}:refs/heads/$br (and set its upstream)"
@@ -1513,6 +1525,27 @@ lanes_at_base() { # gate|run LANE...
   done
   return 0
 }
+# The merge/publish gate builds a fresh tree of each lane's commit. A lane that changed code (the normal case) still gets the derived
+# install, because the install commands come from HEAD's lockfiles; only a lane that changed a file the install reads (a manifest,
+# lockfile or package-manager config) stops it, and NOBASE_WHY names that lane and file.
+INSTALL_FILES='package.json package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml pnpm-workspace.yaml .npmrc .yarnrc .yarnrc.yml .pnpmfile.cjs .pnpmfile.mjs pyproject.toml uv.lock uv.toml setup.py setup.cfg Pipfile Pipfile.lock go.mod go.sum go.work'
+lanes_keep_installs() { # LANE...
+  local base run l f b hit
+  NOBASE_WHY=""
+  base=$(state_get base); run=$(state_get run)
+  g cat-file -e "$base^{commit}" 2>/dev/null || { NOBASE_WHY="the run's base is unreadable"; return 1; }
+  for l in "$@"; do
+    lane_sync "$l" || { NOBASE_WHY="lane $l cannot be read"; return 1; }
+    g rev-parse --verify -q "refs/heads/factory/$run/$l^{commit}" >/dev/null || { NOBASE_WHY="lane $l cannot be read"; return 1; }
+    while IFS= read -r -d '' f; do
+      b=${f##*/}; hit=0
+      case $b in requirements*.txt) hit=1 ;; *) for x in $INSTALL_FILES; do [ "$b" = "$x" ] && hit=1; done ;; esac
+      case $f in .yarn/*|*/.yarn/*) hit=1 ;; esac
+      [ "$hit" -eq 0 ] || { NOBASE_WHY="lane $l changed $f"; return 1; }
+    done < <(g diff --name-only -z "$base" "refs/heads/factory/$run/$l" 2>/dev/null)
+  done
+  return 0
+}
 derive_stack() { # [setup|allow|both]: fills DERIVED_SETUP / DERIVED_ALLOW (cwd must be the main checkout)
   local want=${1:-both} d f list nm dd dirs=. p cmd inst line n=0 skipped=0 tmo=""
   DERIVED_SETUP=(); DERIVED_ALLOW=(); DERIVE_NOTE=""
@@ -1641,7 +1674,7 @@ show_derived() { # LABEL SOURCE ITEMS...
 # ---- init: a starter manifest derived from the repo layout -------------------------------------------
 init_tmp_rm() { local x; for x in top sub root subcnt units units2 sorted kit scr; do rm -f "$TMPF.$x"; done; }
 cmd_init() {
-  local mc cwd0 out="" top n i f u c nm base lane sub rest ctr fl root_ok units="" cnt unit nl=0 txt tmp rootf=""
+  local nreal mc cwd0 out="" top n i f u c nm base lane sub rest ctr fl root_ok units="" cnt unit nl=0 txt tmp rootf=""
   [ $# -le 1 ] || die "usage: init [FILE]   (FILE '-' prints to stdout)"
   case ${1-} in -?*) die "usage: init [FILE]" ;; esac
   out=${1-}
@@ -1753,6 +1786,13 @@ cmd_init() {
   # the result must pass plan's own parser, or init has a bug
   if ! ( parse_manifest "$tmp" ) >/dev/null 2>"$TMPF"; then
     echo "factory-lanes: init produced an invalid manifest (bug): $(cat "$TMPF")" >&2; rm -f "$tmp"; exit 1
+  fi
+  # a flat project: lanes need disjoint directories to run in parallel
+  nreal=0; for i in "${!LN[@]}"; do case ${LN[$i]} in root|misc) ;; *) nreal=$((nreal + 1)) ;; esac; done
+  if [ "$nreal" -lt 2 ]; then
+    echo "WARNING: this project looks flat (${nreal} lane-able top-level director$([ "$nreal" -eq 1 ] && echo y || echo ies) with their own files): lanes may not parallelise. Lanes only help when their paths are disjoint; edit the manifest to split by real module boundaries, or skip lanes for this repo" >&2
+  elif [ -n "$root_ok" ] && [ "$(printf '%s\n' $root_ok | wc -l | tr -d ' ')" -gt 20 ]; then
+    echo "WARNING: more than 20 loose files at the repo root belong to no lane; a lane that edits them needs a manifest line by hand" >&2
   fi
   if [ "$out" = - ]; then cat "$tmp"; rm -f "$tmp"; return 0; fi
   # fails if $out appeared meanwhile (hard link never replaces; noclobber covers filesystems without links)
@@ -2067,5 +2107,5 @@ case $cmd in
   check) cmd_check "$@" ;;
   merge) cmd_merge "$@" ;;
   clean) cmd_clean "$@" ;;
-  *) echo "usage: factory-lanes.sh init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] [--isolate=worktree|clone] FILE | run --tool claude|codex|gemini|cursor [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--no-derive] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...] | publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]" >&2; exit 2 ;;
+  *) echo "usage: factory-lanes.sh init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] [--isolate=worktree|clone] FILE | run --tool claude|codex|gemini|cursor [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--no-derive] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...]  (the gate installs deps with the same derived setup as run unless --setup or --no-derive) | publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]" >&2; exit 2 ;;
 esac

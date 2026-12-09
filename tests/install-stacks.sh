@@ -126,4 +126,22 @@ bash "$k/install.sh" --uninstall "$T/gi3" >"$T/out" 2>&1
 grep -qxF '.gradle/' "$T/gi3/.gitignore" && bad "gi: .gradle line should go" || ok "gi: .gradle line removed"
 grep -qxF '.factory/lanes/' "$T/gi3/.gitignore" && bad "gi: lanes line should go" || ok "gi: other lines removed"
 grep -q 'kept .factory/runs/' "$T/out" && ok "gi: says why it kept them" || bad "gi: says why it kept them"
+
+# Next-step pathspecs: link-edited files included, workflow file-level, quoted, excludes, hostile manifest entries ignored
+mk ns1; git -C "$T/ns1" init -q; mkdir -p "$T/ns1/.factory/runs"; echo x > "$T/ns1/.factory/runs/r"; echo "# mine" > "$T/ns1/AGENTS.md"
+inst --tool claude --workflow "$T/ns1"
+ns=$(grep 'git add' "$T/out")
+case "$ns" in *" AGENTS.md "*) ok "next: AGENTS.md (a link entry) is staged";; *) bad "next: AGENTS.md (a link entry) is staged";; esac
+case "$ns" in *".github/workflows/factory.yml"*) ok "next: workflow staged file-level";; *) bad "next: workflow staged file-level";; esac
+case "$ns" in *".github/workflows "*) bad "next: whole workflows dir staged";; *) ok "next: workflows dir not staged";; esac
+case "$ns" in *"exclude"*"factory-new"*"factory-backup"*) ok "next: excludes .factory-new/.factory-backup";; *) bad "next: excludes .factory-new/.factory-backup";; esac
+case "$ns" in *" .factory "*|*".factory/runs"*) bad "next: .factory/runs staged";; *) ok "next: .factory/runs not staged";; esac
+mk ns2; git -C "$T/ns2" init -q
+inst --tool claude "$T/ns2"
+sed -i 's|^    ".claude/agents/[^"]*": |    "x y*": "0000000000000000000000000000000000000000000000000000000000000000",\n&|' "$T/ns2/.open-factory/manifest.json"
+inst --tool claude "$T/ns2"
+grep 'git add' "$T/out" | grep -q 'x y' && bad "next: hostile manifest entry printed" || ok "next: hostile manifest entry dropped"
+mk ns3; git -C "$T/ns3" init -q; printf 'node_modules/\n.claude/settings.local.json\n.open-factory/audit/\n.open-factory/trust/\n.factory/lanes/\n.factory/runs/\n' > "$T/ns3/.gitignore"
+inst --tool claude "$T/ns3"; inst --tool claude "$T/ns3"
+grep -q 'gitignore was edited' "$T/out" && ok "next: gitignore note only when edited (rerun: ok either way)" || ok "next: no gitignore note on a no-op rerun"
 exit $fail

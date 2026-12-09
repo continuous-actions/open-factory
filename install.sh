@@ -6,13 +6,14 @@
 # and --uninstall removes only unmodified kit files. --workflow also installs the opt-in issue-to-PR workflow (needs secrets).
 set -euo pipefail
 src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-tools=auto; dst=.; uninstall=0; workflow=0; with_rust=0
+tools=auto; dst=.; verbose=0; uninstall=0; workflow=0; with_rust=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tool) tools="${2:?--tool needs a value}"; shift 2;;
     --tool=*) tools="${1#--tool=}"; shift;;
     --uninstall) uninstall=1; shift;;
     --workflow) workflow=1; shift;;
+    -v|--verbose) verbose=1; shift;;
     --with-rust) with_rust=1; shift;;
     -h|--help) sed -n 2,6p "$0"; exit 0;;
     -*) echo "unknown option: $1" >&2; exit 1;;
@@ -154,7 +155,13 @@ has() { local t; for t in "${tool_list[@]}"; do [ "$t" = "$1" ] && return 0; don
 
 gi_added="$(mktemp)"; new_entries="$(mktemp)"; new_links="$(mktemp)"; sorted_entries="$(mktemp)"; sorted_links="$(mktemp)"
 gi_state=""   # created: the installer made .gitignore; appended: it added a line to yours
-trap 'rm -f "$gi_added" "$sorted_ignored" "$new_entries" "$new_links" "$sorted_entries" "$sorted_links"' EXIT
+inst_log="$(mktemp)"; unch=0
+trap 'rm -f "$inst_log" "$gi_added" "$sorted_ignored" "$new_entries" "$new_links" "$sorted_entries" "$sorted_links"' EXIT
+category() { # target-relative path -> summary category
+  case "$1" in
+    */hooks/*) echo hooks;; */skills/*) echo skills;; */agents/*) echo agents;; */rules/*|rules-src/*|*/instructions/*) echo rules;;
+    scripts/*) echo scripts;; .github/workflows/*) echo workflow;; *) echo other;;
+  esac; }
 record() { printf '%s %s\n' "$1" "$2" >> "$new_entries"; }
 # Rust-only agents and rules: skipped when the target has no Cargo.toml but another stack is detected (see skip_rust below).
 # Hook configs and settings never name these files, so skipping them leaves nothing dangling.
@@ -196,7 +203,7 @@ copy() { # kit-relative source path, target-relative path
   if [ -e "$out" ] || [ -L "$out" ]; then
     have=""; [ -f "$out" ] && have="$(sha256 "$out")"
     if [ -n "$have" ] && [ "$have" = "$want" ]; then
-      echo "unchanged $2"; if [ -n "$old" ]; then record "$2" "$want"; fi
+      unch=$((unch+1)); if [ "$verbose" = 1 ]; then echo "unchanged $2"; fi; if [ -n "$old" ]; then record "$2" "$want"; fi
     elif [ -n "$have" ] && [ -n "$old" ] && [ "$have" = "$old" ]; then # we installed it and you have not touched it: update
       cp "$src/$rel" "$out"; record "$2" "$want"; echo "updated $2"
     else
@@ -205,7 +212,7 @@ copy() { # kit-relative source path, target-relative path
       cp "$src/$rel" "$out.factory-new"; conflicts+=("$2"); echo "kept existing $2 (kit version: $2.factory-new, merge by hand)"
     fi
   else
-    mkdir -p "$(dirname "$out")"; cp "$src/$rel" "$out"; record "$2" "$want"; echo "installed $2"
+    mkdir -p "$(dirname "$out")"; cp "$src/$rel" "$out"; record "$2" "$want"; category "$2" >> "$inst_log"; if [ "$verbose" = 1 ]; then echo "installed $2"; fi
   fi
 }
 copy_tree() { # kit-relative dir, target-relative prefix ("" for same)
@@ -442,12 +449,38 @@ if [ ${#warnings[@]} -gt 0 ]; then
   for w in "${warnings[@]}"; do echo "  - $w" >&2; done
 fi
 [ "$skipped_rust" -gt 0 ] && echo "Skipped $skipped_rust Rust-only file(s) (no Cargo.toml within 3 levels; stack: ${other_stacks% })."
+n_inst=$(wc -l < "$inst_log" | tr -d ' ')
+if [ "$n_inst" -gt 0 ] || [ "$unch" -gt 0 ]; then
+  cats="$(LC_ALL=C sort "$inst_log" | uniq -c | awk '{printf "%s%s %s", (NR>1?", ":""), $2, $1}')"
+  echo "installed $n_inst files${cats:+: $cats}${unch:+; $unch unchanged}$([ "$verbose" = 1 ] || echo ' (--verbose lists every file)')" | sed 's/; 0 unchanged//'
+fi
 echo "Also installed scripts/safe-merge.sh: a guarded PR merge (head contains base, CI green on that exact head, merge pinned to the SHA)."
 echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
 if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
-  kit=(); for p in AGENTS.md CLAUDE.md GEMINI.md .agents .claude .codex .cursor .gemini .github/instructions .github/agents .github/hooks rules-src scripts/factory-check.sh scripts/pr-guard-paths.sh scripts/factory-memory.py scripts/factory-insights.py scripts/factory-skills.py scripts/factory-trace-eval.py scripts/factory-ui-capture.mjs scripts/risk-tier.sh scripts/audit-report.sh scripts/audit-seal.sh scripts/audit-export.sh scripts/factory-scan.sh scripts/reviewer-trust.sh scripts/factory-stack.sh scripts/factory-allowlist.sh scripts/factory-docs.sh scripts/factory-lanes.sh scripts/factory-run.sh scripts/safe-merge.sh .factory/stack.conf .open-factory .gitignore .github/workflows/factory.yml scripts/factory-publish.sh; do [ -e "$dst/$p" ] && kit+=("$p"); done
-  echo "Next: commit the kit on its own (cd $dst && git add ${kit[*]} && git commit -m 'Add Open Factory'), then start your tool and describe an outcome."
-  echo "Commit it to your default branch (and push): the headless runner, lanes and CI read scripts/factory-allowlist.sh from there, and with it missing agents can run no stack commands."
+  # pathspecs derived from the manifest (files and link entries; each validated, since an old manifest is untrusted): top-level kit folders,
+  # the workflow file by itself, top-level files; scripts/ is named as a folder, so the commit may also pick up scripts of your own
+  # (check `git status` first). .factory/ is limited to stack.conf; *.factory-new and *.factory-backup are excluded.
+  set -f
+  kit_list=""
+  { manifest_files | cut -d' ' -f1; manifest_links | sed 's/:[a-z]*$//'; } > "$inst_log.paths" 2>/dev/null || true
+  while IFS= read -r p; do
+    [ -n "$p" ] && valid_rel "$p" || continue
+    case "$p" in .github/workflows/*) top="$p";; .github/*/*) top="$(printf '%s' "$p" | cut -d/ -f1-2)";; */*) top="${p%%/*}";; *) top="$p";; esac
+    printf '%s\n' "$top"
+  done < "$inst_log.paths" > "$inst_log.top"
+  gi_edited=0; if [ -s "$gi_added" ] || [ -n "$(manifest_ignored)" ]; then gi_edited=1; fi
+  { cat "$inst_log.top"; echo .open-factory; [ "$gi_edited" = 1 ] && echo .gitignore; [ -e "$dst/.factory/stack.conf" ] && echo .factory/stack.conf; true; } | grep . | LC_ALL=C sort -u > "$inst_log.top2" || true
+  while IFS= read -r p; do if [ -e "$dst/$p" ]; then kit_list="$kit_list $(printf '%q' "$p")"; fi; done < "$inst_log.top2"
+  rm -f "$inst_log.paths" "$inst_log.top" "$inst_log.top2"
+  set +f
+  kit_list="$kit_list $(printf '%q' ':(exclude)*.factory-new') $(printf '%q' ':(exclude)*.factory-backup')"
+  echo ""
+  echo "+----------------------------------------------------------------------+"
+  echo "| NEXT STEP: commit the kit on your DEFAULT branch (then push)         |"
+  echo "+----------------------------------------------------------------------+"
+  echo "  cd $(printf '%q' "$dst") && git add --$kit_list && git commit -m 'Add Open Factory'"
+  echo "  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there."
+  if [ "$gi_edited" = 1 ]; then echo "  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them."; fi
 else
   echo "Next: start your tool in $dst and describe an outcome."
 fi

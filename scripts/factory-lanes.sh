@@ -1707,6 +1707,7 @@ cmd_run() {
   for c in ${allow[@]+"${allow[@]}"}; do plain_cmd --allow-cmd "$c"; done
 
   need_main_worktree; load_order
+  [ ! -e "$TOP/.factory/STOP" ] || die "kill switch is on ($TOP/.factory/STOP exists); delete it to allow runs again"
   if [ -n "$RERUN_LANE" ]; then select_lanes "$RERUN_LANE"; LANES=("${SEL[@]}"); fi
   # explicit --setup / --allow-cmd always win; otherwise derive from the stack at HEAD (shown below)
   local ssrc=explicit asrc=explicit dnote=""

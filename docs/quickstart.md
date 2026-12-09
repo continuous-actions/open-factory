@@ -18,6 +18,8 @@ git clone https://github.com/continuous-actions/open-factory
 
 The installer detects your stack. In a project with no `Cargo.toml` (searched up to three folders deep, so a Tauri `src-tauri/Cargo.toml` counts) and another stack detected, it skips the Rust-only agents (`rust-specialist`, `wasm-specialist`) and rules (`rust`, `wasm-core`) and says so; `--with-rust` installs them anyway. It also creates `.factory/stack.conf` when the kit supports that, and adds `.factory/lanes/`, `.factory/runs/` and `.open-factory/audit/` to `.gitignore`. `scripts/safe-merge.sh`, a guarded PR merge used by `land-pr`, is installed too.
 
+The installer prints a one-line summary by category (for example `installed 50 files: agents 8, hooks 7, ...`); pass `--verbose` to list every file. Warnings and any kept, updated or skipped files are always shown. It ends with a boxed "NEXT STEP": commit the kit on your **default branch** and push, because lanes, the headless runner and CI read `scripts/factory-allowlist.sh` from there. The printed `git add` uses folder pathspecs (`.claude .agents scripts ...`), so check `git status` first: `scripts` also covers any scripts of your own, and `.gitignore` is edited. Lockfiles or other files the install did not write are yours to stage.
+
 ### Example: Node
 ```bash
 ./open-factory/install.sh --tool claude ~/code/my-api   # has package.json with "lint" and "test" scripts

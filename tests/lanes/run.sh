@@ -1312,5 +1312,61 @@ echo new > "$R/.factory/lanes/a/a/n.txt"; git -C "$R/.factory/lanes/a" add -A; g
 lc "$R" run --tool claude --dry-run >"$T/out" 2>&1
 grep -q "python project without uv.lock" "$T/out" && grep -q "uv sync --frozen" "$T/out" && grep -q "bash .factory/lanes-setup.sh" "$T/out" && ok "python without uv.lock: the note says what to pass" || bad "python note" "$(tr '\n' '|' <"$T/out")"
 
+# ---- baseline failures: the refusal names the failing check, and says whether it also fails on the base ----
+cat > "$T/check-stub2.sh" <<'STUB'
+#!/usr/bin/env bash
+# STUB2_ALL="n1 n2": these checks fail in every tree (the base too); STUB2_LANE="n": fails only outside the gate tree named base
+rc=0
+echo "== stacks (3 check(s))"
+for n in ${STUB2_ALL:-} ${STUB2_LANE:-}; do
+  case " ${STUB2_ALL:-} " in *" $n "*) ;; *) [ "${PWD##*/}" != base ] || continue ;; esac
+  echo "== python: $n  [runner: $n from PATH (x)]" >&2
+  echo "output one of $n" >&2; echo "output two of $n" >&2
+  echo "FAIL: $n exited 3" >&2; rc=1
+done
+[ "$rc" -eq 0 ] && echo "factory-check: ok" || echo "factory-check: FAILED" >&2
+exit "$rc"
+STUB
+b2repo() {
+  local r; r=$(newrepo "$1"); cp "$T/check-stub2.sh" "$r/scripts/factory-check.sh"
+  [ -z "${2:-}" ] || git -C "$r" remote add origin "$2"
+  git -C "$r" add -A; git -C "$r" commit -qm stub2
+  lc "$r" start "$(m "$1" $'alpha: a/\nbeta: b/')" >/dev/null 2>&1
+  for l in alpha beta; do d=a; [ "$l" = beta ] && d=b; echo "$l" > "$r/.factory/lanes/$l/$d/n-$l.txt"; git -C "$r/.factory/lanes/$l" add -A; git -C "$r/.factory/lanes/$l" commit -qm "$l"; done
+  echo "$r"
+}
+R=$(b2repo bl1)
+STUB2_ALL="python-mypy" lc "$R" merge >"$T/out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'failing check python-mypy (exit 3): pre-existing on base' "$T/out" && grep -q 'output one of python-mypy' "$T/out" && grep -q -- '--allow-baseline-failures' "$T/out" && grep -qE 'log: .*alpha.check.log; base log: ' "$T/out" && ok "baseline failure: refusal names the check, shows lines, log, says pre-existing and how to proceed" || bad "baseline refusal" "$(tr '\n' '|' <"$T/out")"
+[ "$(git -C "$R" worktree list | wc -l | tr -d ' ')" = 3 ] && ok "base gate tree removed" || bad "base gate tree removed" "$(git -C "$R" worktree list | tr '\n' '|')"
+[ "$(grep -c '^== python: python-mypy' "$T/out")" = 0 ] || true
+STUB2_ALL="python-mypy" lc "$R" merge --allow-baseline-failures >"$T/out" 2>&1; rc=$?
+[ "$rc" -eq 0 ] && grep -q 'ACCEPTED with failures that also exist on the base' "$T/out" && grep -q 'merge OK' "$T/out" && ok "--allow-baseline-failures merges when every failure also fails on base" || bad "allow-baseline merge" "$(tr '\n' '|' <"$T/out")"
+R=$(b2repo bl2)
+STUB2_ALL="python-mypy" STUB2_LANE="go-test" lc "$R" merge --allow-baseline-failures >"$T/out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'failing check go-test (exit 3): NEW: passes on base' "$T/out" && grep -q 'failing check python-mypy (exit 3): pre-existing on base' "$T/out" && grep -q 'merge incomplete' "$T/out" && ok "a check that passes on base but fails in the lane still refuses, even with --allow-baseline-failures" || bad "new failure refuses" "$(tr '\n' '|' <"$T/out")"
+R=$(b2repo bl3)
+STUB2_LANE="go-test" lc "$R" merge >"$T/out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] && grep -q 'NEW: passes on base' "$T/out" && ! grep -q 'pre-existing' "$T/out" && ! grep -q 'To accept exactly' "$T/out" && ok "lane-only failure is labelled NEW and offers no baseline escape" || bad "lane-only failure" "$(tr '\n' '|' <"$T/out")"
+# T3 gating is untouched by --allow-baseline-failures
+R=$(newrepo bl4); cp "$T/check-stub2.sh" "$R/scripts/factory-check.sh"; git -C "$R" add -A; git -C "$R" commit -qm stub2
+lc "$R" start "$(m bl4 $'alpha: a/\nsec: auth/')" >/dev/null 2>&1
+mkdir -p "$R/.factory/lanes/sec/auth"; echo k > "$R/.factory/lanes/sec/auth/secrets.py"; git -C "$R/.factory/lanes/sec" add -A; git -C "$R/.factory/lanes/sec" commit -qm sec
+STUB2_ALL="python-mypy" lc "$R" merge --allow-baseline-failures >"$T/out" 2>&1; rc=$?
+[ "$rc" -ne 0 ] && grep -q '^refuse sec: tier T3' "$T/out" && ok "--allow-baseline-failures does not bypass T3" || bad "T3 still gated" "$(tr '\n' '|' <"$T/out")"
+git init -q --bare "$T/bl5-origin.git"; R=$(b2repo bl5 "$T/bl5-origin.git")
+STUB2_LANE="go-test" lc "$R" publish >"$T/out" 2>&1
+grep -q 'failing check go-test (exit 3): NEW' "$T/out" && ok "publish names the failing check too" || bad "publish names check" "$(tr '\n' '|' <"$T/out")"
+
+# ---- init skips generated and vendored dirs; check says it is the light check ----
+R=$(newrepo gi1); mkdir -p "$R/dist" "$R/node_modules/x" "$R/src" "$R/vendor" "$R/pkgs/build" "$R/pkgs/one" "$R/pkgs/two"
+for f in dist/a.js node_modules/x/i.js src/s.js vendor/v.go pkgs/build/b.js pkgs/one/o.js pkgs/two/t.js root.js; do echo x > "$R/$f"; done
+git -C "$R" add -A; git -C "$R" commit -qm gen
+lc "$R" init - >"$T/out" 2>&1
+! grep -qE '^(dist|node_modules|vendor|build)[a-z0-9-]*:' "$T/out" && ! grep -qE '(dist|node_modules|vendor|pkgs/build)/' "$T/out" && grep -q 'src' "$T/out" && ok "init leaves generated and vendored dirs out of the default lanes" || bad "init generated dirs" "$(tr '\n' '|' <"$T/out")"
+R=$(newrepo ck1); lc "$R" start "$(m ck1 $'alpha: a/\nbeta: b/')" >/dev/null 2>&1
+lc "$R" check >"$T/out" 2>&1
+grep -q '^check OK (light check' "$T/out" && grep -q 'merge and publish run the full gate' "$T/out" && ok "check says it is the light check" || bad "check light note" "$(tr '\n' '|' <"$T/out")"
+
 [ "$fail" -eq 0 ] && echo "all lanes tests passed"
 exit "$fail"

@@ -2,7 +2,7 @@
 # factory-lanes.sh: parallel lanes via git worktrees, tool-neutral.
 #   init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] [--isolate=worktree|clone] FILE | run --tool T [caps] [--dry-run]
 #   | rerun LANE [--yes] [run options] | check [LANE...] | merge [gate options] [LANE...]
-#   | publish [--dry-run] [--no-checks] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]
+#   | publish [--dry-run] [--no-checks] [--allow-baseline-failures] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]
 # merge gates every lane at a pinned sha: scripts/factory-check.sh --require-checks in a fresh detached
 # worktree of that sha (after any --setup commands) and scripts/risk-tier.sh, both copied from the main
 # checkout's HEAD, against the lane's merge-base with the tip it lands on. A lane that fails checks is refused;
@@ -767,7 +767,7 @@ cmd_check() {
   sync_lanes
   check_lanes "$(check_target)" "${SEL[@]}" || { migration_warning "${LANES[@]}"; exit 1; }
   migration_warning "${LANES[@]}"
-  echo "check OK"
+  echo "check OK (light check: ownership and conflicts only; merge and publish run the full gate, including each lane's own test and lint checks, and can still refuse)"
 }
 
 # ---- merge gate: factory-check.sh in a fresh tree of the lane's commit, risk-tier.sh from HEAD ----
@@ -866,16 +866,16 @@ gate_verify_after() { # what: the main checkout, the gate snapshot, the run stat
   state_verify "$1"
   cfg_verify "$1"
 }
-gate_checks() { # lane base sha -> GATE_CHECK pass|fail|skipped|missing|moved|notree; returns 1 unless pass or skipped
-  local lane=$1 base=$2 sha=$3 gt rc
-  GATE_LOG=""
-  if [ "$NOCHECKS" -eq 1 ]; then GATE_CHECK=skipped; return 0; fi
-  if [ ! -f "$GSNAP/scripts/factory-check.sh" ]; then GATE_CHECK=missing; return 1; fi
-  GATE_LOG="$GLOGS/$lane.check.log"
-  if ! lane_at "$lane" "$sha"; then GATE_CHECK=moved; [ "$LANE_AT_CFG" -eq 0 ] || GATE_CHECK=cfg; return 1; fi
+ALLOW_BASELINE=0; GATE_NOTREE=0; GATE_REPORT=""; GATE_PRE=0
+BASE_RAN=0; BASE_RC=0; BASE_LOG=""; BASE_FAILED=""
+# gate_exec NAME SHA CHECKBASE LOG: a fresh detached worktree of SHA, the setups, then factory-check.sh in it, in its own process
+# group that is killed when the check ends; returns the check's exit status. GATE_NOTREE=1 when the tree could not be created.
+gate_exec() {
+  local name=$1 sha=$2 cbase=$3 log=$4 gt rc
+  GATE_NOTREE=0
   mkdir -p "$PRIV/gate" || die "cannot create $PRIV/gate"
-  gt="$PRIV/gate/$lane"
-  if ! g worktree add -q --detach "$gt" "$sha" > "$GATE_LOG" 2>&1; then GATE_CHECK=notree; return 1; fi
+  gt="$PRIV/gate/$name"
+  if ! g worktree add -q --detach "$gt" "$sha" > "$log" 2>&1; then GATE_NOTREE=1; return 1; fi
   GATEWT=$gt
   set -m
   (
@@ -889,20 +889,87 @@ gate_checks() { # lane base sha -> GATE_CHECK pass|fail|skipped|missing|moved|no
       echo "== setup: $s"
       hard_env "${argv[@]}" || { echo "factory-lanes: setup failed: $s"; exit 1; }
     done
-    hard_env bash "$GSNAP/scripts/factory-check.sh" --require-checks --changed "$base"
-  ) < /dev/null >> "$GATE_LOG" 2>&1 &
+    hard_env bash "$GSNAP/scripts/factory-check.sh" --require-checks --changed "$cbase"
+  ) < /dev/null >> "$log" 2>&1 &
   GATEPG=$!
   set +m
   wait "$GATEPG"; rc=$?
   # nothing the check started outlives it into the next lane's check
   kill -s KILL -- "-$GATEPG" 2>/dev/null; GATEPG=""
-  if [ "$rc" -eq 0 ]; then GATE_CHECK=pass; else GATE_CHECK=fail; fi
   g worktree remove --force "$gt" >/dev/null 2>&1 || { rm -rf "${gt:?}"; g worktree prune >/dev/null 2>&1; }
   GATEWT=""
+  return "$rc"
+}
+# gate_failed_checks LOG: one "name<TAB>exit" per check the stack runner reported as failed (and that has its own "== stack: name" header)
+gate_failed_checks() {
+  local n e
+  { sed -n -e 's/^FAIL: \(.*\) exited \([0-9][0-9]*\)$/\1\t\2/p' -e 's/^FAIL: \(.*\): command or tool not found.*$/\1\t127/p' "$1"; } 2>/dev/null |
+    while IFS="$(printf '\t')" read -r n e; do
+      awk -v n="$n" '/^== /{h=$0; sub(/^== [^:]*: /,"",h); sub(/  \[runner.*$/,"",h); if (h==n) f=1} END{exit !f}' "$1" && printf '%s\t%s\n' "$n" "$e"
+    done
+}
+# gate_section LOG NAME: the first lines of one check's own output
+gate_section() {
+  awk -v n="$2" 'f&&/^== /{exit} /^== /{h=$0; sub(/^== [^:]*: /,"",h); sub(/  \[runner.*$/,"",h); if (h==n) {f=1; k=0; next}} f&&k<6{print; k++}' "$1"
+}
+# The base tree gets the same gate once per command, and only when a lane's check failed: a project whose baseline already fails
+# a check (pre-existing type errors, tests that panic as root) must say so, not just refuse. Judged per failing check and exit status.
+gate_base_run() {
+  [ "$BASE_RAN" -eq 0 ] || return 0
+  BASE_RAN=1; BASE_LOG="$GLOGS/base.check.log"
+  local b; b=$(state_get base)
+  gate_exec base "$b" "$b" "$BASE_LOG"; BASE_RC=$?
+  [ "$GATE_NOTREE" -eq 0 ] || { BASE_RC=-1; return 0; }
+  BASE_FAILED=""; [ "$BASE_RC" -eq 0 ] || BASE_FAILED=$(gate_failed_checks "$BASE_LOG")
   gate_verify_after "$GATE_WHAT"
+}
+# gate_explain LANE LOG: after a failed lane gate, sets GATE_REPORT (what to print) and GATE_PRE=1 when every failing check also fails on the base
+gate_explain() {
+  local lane=$1 log=$2 fl n e be tab st new=0 old=0 unv=0 b
+  tab=$(printf '\t'); GATE_REPORT=""; GATE_PRE=0
+  fl=$(gate_failed_checks "$log")
+  grep -qE '^== (cargo |panic scan|rust test registration|project memory)' "$log" 2>/dev/null && unv=1
+  if [ -z "$fl" ]; then
+    GATE_REPORT="  could not tell which check failed from the log (full log: $log)"; return 0
+  fi
+  b=$(state_get base)
+  gate_base_run
+  while IFS="$tab" read -r n e; do
+    [ -n "$n" ] || continue
+    be=$(printf '%s\n' "$BASE_FAILED" | awk -F'\t' -v n="$n" '$1==n{print $2; exit}')
+    if [ "$BASE_RC" -lt 0 ]; then st="not compared (no base tree)"; new=$((new+1))
+    elif [ -n "$be" ] && [ "$be" = "$e" ]; then st="pre-existing on base ${b:0:12} (same exit)"; old=$((old+1))
+    else st="NEW: passes on base ${b:0:12}, fails in the lane"; new=$((new+1)); fi
+    GATE_REPORT="$GATE_REPORT  failing check $n (exit $e): $st"$'\n'
+    GATE_REPORT="$GATE_REPORT$(gate_section "$log" "$n" | sed 's/^/    | /')"$'\n'
+  done <<< "$fl"
+  GATE_REPORT="${GATE_REPORT}  log: $log"
+  [ "$BASE_RC" -lt 0 ] || GATE_REPORT="$GATE_REPORT; base log: $BASE_LOG"
+  if [ "$new" -eq 0 ] && [ "$old" -gt 0 ] && [ "$unv" -eq 0 ]; then
+    GATE_PRE=1
+    GATE_REPORT="$GATE_REPORT"$'\n'"  every failing check also fails on the base, so this lane did not break it. To accept exactly those checks and go on: add --allow-baseline-failures (it accepts only checks that also fail on the base with the same exit; a check that passes on the base but fails in a lane still refuses; T3 gating is unchanged)"
+  elif [ "$unv" -eq 1 ]; then
+    GATE_REPORT="$GATE_REPORT"$'\n'"  the log also holds Rust, panic-scan or project-memory checks, whose failures cannot be compared with the base; --allow-baseline-failures does not apply"
+  fi
+}
+gate_checks() { # lane base sha -> GATE_CHECK pass|baseline|fail|skipped|missing|moved|notree; returns 1 unless pass, baseline or skipped
+  local lane=$1 base=$2 sha=$3 rc
+  GATE_LOG=""; GATE_REPORT=""; GATE_PRE=0
+  if [ "$NOCHECKS" -eq 1 ]; then GATE_CHECK=skipped; return 0; fi
+  if [ ! -f "$GSNAP/scripts/factory-check.sh" ]; then GATE_CHECK=missing; return 1; fi
+  GATE_LOG="$GLOGS/$lane.check.log"
+  if ! lane_at "$lane" "$sha"; then GATE_CHECK=moved; [ "$LANE_AT_CFG" -eq 0 ] || GATE_CHECK=cfg; return 1; fi
+  gate_exec "$lane" "$sha" "$base" "$GATE_LOG"; rc=$?
+  if [ "$GATE_NOTREE" -eq 1 ]; then GATE_CHECK=notree; return 1; fi
+  if [ "$rc" -eq 0 ]; then GATE_CHECK=pass; else GATE_CHECK=fail; fi
+  gate_verify_after "$GATE_WHAT"
+  if [ "$GATE_CHECK" = fail ]; then
+    gate_explain "$lane" "$GATE_LOG"
+    [ "$GATE_PRE" -eq 1 ] && [ "$ALLOW_BASELINE" -eq 1 ] && GATE_CHECK=baseline
+  fi
   # the gate tree was the pinned sha; the lane must still be there for that result to be the lane's
   lane_at "$lane" "$sha" || { GATE_CHECK=moved; [ "$LANE_AT_CFG" -eq 0 ] || GATE_CHECK=cfg; }
-  [ "$GATE_CHECK" = pass ]
+  [ "$GATE_CHECK" = pass ] || [ "$GATE_CHECK" = baseline ]
 }
 # cfg_hint LANE: what to do when a lane's git config changed (printed by merge, publish and check refusals)
 cfg_hint() {
@@ -932,6 +999,7 @@ gate_tier() { # base sha -> GATE_TIER, GATE_REVIEW, GATE_T3WHY (the paths that m
 gate_check_desc() {
   case $GATE_CHECK in
     pass) echo "pass (scripts/factory-check.sh --require-checks)" ;;
+    baseline) echo "ACCEPTED with failures that also exist on the base (--allow-baseline-failures)" ;;
     fail) echo "FAILED (scripts/factory-check.sh --require-checks)" ;;
     moved) echo "NOT TRUSTED (the lane branch or worktree moved while it was gated)" ;;
     cfg) echo "NOT TRUSTED (lane config changed while it was gated)" ;;
@@ -1003,11 +1071,12 @@ cmd_merge() {
   while [ $# -gt 0 ]; do
     case $1 in
       --no-checks) NOCHECKS=1; shift ;;
+      --allow-baseline-failures) ALLOW_BASELINE=1; shift ;;
       --into-default) into=1; shift ;;
       --accept-t3) [ $# -ge 2 ] || die "--accept-t3 needs a lane name"; accept+=("$2"); shift 2 ;;
       --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
       --no-derive) NODERIVE=1; shift ;;
-      -*) die "usage: merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...]" ;;
+      -*) die "usage: merge [--no-checks] [--allow-baseline-failures] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -1064,6 +1133,7 @@ cmd_merge() {
     case $GATE_CHECK in
       fail)
         echo "refuse $lane: checks failed in a fresh tree of ${sha:0:12} (full log: $GATE_LOG):"
+        [ -z "$GATE_REPORT" ] || printf '%s\n' "$GATE_REPORT"
         tail -n 15 "$GATE_LOG" | sed 's/^/  | /'
         refused="$refused $lane"; continue ;;
       notree)
@@ -1217,16 +1287,17 @@ origin_repo() {
 }
 
 cmd_publish() {
-  local dry=0 basebr="" args=() run base plan ptip lane br chk body title out ghok=0 failed=0 i sha hostarg=() checks=() logs=()
+  local dry=0 basebr="" args=() run base plan ptip lane br chk body title out ghok=0 failed=0 i sha hostarg=() checks=() logs=() reports=()
   NOCHECKS=0
   while [ $# -gt 0 ]; do
     case $1 in
       --dry-run) dry=1; shift ;;
       --no-checks) NOCHECKS=1; shift ;;
+      --allow-baseline-failures) ALLOW_BASELINE=1; shift ;;
       --base) [ $# -ge 2 ] || die "--base needs a branch"; basebr=$2; shift 2 ;;
       --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
       --no-derive) NODERIVE=1; shift ;;
-      -*) die "usage: publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...]" ;;
+      -*) die "usage: publish [--dry-run] [--no-checks] [--allow-baseline-failures] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -1277,7 +1348,7 @@ cmd_publish() {
     [ "${TIPS[$i]}" != "$base" ] || continue
     ! is_ancestor "${TIPS[$i]}" "$ptip" || continue   # already contained in the target: nothing to publish
     if [ "$dry" -eq 1 ]; then GATE_CHECK="not run (dry run)"; else gate_checks "${SEL[$i]}" "${LBASES[$i]}" "${TIPS[$i]}" || true; fi
-    checks[$i]=$GATE_CHECK; logs[$i]=$GATE_LOG
+    checks[$i]=$GATE_CHECK; logs[$i]=$GATE_LOG; reports[$i]=$GATE_REPORT
   done
   if [ "$dry" -eq 0 ]; then gate_verify_after publish; fi
   for i in "${!SEL[@]}"; do
@@ -1297,6 +1368,7 @@ Review before merging. A T3 lane needs a human reviewer."
     echo "lane $lane: checks $(gate_check_desc), tier $GATE_TIER (review: $GATE_REVIEW)"
     [ "$GATE_TIER" != T3 ] || [ -z "${T3WHY[$i]}" ] || echo "  T3 because of: ${T3WHY[$i]} (a guard-path change must land on the default branch first)"
     [ -z "${logs[$i]}" ] || [ "$GATE_CHECK" = pass ] || echo "  check log: ${logs[$i]}"
+    [ -z "${reports[$i]}" ] || printf '%s\n' "${reports[$i]}"
     if [ "$dry" -eq 1 ]; then
       echo "  would push: git push origin ${sha:0:12}:refs/heads/$br (and set its upstream)"
       if [ "$ghok" -eq 1 ]; then echo "  would open a draft PR $br -> $basebr on $GHREPO titled: $title"
@@ -1705,6 +1777,10 @@ show_derived() { # LABEL SOURCE ITEMS...
 }
 
 # ---- init: a starter manifest derived from the repo layout -------------------------------------------
+generated_dir() { # NAME -> 0 for a generated, build-output or vendored directory name (never a default lane)
+  case $1 in dist|build|out|target|node_modules|.venv|venv|__pycache__|coverage|.next|vendor) return 0 ;; esac
+  return 1
+}
 init_tmp_rm() { local x; for x in top sub root subcnt units units2 sorted kit scr; do rm -f "$TMPF.$x"; done; }
 cmd_init() {
   local nreal mc cwd0 out="" top n i f u c nm base lane sub rest ctr fl root_ok units="" cnt unit nl=0 txt tmp rootf=""
@@ -1729,8 +1805,10 @@ cmd_init() {
     case $f in scripts/*) printf '%s\n' "$f" >> "$TMPF.scr" ;; esac
     case $f in
       */*) top=${f%%/*}; case $top in .*) continue ;; esac
-           printf '%s\n' "$top" >> "$TMPF.top"
+           generated_dir "$top" && continue   # generated and vendored dirs are never a default lane
            rest=${f#*/}
+           case $rest in */*) generated_dir "${rest%%/*}" && continue ;; esac
+           printf '%s\n' "$top" >> "$TMPF.top"
            case $rest in */*) printf '%s/%s\n' "$top" "${rest%%/*}" >> "$TMPF.sub" ;; esac ;;
       *) case $f in .*) continue ;; esac; printf '%s\n' "$f" >> "$TMPF.root" ;;
     esac

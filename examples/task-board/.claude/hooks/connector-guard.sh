@@ -14,7 +14,9 @@ audit_denied() {   # a block (exit 2) is recorded as a "denied" audit line (opt-
   [ "$rc" = 2 ] || return 0
   [ "${OPEN_FACTORY_AUDIT:-}" = 1 ] || [ -e "${CLAUDE_PROJECT_DIR:-$PWD}/.open-factory/audit.enabled" ] || return 0
   d=$(dirname -- "${BASH_SOURCE[0]}"); [ -f "$d/audit-log.sh" ] || return 0
-  printf '%s' "$in" | bash "$d/audit-log.sh" denied connector-guard "${rule:-unclassified}" >/dev/null 2>&1 || true
+  # never wait on the audit write: bounded by timeout when there is one, else detached; all fds redirected, exit code stays 2
+  if command -v timeout >/dev/null 2>&1; then printf '%s' "$in" | timeout 3 bash "$d/audit-log.sh" denied connector-guard "${rule:-unclassified}" >/dev/null 2>&1 || true
+  else ( printf '%s' "$in" | bash "$d/audit-log.sh" denied connector-guard "${rule:-unclassified}" >/dev/null 2>&1 & ) >/dev/null 2>&1 || true; fi
 }
 trap audit_denied EXIT
 name=$(printf '%s' "$in" | jq -er '.tool_name' 2>/dev/null) || { rule=unreadable-payload; echo "connector-guard: could not read the tool name; blocking." >&2; exit 2; }

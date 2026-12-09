@@ -457,6 +457,21 @@ case "$out" in *"blocked by connector-guard (rule releases)"*) ok "report flags 
 newdir
 ( unset OPEN_FACTORY_AUDIT; guard secret-guard.sh "$(toolev Read /p/proj/.env)"; check "blocked with audit off still exits 2" 2 "$grc" )
 [ -z "$(logfile)" ] && ok "no denied line unless OPEN_FACTORY_AUDIT=1" || bad "audit off wrote a line" "$(cat "$(logfile)")"
+# F1: a huge no-newline log must neither stall the guard nor the chain; the guard still exits 2 promptly
+newdir; F="$D/agent-actions-$(date -u +%Y-%m-%d).jsonl"
+head -c 30000000 /dev/zero | tr '\0' 'x' > "$F"
+t0=$SECONDS; guard secret-guard.sh "$(toolev Read /p/proj/.env)"; dt=$((SECONDS - t0))
+check "huge no-newline log: guard still exits 2" 2 "$grc"
+[ "$dt" -le 6 ] && ok "huge no-newline log: guard returns within a few seconds (${dt}s)" || bad "guard stalled on a huge log" "${dt}s"
+sleep 1; l=$(tail -n 1 "$F"); case "$l" in '{'*'"chain.broken":true'*) ok "the line after an unterminated tail is written unchained, on its own line";; *) bad "unchained after unterminated tail" "${l:0:200}";; esac
+# denied lines take part in the unchained check of the report
+newdir; hook pre "$(bashev ls)"; F=$(logfile); printf '%s\n' '{"@timestamp":"2026-01-01T00:00:00Z","event.phase":"denied","event.outcome":"denied","guard.hook":"secret-guard","guard.rule":"env-file","event.action":"Read","chain.broken":true,"note":"lock timeout; line not chained"}' >> "$F"
+report --dir "$D" --json; case "$out" in *audit.unchained_line*) ok "report flags an unchained denied line";; *) bad "unchained denied line not flagged" "$out";; esac
+# without flock: the mkdir lock keeps parallel writers on one chain
+mkdir -p "$tmp/noflock"; for b in bash cat date tail head tr cut wc mkdir rmdir chmod hostname id sha256sum shasum jq find sleep dirname od; do p=$(command -v "$b") && ln -sf "$p" "$tmp/noflock/$b"; done
+newdir; for i in 1 2 3 4 5 6; do ( printf '%s' "$(bashev "echo $i")" | PATH="$tmp/noflock" CLAUDE_PROJECT_DIR=/p/proj /bin/bash "$HOOK" pre ) & done; wait
+check "no flock: parallel writers all chained" 0 "$(bash "$REPORT" --verify --dir "$D" >/dev/null 2>&1; echo $?)"
+check "no flock: six lines" 6 "$(cat "$D"/agent-actions-*.jsonl | wc -l | tr -d ' ')"
 
 echo; echo "audit tests: $pass passed, $fail failed"
 [ "$fail" = 0 ]

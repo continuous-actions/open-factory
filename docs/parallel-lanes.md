@@ -105,6 +105,7 @@ Two lanes that each add a migration (`alembic/versions/`, `migrations/` (Django,
 - Manifest text is never evaluated or run; glob expansion is off. Task text is data: `start` copies it byte for byte into `<git-common-dir>/factory-lanes/<lane>.task.md`, and factory-run hands it to the tool on stdin inside its fixed wrapper; it is never put on a command line or in a shell string.
 
 ## Honest limits
+- `publish` compares each lane against the local base branch (else origin's), not a freshly fetched remote tip; fetch first if the remote moved.
 - A worktree or clone is not a sandbox. An agent in a lane can still read or write any path it can reach, run commands, and use the network. `check` finds edits outside the lane afterward; it does not prevent them, and it cannot see side effects outside the repository. Use a real sandbox for untrusted work (`docs/security.md`).
 - `check` compares file paths only (plus the migration heuristic above). It does not catch a lane that breaks another lane's behavior; the merged result still needs the full test suite and independent review.
 - Lanes do not share build caches or untracked local files (`.env` is deliberately not copied); a lane may need its own dependency install.

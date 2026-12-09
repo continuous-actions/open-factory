@@ -164,20 +164,23 @@ build() {
     *) fallback "unparseable payload";;
   esac
 }
-last_chained() { # <file> -> its last chained line (one carrying chain.seq), nothing if none
+last_chained() { # <file> -> its last chained line (one carrying chain.seq), nothing if none. Bounded: reads at most the last 64 KiB.
+  # Returns 3 when the file does not end in a newline (garbage the agent may have written): the caller then writes unchained.
   local l r=""
   [ -s "$1" ] || return 0
-  while IFS= read -r l; do case "$l" in *'"chain.seq":'*'}') r=$l;; esac; done < <(tail -n 200 "$1" 2>/dev/null)
+  [ -z "$(tail -c 1 "$1" 2>/dev/null)" ] || return 3
+  while IFS= read -r l; do case "$l" in *'"chain.seq":'*'}') r=$l;; esac; done < <(tail -c 65536 "$1" 2>/dev/null | tail -n 200)
   printf '%s' "$r"
 }
-chain_state() { # sets prev and seq from the last chained line of today's file, else of the newest earlier file
-  local last f i s cands=()
-  last=$(last_chained "$file")
+chain_state() { # sets prev and seq from the last chained line of today's file, else of the newest earlier file; 3 = give up chaining
+  local last f i s rc cands=()
+  last=$(last_chained "$file"); rc=$?
+  [ "$rc" = 0 ] || return 3
   if [ -z "$last" ]; then
     for f in "$dir"/agent-actions-*.jsonl; do
       [ -f "$f" ] && [ ! -L "$f" ] && [ "$f" != "$file" ] && [[ "$f" < "$file" ]] && cands+=("$f")
     done
-    for ((i = ${#cands[@]} - 1; i >= 0; i--)); do last=$(last_chained "${cands[i]}"); [ -n "$last" ] && break; done
+    for ((i = ${#cands[@]} - 1; i >= 0; i--)); do last=$(last_chained "${cands[i]}"); rc=$?; [ "$rc" = 0 ] || return 3; [ -n "$last" ] && break; done
   fi
   if [ -z "$last" ]; then prev=$ZERO; seq=1; return 0; fi
   prev=$(printf '%s' "$last" | sha) || prev=unavailable
@@ -186,17 +189,18 @@ chain_state() { # sets prev and seq from the last chained line of today's file, 
   seq=$((10#$s + 1))
 }
 emit() { # <line>
+  [ ! -s "$file" ] || [ -z "$(tail -c 1 "$file" 2>/dev/null)" ] || printf '\n' >>"$file"   # never glue a line onto an unterminated one
   printf '%s\n' "$1" >>"$file" || return 1
   if [ "${OPEN_FACTORY_AUDIT_SYSLOG:-}" = 1 ] && have logger; then logger -t open-factory-audit -- "$1" 2>/dev/null || true; fi
   return 0
 }
 append() { # uses base; chains the line to the previous one (across daily files)
   local prev seq
-  chain_state
+  chain_state || { append_unchained "unreadable log tail; line not chained"; return; }
   emit "${base%\}},\"chain.prev\":\"$prev\",\"chain.seq\":$seq}"
 }
-append_unchained() { # lock timeout: keep the event, mark it as outside the chain
-  emit "${base%\}},\"chain.broken\":true,\"note\":\"lock timeout; line not chained\"}"
+append_unchained() { # lock timeout or unreadable tail: keep the event, mark it as outside the chain
+  emit "${base%\}},\"chain.broken\":true,\"note\":\"${1:-lock timeout; line not chained}\"}"
 }
 run_log() {
   local rc
@@ -214,8 +218,21 @@ run_log() {
     ( flock -w "$lockwait" 9 || exit 9; append ) 9>>"$dir/.audit.lock"; rc=$?
     if [ "$rc" = 9 ]; then append_unchained; rc=$?; fi
     return "$rc"
-  else
-    append   # no lock: still a single atomic append; parallel hooks may race on chain.prev
+  else   # no flock: a mkdir lock, so the denied and pre writers do not both read the same chain state
+    local ld="$dir/.audit.lock.d" tries=$((lockwait * 10)) n=0
+    [ ! -L "$ld" ] || { warn "refusing to write: $ld is a symlink (agent not blocked)"; return 0; }
+    until mkdir "$ld" 2>/dev/null; do
+      n=$((n + 1))
+      if [ "$n" -gt "$tries" ]; then
+        # a lock older than a minute is stale (a writer died): drop it for next time; this line goes in unchained
+        [ -z "$(find "$ld" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$ld" 2>/dev/null
+        append_unchained; return $?
+      fi
+      sleep 0.1 2>/dev/null || sleep 1
+    done
+    append; rc=$?
+    rmdir "$ld" 2>/dev/null
+    return "$rc"
   fi
 }
 run_log || warn "could not write audit line to $dir (agent not blocked)"

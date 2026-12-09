@@ -42,7 +42,7 @@ The hook never blocks and always exits 0; a write failure prints one stderr line
 | `chain.prev`, `chain.seq` | sha256 of the previous line; counter that continues across daily files |
 | `chain.broken`, `note` | only on a line written unchained (lock wait of `OPEN_FACTORY_AUDIT_LOCK_WAIT`, default 2 s, timed out) |
 
-The hook refuses to write through a symlinked directory, file or lock. Report rules key on category and the normalised `target.command` / `target.file_path`, not on tool names.
+The hook refuses to write through a symlinked directory, file or lock. Chaining reads at most the last 64 KiB of the log; if the file does not end in a newline the line is written unchained (after a newline). The guard hooks never wait on the audit write: it runs under `timeout 3` when available (else detached), and a block still exits 2. `secret-guard` also refuses agent Edit/Write of `.open-factory/audit/*` and `.open-factory/audit.enabled`. Report rules key on category and the normalised `target.command` / `target.file_path`, not on tool names.
 
 ## Coverage per tool
 
@@ -90,7 +90,7 @@ Point Filebeat (`filestream` + `ndjson`), Vector (`file` + `parse_json!`) or Spl
 
 ## Tamper evidence and its limits
 
-`audit-report.sh --verify` recomputes the chain across files and exits 3 on an edited, deleted or reordered line, a `gap` (deleted daily file, truncated tail of an older file, `chain.seq` jump) or a missing chain field. Pruned oldest files are not an error by default (`--strict` makes them one; `--expect-seq N` fails if the newest line is older than N). Not detected by the chain alone: deleting the newest file or the tail of the newest file, or an attacker who rewrites everything and recomputes every hash; signed seals (below) close the rewrite case up to the newest seal. Ship off-host as lines are written, keep the dir off-tree, and where you can make files append-only (`chattr +a`, a write-only sink, object-lock storage). Without `flock` parallel hooks can race and show a false break.
+`audit-report.sh --verify` recomputes the chain across files and exits 3 on an edited, deleted or reordered line, a `gap` (deleted daily file, truncated tail of an older file, `chain.seq` jump) or a missing chain field. Pruned oldest files are not an error by default (`--strict` makes them one; `--expect-seq N` fails if the newest line is older than N). Not detected by the chain alone: deleting the newest file or the tail of the newest file, or an attacker who rewrites everything and recomputes every hash; signed seals (below) close the rewrite case up to the newest seal. Ship off-host as lines are written, keep the dir off-tree, and where you can make files append-only (`chattr +a`, a write-only sink, object-lock storage). Without `flock` the hook takes a `mkdir` lock (`.audit.lock.d`, stale after a minute) so parallel writers do not read the same chain state; on a timeout the line is written unchained.
 
 ## Export to a SIEM
 
@@ -114,7 +114,7 @@ Exit 0 clean, 1 any high flag, 2 usage, 3 chain broken. Both `pre` and `post` ev
 |---|---|---|
 | `secret.file_access` | high | any tool touching `.env*` (not `.example`), SSH keys, cloud/git credentials, `.netrc`, kube/docker config |
 | `audit.log_tamper` | high | any command or path mentioning `.open-factory/audit` (or the audit dir being analysed), a `process.cwd` inside it, a command mentioning `OPEN_FACTORY_AUDIT_DIR` or `chattr`, `git clean -x`, `git stash -u/-a` |
-| `audit.unchained_line` | medium | a line written outside the chain (lock timeout only; a line written without jq is still chained) |
+| `audit.unchained_line` | medium | a line written outside the chain (lock timeout, or a log tail that does not end in a newline; a line written without jq is still chained) |
 | `guard.config_edit` | high for `hooks/`, `settings*.json`, `hooks.json`, `safe-merge.sh`, `.open-factory/trust`; else medium (high if several in one session) | `.claude/`, `.agents/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.vscode/`, `rules-src/`, `agents-src/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `.cursorrules` |
 | `git.push_protected`, `git.push_force`, `git.config_sensitive` | high | push to main/master, forced push, credential/hook git config |
 | `gh.pr_merge`, `gh.api_admin_write` | high | `gh pr merge`; gh api writes to protection, rulesets, collaborators, secrets, keys, hooks |

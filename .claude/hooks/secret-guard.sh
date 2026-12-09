@@ -17,7 +17,9 @@ audit_denied() {
   [ "$rc" = 2 ] || return 0
   [ "${OPEN_FACTORY_AUDIT:-}" = 1 ] || [ -e "${CLAUDE_PROJECT_DIR:-$PWD}/.open-factory/audit.enabled" ] || return 0
   d=$(dirname -- "${BASH_SOURCE[0]}"); [ -f "$d/audit-log.sh" ] || return 0
-  printf '%s' "$in" | bash "$d/audit-log.sh" denied secret-guard "${rule:-unclassified}" >/dev/null 2>&1 || true
+  # never wait on the audit write: bounded by timeout when there is one, else detached; all fds redirected, exit code stays 2
+  if command -v timeout >/dev/null 2>&1; then printf '%s' "$in" | timeout 3 bash "$d/audit-log.sh" denied secret-guard "${rule:-unclassified}" >/dev/null 2>&1 || true
+  else ( printf '%s' "$in" | bash "$d/audit-log.sh" denied secret-guard "${rule:-unclassified}" >/dev/null 2>&1 & ) >/dev/null 2>&1 || true; fi
 }
 trap audit_denied EXIT
 f=$(printf '%s' "$in" | jq -r '.tool_input.file_path // .tool_input.notebook_path // .tool_input.path // empty')
@@ -93,8 +95,9 @@ kit_guard() {
     */.claude/settings.json|.claude/settings.json|*/.claude/settings.local.json|.claude/settings.local.json|*/.claude/hooks/*|.claude/hooks/*|\
     */.claude/agents/*|.claude/agents/*|*/.agents/hooks/*|.agents/hooks/*|\
     */.codex/hooks.json|.codex/hooks.json|*/.cursor/hooks.json|.cursor/hooks.json|*/.gemini/settings.json|.gemini/settings.json|\
-    */.github/hooks/open-factory.json|.github/hooks/open-factory.json)
-      rule=kit-safety-file; echo "Blocked: $1 is one of the kit's own safety files (.claude/settings*.json, .claude/hooks/*, .claude/agents/*, .agents/hooks/*, the other tools' hook configs); agents must not edit hooks or permissions. The user changes them, or kit maintainers start Claude Code with OPEN_FACTORY_KIT_MAINTENANCE=1." >&2; exit 2;;
+    */.github/hooks/open-factory.json|.github/hooks/open-factory.json|\
+    */.open-factory/audit/*|.open-factory/audit/*|*/.open-factory/audit.enabled|.open-factory/audit.enabled)
+      rule=kit-safety-file; echo "Blocked: $1 is one of the kit's own safety files (.claude/settings*.json, .claude/hooks/*, .claude/agents/*, .agents/hooks/*, the other tools' hook configs, .open-factory/audit/*, .open-factory/audit.enabled); agents must not edit hooks or the audit log or permissions. The user changes them, or kit maintainers start Claude Code with OPEN_FACTORY_KIT_MAINTENANCE=1." >&2; exit 2;;
   esac
 }
 # key_guard <path>: private-key containers are off-limits to Read/Edit/Write. Public material passes: *.pub, *.pub.pem, *.crt,

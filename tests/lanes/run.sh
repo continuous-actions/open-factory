@@ -1240,7 +1240,25 @@ R=$(newrepo tr2); mkdir -p "$T/tr2t"; echo task > "$T/tr2t/sec.md"
 expect_ok "start tr2" lc "$R" start --tasks "$T/tr2t" "$(m tr2 $'sec: auth/')"
 mkdir -p "$R/.factory/lanes/sec/auth"; echo k > "$R/.factory/lanes/sec/auth/secrets.py"; git -C "$R/.factory/lanes/sec" add -A; git -C "$R/.factory/lanes/sec" commit -qm sec
 lc "$R" merge sec >"$T/out" 2>&1; rc=$?
-[ "$rc" != 0 ] && grep -q '^refuse sec: tier T3' "$T/out" && grep -q -- '--accept-t3 sec' "$T/out" && grep -q "T3 because of this lane's own change: .*secrets" "$T/out" && ok "a lane touching a guard path is still T3, refused, and names the path" || bad "guard lane T3" "rc=$rc $(tr '\n' '|' <"$T/out")"
+[ "$rc" != 0 ] && grep -q '^refuse sec: tier T3' "$T/out" && grep -q -- '--accept-t3 sec' "$T/out" && grep -q "T3 because of: .*secrets" "$T/out" && ok "a lane touching a guard path is still T3, refused, and names the path" || bad "guard lane T3" "rc=$rc $(tr '\n' '|' <"$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+
+# F2: a lane that reverts an already-merged, human-reviewed guard change is T3 (tier from the merge-base, not only the run base)
+R=$(newrepo tr3); mkdir -p "$T/tr3t"; echo task > "$T/tr3t/sec.md"
+expect_ok "start tr3" lc "$R" start --tasks "$T/tr3t" "$(m tr3 $'sec: auth/')"
+mkdir -p "$R/.factory/lanes/sec/auth"; echo k > "$R/.factory/lanes/sec/auth/secrets.py"; git -C "$R/.factory/lanes/sec" add -A; git -C "$R/.factory/lanes/sec" commit -qm sec
+expect_ok "tr3 merge --accept-t3 sec" lc "$R" merge --accept-t3 sec
+git -C "$R/.factory/lanes/sec" rm -q auth/secrets.py; git -C "$R/.factory/lanes/sec" commit -qm revert-sec
+lc "$R" merge sec >"$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && grep -q '^refuse sec: tier T3' "$T/out" && grep -q 'T3 because of: .*secrets' "$T/out" && ok "reverting a merged guard-path change is still T3 (higher of the two tiers, reason from the merge-base)" || bad "revert of T3 change" "rc=$rc $(tr '\n' '|' <"$T/out")"
+lc "$R" clean --force >/dev/null 2>&1
+
+# F3: install-file names are compared case-insensitively, on the pinned tip
+R=$(mkd3 d6)
+expect_ok "start d6" lc "$R" start --tasks "$T/d6t" "$(m d6 $'a: a/\nb: b/')"
+echo '{}' > "$R/.factory/lanes/a/a/.NPMRC"; git -C "$R/.factory/lanes/a" add -A; git -C "$R/.factory/lanes/a" commit -qm npmrc
+expect_ok "d6 publish --dry-run with a .NPMRC" lc "$R" publish --dry-run
+grep -q 'gate setup derivation skipped: lane a changed a/.NPMRC' "$T/out" && ! grep -q 'gate setup:' "$T/out" && ok "a differently-cased .NPMRC stops the derived gate setup" || bad "case-insensitive install files" "$(tr '\n' '|' <"$T/out")"
 lc "$R" clean --force >/dev/null 2>&1
 
 # init: flat project warning

@@ -237,7 +237,7 @@ def obfusc: test("base64\\s+(-d|-D|--decode)[^;&]*\\|\\s*(ba|z|da|k)?sh\\b|(^|[;
           else empty end )
       )
   ),
-  ( $all[] | select(.["chain.broken"] == true) | . as $e
+  ( $every[] | select(.["chain.broken"] == true) | . as $e
     | flag($e; "audit.unchained_line"; "medium"; "line written outside the hash chain (" + ((.note // "unknown reason") | san) + "): chain evidence is incomplete for this period") ),
 
   # bursts: > $burst calls in any 60s window, per session

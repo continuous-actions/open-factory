@@ -6,7 +6,7 @@
 # merge gates every lane at a pinned sha: scripts/factory-check.sh --require-checks in a fresh detached
 # worktree of that sha (after any --setup commands) and scripts/risk-tier.sh, both copied from the main
 # checkout's HEAD, against the lane's merge-base with the tip it lands on. A lane that fails checks is refused;
-# a T3 lane is refused unless --accept-t3 LANE. A lane's tier is that of its OWN diff (run base to lane tip).
+# a T3 lane is refused unless --accept-t3 LANE. A lane's tier is the higher of its diff from the run base and from its merge-base with the target (so reverting a reviewed guard change is T3).
 # Without --setup the gate tree gets the same derived setup as `run --dry-run` shows (e.g. npm ci --ignore-scripts), unless a lane
 # changed a manifest, lockfile or package-manager config (then pass --setup) or --no-derive is given. Lanes merge into the integration branch lanes/<plan>,
 # never into the checked-out branch unless --into-default.
@@ -631,11 +631,12 @@ cmd_start() {
 # Prints problems for one lane; returns 1 if any. The lane BRANCH is what merge takes,
 # so that is what is inspected; the worktree must be on that branch. Any git error fails.
 lane_violations() {
-  local lane=$1 base=$2 run=$3 f bad=0 wt="$LDIR/$1" br="refs/heads/factory/$3/$1" tip head
+  local lane=$1 base=$2 run=$3 pin=${4-} f bad=0 wt="$LDIR/$1" br="refs/heads/factory/$3/$1" tip head
   [ -d "$wt" ] || { echo "  missing worktree $wt"; return 1; }
   case $base in ''|-*) echo "  run state has no valid base"; return 1 ;; esac
   g cat-file -e "$base^{commit}" 2>/dev/null || { echo "  base $base is not a commit"; return 1; }
   tip=$(g rev-parse --verify -q "$br^{commit}") || { echo "  lane branch $br is missing"; return 1; }
+  [ -z "$pin" ] || [ "$tip" = "$pin" ] || { echo "  lane branch $br moved from the pinned ${pin:0:12} to ${tip:0:12}"; return 1; }
   g merge-base --is-ancestor "$base" "$tip" || { echo "  base is not an ancestor of lane branch $br"; return 1; }
   lane_gitdir "$lane" >/dev/null || { echo "  the lane's git state is not trustworthy (reason above); not inspected"; return 1; }
   head=$(lg "$lane" symbolic-ref -q HEAD) || { echo "  worktree HEAD is detached; it must be on $br"; return 1; }
@@ -695,8 +696,10 @@ check_target() {
 }
 
 # check_lanes TARGET LANE...: the main checkout's state, then each lane. Prints a report; returns 1 on any FAIL.
+# CL_TIPS (when set, one sha per lane in the same order) pins the tips the lanes are judged at; merge and publish set it to the pinned tips.
+CL_TIPS=()
 check_lanes() {
-  local base run lane fail=0 out rc st head want target=$1 tip lb why
+  local base run lane fail=0 out rc st head want target=$1 tip lb why i=0 pin
   shift
   base=$(state_get base); run=$(state_get run); want=$(state_get mainhead)
   head=$(g rev-parse --verify 'HEAD^{commit}') || die "cannot read main HEAD"
@@ -708,14 +711,14 @@ check_lanes() {
     echo "FAIL main checkout has uncommitted changes:"; printf '%s\n' "$st" | sed 's/^/  /'; fail=1
   fi
   for lane in "$@"; do
-    lb=$base
-    if tip=$(g rev-parse --verify -q "refs/heads/factory/$run/$lane^{commit}") && g merge-base --is-ancestor "$base" "$tip" 2>/dev/null; then
+    lb=$base; pin=${CL_TIPS[$i]-}; i=$((i + 1))
+    if tip=${pin:-$(g rev-parse --verify -q "refs/heads/factory/$run/$lane^{commit}")} && [ -n "$tip" ] && g merge-base --is-ancestor "$base" "$tip" 2>/dev/null; then
       if ! lb=$(lane_base "$tip" "$target" 2>"$TMPF"); then
         why=$(cat "$TMPF")
         echo "FAIL lane $lane: not verifiable against the target ${target:0:12}: $why"; fail=1; continue
       fi
     fi
-    out=$(lane_violations "$lane" "$lb" "$run"); rc=$?
+    out=$(lane_violations "$lane" "$lb" "$run" "$pin"); rc=$?
     if [ "$rc" -ne 0 ] || [ -n "$out" ]; then
       echo "FAIL lane $lane (outside owned globs, protected, or not verifiable):"; echo "$out"; fail=1
     else
@@ -827,11 +830,17 @@ gate_prepare() { # [nologs]: private dirs, snapshot of the gate scripts from HEA
   fi
   GSNAPSUM=$(snap_sum)
   [ -z "$GATE_NOTE" ] || echo "note: $GATE_NOTE"
+  [ "${1-}" != nologs ] || return 0
+  # logs live outside the repo and outside the shared .git, in a fresh mode-700 dir that is kept
+  GLOGS=$(mktemp -d "${TMPDIR:-/tmp}/factory-lanes-logs.XXXXXX") || die "mktemp failed"
+  chmod 700 "$GLOGS" || die "cannot chmod $GLOGS"
+}
+gate_derive_setup() { # after pin_and_tier: derived installs, judged on the PINNED tips
   # no --setup given: the gate tree's installs come from the stack at HEAD (explicit flags always win)
   if [ "$NOCHECKS" -eq 0 ] && [ "$NODERIVE" -eq 0 ] && [ "${#GATE_SETUPS[@]}" -eq 0 ]; then
     derive_stack setup
     if [ "${#DERIVED_SETUP[@]}" -gt 0 ]; then
-      if lanes_keep_installs "${SEL[@]}"; then
+      if lanes_keep_installs; then
         GATE_SETUPS=("${DERIVED_SETUP[@]}")
         show_derived "gate setup" "derived from the stack at HEAD (--no-derive or --setup overrides)" "${GATE_SETUPS[@]}"
       else
@@ -840,10 +849,6 @@ gate_prepare() { # [nologs]: private dirs, snapshot of the gate scripts from HEA
     fi
     [ -z "$DERIVE_NOTE" ] || echo "note: $DERIVE_NOTE"
   fi
-  [ "${1-}" != nologs ] || return 0
-  # logs live outside the repo and outside the shared .git, in a fresh mode-700 dir that is kept
-  GLOGS=$(mktemp -d "${TMPDIR:-/tmp}/factory-lanes-logs.XXXXXX") || die "mktemp failed"
-  chmod 700 "$GLOGS" || die "cannot chmod $GLOGS"
 }
 gate_verify_after() { # what: the main checkout, the gate snapshot, the run state and git config are as before the checks
   local h st
@@ -957,6 +962,12 @@ pin_and_tier() { # target-tip
     # the lane's own start base, when it is an ancestor of the tip (else fall back to the target tip, as before)
     if [ -n "$rb" ] && g cat-file -e "$rb^{commit}" 2>/dev/null && [ "$rb" != "${TIPS[$i]}" ] && is_ancestor "$rb" "${TIPS[$i]}"; then tb=$rb; fi
     gate_tier "$tb" "${TIPS[$i]}"; TIERS[$i]=$GATE_TIER; REVIEWS[$i]=$GATE_REVIEW; T3WHY[$i]=$GATE_T3WHY
+    # also from the lane's base against the target (LBASES..tip): a revert of a human-reviewed guard change is T3 even though
+    # the run's base..tip diff is empty; the higher tier wins and its reason is kept
+    if [ "${LBASES[$i]}" != "$tb" ]; then
+      gate_tier "${LBASES[$i]}" "${TIPS[$i]}"
+      if [ "${GATE_TIER#T}" -gt "${TIERS[$i]#T}" ]; then TIERS[$i]=$GATE_TIER; REVIEWS[$i]=$GATE_REVIEW; T3WHY[$i]=$GATE_T3WHY; fi
+    fi
   done
 }
 nochecks_warning() {
@@ -1029,6 +1040,13 @@ cmd_merge() {
   GATE_WHAT=merge
   if [ "$NOCHECKS" -eq 1 ]; then gate_prepare nologs; else gate_prepare; fi
   pin_and_tier "$ttip"
+  # ownership again on the pinned tips (the early check above gives the readable errors), so a lane that moved in between cannot slip past
+  CL_TIPS=("${TIPS[@]}")
+  if ! chk=$(check_lanes "$ttip" "${SEL[@]}" 2>&1); then
+    printf '%s\n' "$chk" >&2
+    die "refusing to merge: check failed on the pinned tips (see above)"
+  fi
+  gate_derive_setup
   # Then the checks, lane by lane, each in a fresh tree of its pinned commit; the main checkout moves only if one passes.
   for i in "${!SEL[@]}"; do
     lane=${SEL[$i]}; sha=${TIPS[$i]}
@@ -1060,7 +1078,7 @@ cmd_merge() {
       hit=0; for a in ${accept[@]+"${accept[@]}"}; do [ "$a" = "$lane" ] && hit=1; done
       if [ "$hit" -eq 0 ]; then
         echo "refuse $lane: tier T3 needs a human review; once a human has reviewed it, merge with --accept-t3 $lane"
-        [ -z "${T3WHY[$i]}" ] || echo "  T3 because of this lane's own change: ${T3WHY[$i]} (a guard-path change must land on the default branch first, in its own reviewed PR)"
+        [ -z "${T3WHY[$i]}" ] || echo "  T3 because of: ${T3WHY[$i]} (a guard-path change must land on the default branch first, in its own reviewed PR)"
         refused="$refused $lane"; continue
       fi
       echo "accept $lane: T3 accepted with --accept-t3"
@@ -1242,6 +1260,12 @@ cmd_publish() {
   GATE_WHAT=publish
   if [ "$dry" -eq 1 ] || [ "$NOCHECKS" -eq 1 ]; then gate_prepare nologs; else gate_prepare; fi
   pin_and_tier "$ptip"
+  CL_TIPS=("${TIPS[@]}")   # ownership again on the pinned tips
+  if ! chk=$(check_lanes "$ptip" "${SEL[@]}" 2>&1); then
+    printf '%s\n' "$chk" >&2
+    die "refusing to publish: check failed on the pinned tips (see above)"
+  fi
+  gate_derive_setup
   # checks for every lane, then one verification of the main checkout, then push the gated commits
   for i in "${!SEL[@]}"; do
     checks[$i]=""; logs[$i]=""
@@ -1264,7 +1288,7 @@ cmd_publish() {
 
 Review before merging. A T3 lane needs a human reviewer."
     echo "lane $lane: checks $(gate_check_desc), tier $GATE_TIER (review: $GATE_REVIEW)"
-    [ "$GATE_TIER" != T3 ] || [ -z "${T3WHY[$i]}" ] || echo "  T3 because of this lane's own change: ${T3WHY[$i]} (a guard-path change must land on the default branch first)"
+    [ "$GATE_TIER" != T3 ] || [ -z "${T3WHY[$i]}" ] || echo "  T3 because of: ${T3WHY[$i]} (a guard-path change must land on the default branch first)"
     [ -z "${logs[$i]}" ] || [ "$GATE_CHECK" = pass ] || echo "  check log: ${logs[$i]}"
     if [ "$dry" -eq 1 ]; then
       echo "  would push: git push origin ${sha:0:12}:refs/heads/$br (and set its upstream)"
@@ -1529,20 +1553,21 @@ lanes_at_base() { # gate|run LANE...
 # install, because the install commands come from HEAD's lockfiles; only a lane that changed a file the install reads (a manifest,
 # lockfile or package-manager config) stops it, and NOBASE_WHY names that lane and file.
 INSTALL_FILES='package.json package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml pnpm-workspace.yaml .npmrc .yarnrc .yarnrc.yml .pnpmfile.cjs .pnpmfile.mjs pyproject.toml uv.lock uv.toml setup.py setup.cfg Pipfile Pipfile.lock go.mod go.sum go.work'
-lanes_keep_installs() { # LANE...
-  local base run l f b hit
+lanes_keep_installs() { # judged on the pinned TIPS[i] of SEL[i], never a re-fetched branch tip
+  local base l f b hit x i
   NOBASE_WHY=""
-  base=$(state_get base); run=$(state_get run)
+  base=$(state_get base)
   g cat-file -e "$base^{commit}" 2>/dev/null || { NOBASE_WHY="the run's base is unreadable"; return 1; }
-  for l in "$@"; do
-    lane_sync "$l" || { NOBASE_WHY="lane $l cannot be read"; return 1; }
-    g rev-parse --verify -q "refs/heads/factory/$run/$l^{commit}" >/dev/null || { NOBASE_WHY="lane $l cannot be read"; return 1; }
+  for i in "${!SEL[@]}"; do
+    l=${SEL[$i]}
+    [ -n "${TIPS[$i]-}" ] || { NOBASE_WHY="lane $l has no pinned tip"; return 1; }
+    g diff --name-only -z --no-renames "$base" "${TIPS[$i]}" > "$TMPF" 2>/dev/null || { NOBASE_WHY="lane $l's diff cannot be read"; return 1; }
     while IFS= read -r -d '' f; do
-      b=${f##*/}; hit=0
-      case $b in requirements*.txt) hit=1 ;; *) for x in $INSTALL_FILES; do [ "$b" = "$x" ] && hit=1; done ;; esac
-      case $f in .yarn/*|*/.yarn/*) hit=1 ;; esac
+      b=$(printf '%s' "${f##*/}" | tr 'A-Z' 'a-z'); hit=0
+      case $b in requirements*.txt) hit=1 ;; *) for x in $INSTALL_FILES; do [ "$b" = "$(printf '%s' "$x" | tr 'A-Z' 'a-z')" ] && hit=1; done ;; esac
+      case $(printf '%s' "$f" | tr 'A-Z' 'a-z') in .yarn/*|*/.yarn/*) hit=1 ;; esac
       [ "$hit" -eq 0 ] || { NOBASE_WHY="lane $l changed $f"; return 1; }
-    done < <(g diff --name-only -z "$base" "refs/heads/factory/$run/$l" 2>/dev/null)
+    done < "$TMPF"
   done
   return 0
 }

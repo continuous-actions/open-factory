@@ -132,6 +132,9 @@ if [ "$ran" = 0 ]; then
       echo "factory-check: HINT source files were found but no checks are configured. To add your own, run:"
       echo "  bash scripts/factory-stack.sh --init     # writes a commented .factory/stack.conf"
       echo "then add lines like:   test=npm test    or    lint=ruff check .    or    web-test=cd web && npm test"
+      if [ -f pyproject.toml ] || ls requirements*.txt >/dev/null 2>&1 || [ -f setup.py ]; then
+        echo "factory-check: HINT a Python project was found but no ruff, mypy or pytest is configured, so there is nothing for the gate to run. Add one (for example [tool.ruff] in pyproject.toml, or tests/ with pytest in your requirements), or add a line such as   test=python -m pytest"
+      fi
     fi
   fi
   [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks)" >&2; reqfail=1; }

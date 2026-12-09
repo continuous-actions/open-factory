@@ -67,6 +67,9 @@ all=1; for f in $RUST; do [ -e "$T/rs/$f" ] || all=0; done
 mk both; printf '[package]\nname="x"\n' > "$T/both/Cargo.toml"; echo '{"scripts":{"lint":"x"}}' > "$T/both/package.json"
 inst --tool claude "$T/both"
 [ -e "$T/both/.claude/agents/rust-specialist.md" ] && ok "Cargo.toml plus node: rust kept" || bad "Cargo.toml plus node: rust kept"
+mk barepy; printf '[project]\nname="x"\n' > "$T/barepy/pyproject.toml"; echo "x=1" > "$T/barepy/a.py"
+inst --tool cursor "$T/barepy"
+[ ! -e "$T/barepy/.cursor/agents/rust-specialist.md" ] && [ ! -e "$T/barepy/.cursor/rules/rust.mdc" ] && ok "bare pyproject (no tools configured): rust skipped" || bad "bare pyproject: rust skipped"
 
 mk empty
 inst --tool claude "$T/empty"

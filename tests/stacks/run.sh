@@ -50,7 +50,8 @@ eq quick "$(cd "$p" && stack --list --quick | cut -f2)" "node-lint"
 p=$(newproj py); printf '[tool.ruff]\nline-length=100\n' > "$p/pyproject.toml"
 eq py-ruff-only "$(cd "$p" && stack --list | cut -f2)" "python-ruff"
 mkdir "$p/tests"; printf 'mypy>=1\npytest\n' > "$p/requirements-dev.txt"
-eq py-all "$(cd "$p" && stack --list | cut -f2 | tr '\n' ' ')" "python-ruff python-mypy python-pytest "
+eq py-all-unconfigured-mypy "$(cd "$p" && stack --list | cut -f2 | tr '\n' ' ')" "python-ruff python-pytest "
+out=$(cd "$p" && stack --run 2>&1); has py-mypy-skip-note "$out" "python-mypy skipped"
 p=$(newproj py-bare); echo 'requests' > "$p/requirements.txt"
 out=$(cd "$p" && stack --list); eq py-none-rc $? 0; eq py-none "$out" ""
 
@@ -361,7 +362,7 @@ p=$(newproj pyfresh); echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"
 mkdir -p "$tmp/s5"; cp "$stubs/pytest5" "$tmp/s5/pytest"; chmod +x "$tmp/s5/pytest"
 out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-rc $? 0; has pytest5-note "$out" "collected no tests"
 p=$(newproj nodefail); echo '{"scripts":{"lint":"x"}}' > "$p/package.json"
-out=$(cd "$p" && FAIL_TOOL=npm stack --run 2>&1); eq nodefail-rc $? 1; has nodefail-hint "$out" "install"
+out=$(cd "$p" && FAIL_TOOL=npm stack --run 2>&1); eq nodefail-rc $? 1; has nodefail-hint "$out" "the check itself reported"
 p=$(newproj pyexit5neg); echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; echo 'def test_a(): pass' > "$p/test_a.py"
 out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-with-tests-rc $? 1
 p=$(newproj pyexit5ovr); echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; mkdir "$p/.factory"; echo 'python-pytest=pytest -q' > "$p/.factory/stack.conf"
@@ -388,6 +389,43 @@ p=newproj pyexit5neg; echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; ec
 out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-with-tests-rc $? 1
 p=newproj pyexit5ovr; echo '[tool.pytest.ini_options]' > "$p/pyproject.toml"; mkdir "$p/.factory"; echo 'python-pytest=pytest -q' > "$p/.factory/stack.conf"
 out=$(cd "$p" && PATH="$tmp/s5:$PATH" stack --run 2>&1); eq pytest5-override-rc $? 1
+
+# --- r1 stack fixes ---
+# mypy: only when configured; excludes build dirs
+p=$(newproj mypycfg); printf '[tool.mypy]\n' > "$p/pyproject.toml"
+out=$(cd "$p" && stack --list); has mypy-cfg "$out" "python-mypy"; has mypy-excl-build "$out" "build|dist|"; has mypy-excl-venv "$out" "node_modules|\\.tox"
+p=$(newproj mypyini); echo 'x==1' > "$p/requirements.txt"; printf '[mypy]\n' > "$p/setup.cfg"; has mypy-setupcfg "$(cd "$p" && stack --list)" "python-mypy"
+# venv preference and runner reporting
+p=$(newproj venvp); printf '[tool.pytest.ini_options]\n' > "$p/pyproject.toml"; mkdir -p "$p/.venv/bin"
+printf '#!/bin/bash\necho venv-pytest "$@" >> "${STUB_LOG:-/dev/null}"\n' > "$p/.venv/bin/pytest"; chmod +x "$p/.venv/bin/pytest"
+has venv-list "$(cd "$p" && stack --list)" "python-pytest	./.venv/bin/pytest"
+: > "$tmp/vlog"; out=$(cd "$p" && STUB_LOG="$tmp/vlog" stack --run 2>&1); eq venv-run $? 0; has venv-used "$(cat "$tmp/vlog")" "venv-pytest"; has venv-runner "$out" "runner: virtualenv ./.venv/bin/pytest"
+rm -r "$p/.venv"; mkdir -p "$p/venv/bin"; printf '#!/bin/bash\nexit 0\n' > "$p/venv/bin/pytest"; chmod +x "$p/venv/bin/pytest"
+has venv2-list "$(cd "$p" && stack --list)" "python-pytest	./venv/bin/pytest"
+rm -r "$p/venv"; has path-runner "$(cd "$p" && stack --run 2>&1)" "pytest from PATH"
+# failing python check: shows output head, caps it, names the log, hints on missing module
+mkdir -p "$tmp/noisy"; cat > "$tmp/noisy/pytest" <<'STUB'
+#!/bin/bash
+for n in $(seq 1 40); do echo "noise line $n"; done
+echo "ModuleNotFoundError: No module named text_unidecode"
+exit 1
+STUB
+chmod +x "$tmp/noisy/pytest"
+out=$(cd "$p" && PATH="$tmp/noisy:$PATH" stack --run 2>&1); eq noisy-rc $? 1
+has noisy-head "$out" "noise line 15"; case "$out" in *"noise line 16"*) bad "noisy-cap: line 16 shown";; *) ok;; esac
+has noisy-more "$out" "more line(s); full log:"; has noisy-hint "$out" "wrong interpreter"
+lg=$(printf '%s\n' "$out" | sed -n 's/.*full log: \(.*\))$/\1/p' | head -1); [ -f "$lg" ] && grep -q "No module named" "$lg" && ok || bad "noisy-log [$lg]"; rm -f "$lg"
+# a lint failure is not blamed on dependencies
+mkdir -p "$tmp/lint"; printf '#!/bin/bash\necho "src/a.py:1:1: E501 line too long"\nexit 1\n' > "$tmp/lint/ruff"; chmod +x "$tmp/lint/ruff"
+p=$(newproj lintfail); printf '[tool.ruff]\n' > "$p/pyproject.toml"
+out=$(cd "$p" && PATH="$tmp/lint:$PATH" stack --run 2>&1); has lint-shown "$out" "E501 line too long"; case "$out" in *"not installed"*|*"wrong interpreter"*) bad "lint-misleading-hint";; *) ok;; esac
+# go: optional analyzers only when on PATH; stack.conf template documents them
+p=$(newproj goopt); echo 'module x' > "$p/go.mod"
+out=$(cd "$p" && stack --run 2>&1); has go-skip-note "$out" "go-staticcheck skipped"; has go-skip-note2 "$out" "go-govulncheck skipped"
+mkdir -p "$tmp/goa"; for t in staticcheck govulncheck; do printf '#!/bin/bash\necho %s >> "${STUB_LOG:-/dev/null}"\n' $t > "$tmp/goa/$t"; chmod +x "$tmp/goa/$t"; done
+out=$(cd "$p" && PATH="$tmp/goa:$PATH" stack --list | cut -f2 | tr '\n' ' '); eq go-optional "$out" "go-fmt go-vet go-test go-staticcheck go-govulncheck "
+out=$(cd "$p" && PATH="$tmp/goa:$PATH" stack --list --quick | cut -f2 | tr '\n' ' '); eq go-optional-quick "$out" "go-fmt go-vet go-staticcheck "
+(cd "$p" && stack --init >/dev/null); has conf-template "$(cat "$p/.factory/stack.conf")" "go-gosec"; has conf-race "$(cat "$p/.factory/stack.conf")" "-race"
 
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

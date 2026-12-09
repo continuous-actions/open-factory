@@ -61,7 +61,8 @@ name_t3() {
 # (tier words in any case); any other line fails closed (T3 + NEXT): an owner who wrote a rule must not silently lose it.
 PRESETS="customer-text payments migrations infra supply-chain"
 ov_t=(); ov_g=(); pr_n=(); pr_t=(); ov_err="" ln=0 conf_read=0
-top=$(git rev-parse --show-toplevel 2>/dev/null || true)
+gerr=""
+top=$(git rev-parse --show-toplevel 2>&1) && gerr="" || { gerr=$top; top=""; }
 conf="${top:-.}/.open-factory/risk-tiers.conf"
 if [ -f "$conf" ] && [ ! -L "$conf" ]; then
   conf_read=1
@@ -548,7 +549,13 @@ if [ -n "$ffrom" ]; then
     record "$a" "$st" "" "" "$b"
   done
 else
-  [ -n "$top" ] || fail_closed "not a git repository" "run it inside the repository, or pass the changed paths with --files-from"
+  if [ -z "$top" ]; then
+    case "$gerr" in
+      *"dubious ownership"*) fail_closed "git refused this directory (dubious ownership: it is owned by another user)" "run: git config --global --add safe.directory $(printf '%q' "$PWD") (then re-run), or pass the changed paths with --files-from";;
+      *"not a git repository"*|"") fail_closed "not a git repository (in $(san "$PWD"))" "run it inside the repository, or pass the changed paths with --files-from";;
+      *) fail_closed "git could not read this repository: $(san "$(printf '%s' "$gerr" | head -n 1)")" "if git reports a safe.directory problem run: git config --global --add safe.directory $(printf '%q' "$PWD"); otherwise pass the changed paths with --files-from";;
+    esac
+  fi
   cd "$top" || exit 1
   wt=0; [ -n "$head" ] || { head=HEAD; wt=1; }
   if [ -z "$base" ]; then

@@ -505,5 +505,11 @@ sy_case "case-only link component" x Tools/claude/notes.md T3 'fail closed.*only
 sy_case "mutual parent links (closure cycle)" x src/a.rs T3 'fail closed.*(cycle|looping|too deep|leaves)' 120000:p/a:../q 120000:q/b:../p
 sy_case "link inside its own target" x src/a.rs T3 'fail closed.*cycle' 120000:inc/self:.
 
+# not a repository / dubious ownership: say so and suggest safe.directory
+nr=$(mktemp -d); out=$(cd "$nr" && bash "$RT" 2>&1); echo "$out" | grep -q "not a git repository" && echo "$out" | grep -qx 'TIER=T3' && ok "outside a repo says not a git repository" || bad "not-a-repo message" "$out"
+fake=$(mktemp -d); printf '#!/bin/bash\necho "fatal: detected dubious ownership in repository at /x" >&2\nexit 128\n' > "$fake/git"; chmod +x "$fake/git"
+out=$(cd "$nr" && PATH="$fake:$PATH" bash "$RT" 2>&1); echo "$out" | grep -q "dubious ownership" && echo "$out" | grep -q "git config --global --add safe.directory" && echo "$out" | grep -qx 'TIER=T3' && ok "dubious ownership suggests safe.directory" || bad "dubious ownership message" "$out"
+rm -rf "$nr" "$fake"
+
 [ "$fail" = 0 ] && echo "all risk-tier tests passed" || echo "risk-tier tests FAILED"
 exit "$fail"

@@ -40,6 +40,12 @@ if [ "$mode" = init ]; then
 # web-lint=cd web && npm run lint
 # api-test=cd services/api && pytest -q
 # license=./scripts/check-licenses.sh --strict
+#
+# Go (staticcheck and govulncheck run by default only when the binary is on PATH; the others are opt-in):
+# go-staticcheck=staticcheck ./...
+# go-govulncheck=govulncheck ./...
+# go-gosec=gosec -quiet ./...
+# go-test=go test -race ./...    # slow and needs cgo; replaces the default go test
 CONF
   [ $? -eq 0 ] || { echo "factory-stack: could not create .factory/stack.conf" >&2; exit 1; }
   echo "factory-stack: wrote .factory/stack.conf (all lines commented out; edit it to add checks)"; exit 0
@@ -107,6 +113,20 @@ nodepm() { # nearest lockfile up to the repo root, else packageManager (this pac
   p=$(fieldpm package.json); [ -n "$p" ] || [ "$cur" = . ] || p=$(fieldpm "$start/package.json")
   echo "${p:-npm}"
 }
+hasvenv() { [ -d "$1/.venv/bin" ] || [ -d "$1/venv/bin" ]; }
+# pytool NAME: the project's own virtualenv tool (here or up to the repo root) when it exists, else the bare name from PATH.
+# (with uv the tool runs through `uv run`, so the bare name is right)
+pytool() {
+  local pre d
+  if [ -n "${uvr:-}" ]; then echo "$1"; return; fi
+  for d in .venv venv; do
+    [ -x "./$d/bin/$1" ] && { echo "./$d/bin/$1"; return; }
+  done
+  if pre=$(upfind hasvenv) && [ -n "$pre" ]; then
+    for d in .venv venv; do [ -x "$pre$d/bin/$1" ] && { echo "$pre$d/bin/$1"; return; }; done
+  fi
+  echo "$1"
+}
 hasuvlock() { [ -f "$1/uv.lock" ]; }
 hasgradlew() { [ -x "$1/gradlew" ] && [ -f "$1/gradlew" ]; }
 
@@ -154,9 +174,14 @@ if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; the
   # uv projects (uv.lock here or in a parent up to the repo root, or [tool.uv] in pyproject.toml) run the tools through `uv run`
   # --frozen: use uv.lock as it is, never resolve or rewrite it (uv run still creates .venv and installs the locked packages and the project)
   uvr=""; if upfind hasuvlock >/dev/null || has pyproject.toml '^\[tool\.uv'; then uvr="uv run --frozen "; fi
-  if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "${uvr}ruff check .${kitruff:+ $kitruff}"; fi
-  if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy' || inreq mypy; then add python python-mypy "${uvr}mypy .${kitmypy:+ $kitmypy}"; fi
-  if [ -f pytest.ini ] || [ -f conftest.py ] || { [ -d tests ] && [ ! -f Cargo.toml ]; } || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest "${uvr}pytest" 1; fi
+  if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "${uvr}$(pytool ruff) check .${kitruff:+ $kitruff}"; fi
+  # mypy runs only when the project configures it: a bare `mypy .` fails on ordinary projects (duplicate modules under build/, files found twice)
+  if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy'; then
+    add python python-mypy "${uvr}$(pytool mypy) . --exclude '(^|/)(build|dist|\.venv|venv|node_modules|\.tox)(/|\$)'${kitmypy:+ $kitmypy}"
+  elif inreq mypy; then
+    [ "$mode" != run ] || echo "NOTE: python-mypy skipped in $cur: mypy is listed in requirements but not configured ([tool.mypy], mypy.ini or setup.cfg [mypy]); add a config to enable it." >&2
+  fi
+  if [ -f pytest.ini ] || [ -f conftest.py ] || { [ -d tests ] && [ ! -f Cargo.toml ]; } || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest "${uvr}$(pytool pytest)" 1; fi
 fi
 
 # Go
@@ -164,6 +189,13 @@ if mfok go.mod; then
   add go go-fmt 'out=$(gofmt -l .) || exit 1; [ -z "$out" ] || { printf "%s\n" "$out"; echo "gofmt: files above are not formatted" >&2; exit 1; }'
   add go go-vet 'go vet ./...'
   add go go-test 'go test ./...' 1
+  # extra analyzers run only when installed (never a failure for being absent); opt in to others in .factory/stack.conf
+  for gt in staticcheck govulncheck; do
+    if command -v "$gt" >/dev/null 2>&1; then
+      gs=0; [ "$gt" = govulncheck ] && gs=1
+      add go "go-$gt" "$gt ./..." "$gs"
+    elif [ "$mode" = run ]; then echo "NOTE: go-$gt skipped: $gt is not on PATH (install it to enable, or add go-$gt=... to .factory/stack.conf)" >&2; fi
+  done
 fi
 
 # Java: the full check (slow) and a compile-only check that runs ONLY under --quick and only when opted in (java-quick=1 in the
@@ -274,25 +306,48 @@ while [ "$i" -lt "${#nm[@]}" ]; do
   total=$((total+1))
   if [ "$mode" = list ]; then printf '%s\t%s\t%s\n' "${st[$i]}" "${nm[$i]}" "${cm[$i]}"
   else
-    echo "== ${st[$i]}: ${nm[$i]}" >&2
-    if [ "${dr[$i]}" = . ]; then bash -c "${cm[$i]}" </dev/null >&2; rc=$?
-    else (cd -- "./${dr[$i]}" && bash -c "${rw[$i]}" </dev/null >&2); rc=$?; fi
+    runner=""
+    if [ "${st[$i]}" = python ]; then
+      case "${rw[$i]}" in
+        "uv run"*) runner="uv run --frozen";;
+        *) tool=${rw[$i]%% *}
+           case "$tool" in */*) runner="virtualenv $tool";; *) runner="$tool from PATH ($(command -v "$tool" 2>/dev/null || echo not found))";; esac;;
+      esac
+    fi
+    echo "== ${st[$i]}: ${nm[$i]}${runner:+  [runner: $runner]}" >&2
+    clog="${fdir:-${TMPDIR:-/tmp}}/check.$i.log"
+    if [ "${dr[$i]}" = . ]; then bash -c "${cm[$i]}" </dev/null >"$clog" 2>&1; rc=$?
+    else (cd -- "./${dr[$i]}" && bash -c "${rw[$i]}" </dev/null) >"$clog" 2>&1; rc=$?; fi
     # pytest exits 5 when it collects no tests: a fresh project has none yet, so that is a note, not a failure
     # only the built-in check, and only when no test file exists (a collection error with tests present stays a failure)
     if [ "$rc" = 5 ] && [ "${st[$i]}" = python ] && [ "${ov[$i]}" = 0 ]; then case "${nm[$i]}" in python-pytest|python-pytest:*)
       if ! find "./${dr[$i]}" \( -name .venv -o -name node_modules -o -name .git \) -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print 2>/dev/null | grep -q .; then
         echo "NOTE: ${nm[$i]}: pytest collected no tests (exit 5); not a failure. Add a test to make this check meaningful." >&2; rc=0
       fi;; esac; fi
-    if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -eq 0 ]; then
+      # a passing check's output is kept to the last lines only, so a long test run does not flood the log
+      tail -n 5 "$clog" >&2; rm -f "$clog"
+    else
+      # persist the full log (the scratch dir is removed on exit) and show only its first lines
+      if [ -z "${logdir:-}" ]; then logdir=$(mktemp -d "${TMPDIR:-/tmp}/factory-stack-logs.XXXXXX" 2>/dev/null) || logdir=""; fi
+      keep=""; [ -z "$logdir" ] || { cp "$clog" "$logdir/${nm[$i]//[\/:]/_}.log" 2>/dev/null && keep="$logdir/${nm[$i]//[\/:]/_}.log"; }
+      head -n 15 "$clog" >&2
+      tot=$(wc -l < "$clog" | tr -d ' ')
+      [ "$tot" -le 15 ] || echo "... ($((tot-15)) more line(s)${keep:+; full log: $keep})" >&2
       [ "$rc" = 127 ] && echo "FAIL: ${nm[$i]}: command or tool not found (a missing tool is a failure, not a skip)" >&2 || echo "FAIL: ${nm[$i]} exited $rc" >&2
       case "${nm[$i]}" in
-        node-*) echo "HINT: ${nm[$i]}: if dependencies are not installed yet, run the project's install first (npm install, pnpm install, yarn install or bun install), or run factory-check.sh --bootstrap (root Node project only)." >&2;;
-        python-ruff*) [ "$rc" = 127 ] || echo "HINT: ${nm[$i]}: a new project often fails import sorting (I001) or formatting; try 'ruff check --fix .'." >&2;;
-        python-*) [ "$rc" = 127 ] && echo "HINT: ${nm[$i]}: install the tool (for example 'uv sync' or 'pip install' of the project's dependencies) and re-run." >&2;;
+        node-*) if [ "$rc" = 127 ] || grep -qiE "cannot find (module|package)|module not found|ERR_MODULE_NOT_FOUND|command not found|not found: |node_modules|ENOENT" "$clog"; then
+                  echo "HINT: ${nm[$i]}: the output above looks like missing dependencies: run the project's install first (npm install, pnpm install, yarn install or bun install), or run factory-check.sh --bootstrap (root Node project only)." >&2
+                else echo "HINT: ${nm[$i]}: the check itself reported the problem shown above; fix it and re-run (full output: ${keep:-not saved})." >&2; fi;;
+        python-*) if [ "$rc" = 127 ] || grep -qE "No module named|ModuleNotFoundError|ImportError" "$clog"; then
+                    echo "HINT: ${nm[$i]}: ran with ${runner:-the bare tool}; a missing tool or module usually means the wrong interpreter. Create or sync the project environment (for example 'uv sync' or 'python -m venv .venv && .venv/bin/pip install -e .[dev]'), then re-run; a ./.venv or ./venv is picked up automatically." >&2
+                  else case "${nm[$i]}" in python-ruff*) echo "HINT: ${nm[$i]}: a new project often fails import sorting (I001) or formatting; try 'ruff check --fix .'." >&2;; *) echo "HINT: ${nm[$i]}: ran with ${runner:-the bare tool}; the problem is in the output above (full output: ${keep:-not saved})." >&2;; esac; fi;;
+        *) echo "HINT: ${nm[$i]}: see the output above (full output: ${keep:-not saved})." >&2;;
       esac
       failed=$((failed+1))
     fi
   fi
+  rm -f "${clog:-}" 2>/dev/null
   i=$((i+1))
 done
 [ "$mode" = run ] && [ "$failed" -gt 0 ] && exit 1

@@ -106,4 +106,30 @@ Trend (satisfaction / quality / productivity): round 1 2.8/4.6/2.4, round 2 4.2/
 
 ### Round 4 blocker status (2026-12-09)
 
-Checked against main: items 1 to 5, 7 and 8 are delivered (PRs 123, 125, 126, 128, 129 and the lanes `init` and runner work already on main); item 6 now has a control mapping in [controls.md](controls.md) on top of `factory-scan.sh`, the devcontainer and the audit seals. Still open and unprovable from here: a live session run of every adapter, and Codex and Cursor hook payload shapes. Round 5 personas have not been run.
+Checked against main: items 1 to 5, 7 and 8 are delivered (PRs 123, 125, 126, 128, 129 and the lanes `init` and runner work already on main); item 6 now has a control mapping in [controls.md](controls.md) on top of `factory-scan.sh`, the devcontainer and the audit seals. Still open and unprovable from here: a live session run of every adapter, and Codex and Cursor hook payload shapes.
+
+## Round 5 (2026-12-09, on main at PR 133): 5.2 / 6.6 / 4.2, 0 of 5 pick, 4 "only if", ops "no"
+
+| Persona | Satisfaction | Quality | Productivity | Pick over Grok Build? |
+|---|---|---|---|---|
+| Indie TS (Next.js, pnpm) | 6 | 7 | 5 | only if the fresh install is quiet and green, and a live transcript exists |
+| FastAPI lead (uv, Postgres) | 5 | 7 | 4 | only if a live end-to-end run exists and adopters get PR-triggered CI |
+| Enterprise Go/Java security | 6 | 7 | 5 | only if run inside your own sandbox with network egress control |
+| Non-developer ops | 3 | 5 | 2 | no (nothing to run for non-code work yet) |
+| Codex/Cursor polyglot | 6 | 7 | 5 | only if hooks are proven in live Codex and Cursor sessions |
+
+Round 4 blockers 1 to 5, 7 and 8 were confirmed fixed by the personas. Scores are flat against round 3 and up on round 4 (5.0 / 6.2 / 3.8): the kit is well guarded but still has no live-session proof, which every "only if" depends on.
+
+### Ranked blockers (by number of personas hitting them)
+
+1. `lanes init` proposed the kit's own `scripts/` as a lane and split `migrations` and `alembic` into two lanes (3 personas). Fixed in this round; the manifest still defaults to `<repo>.lanes` outside the repo, on purpose, so `start` sees a clean checkout.
+2. The Stop-time stack check is noisy on a fresh install (no remote, and it reports the kit's own commit as unchecked source) (2). Open: another thread owns the Stop hooks.
+3. Python-only repos with no configured linter report "NOTHING CHECKED (no supported stack detected)", and the installer then ships Rust agents on Codex and Cursor (2). Open.
+4. A markdown-only repo with the kit installed was not detected as docs, because the kit's own `.py` scripts counted as source (1, ops). Fixed in this round.
+5. `.env*` was not gitignored by the installer while the runner allows `git add -A` (1). The gitignore half is fixed in this round; replacing `git add -A` in `factory-run.sh` is open (another thread owns that file).
+6. No PR-triggered gate workflow for adopters; `--workflow` only installs the issue-label job (1). Open.
+7. `audit-report.sh` did not mention a broken hash chain unless `--verify` was passed (1). Fixed in this round: every report now verifies the chain and exits 3 when it is broken.
+8. A fresh pnpm project fails the gate because `node_modules` is missing, and nothing offers to install (1). Open.
+9. Non-code work: no document, support or spreadsheet agents, and the connector guard misses `move-pages` and `run_action`-style tools (1). Open (see the roadmap).
+10. Never run against a live model: every persona's "only if". Open and not provable from this environment.
+

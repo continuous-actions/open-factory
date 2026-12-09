@@ -43,7 +43,7 @@ Per-tool opt-in snippets (add to the tool's hook config yourself; the shipped co
 - Gemini `.gemini/settings.json`: add a command hook `bash .agents/hooks/factory-guard.sh gemini audit` under `BeforeTool` and `AfterTool` (matcher `.*`).
 - Copilot `.github/hooks/open-factory.json`: add `{"type":"command","bash":".agents/hooks/factory-guard.sh copilot audit"}` under `preToolUse` (add `bash` prefix as your file does).
 
-**Where hooks are absent or you want a second source:** the tool's own OpenTelemetry export (UNVERIFIED per tool); a git `pre-push` hook running `scripts/audit-report.sh --flags-only` (exit 1 on a high flag); a nightly job running `--verify` and `--json`; and the GitHub organisation audit log tied to a per-role identity (for example a dedicated GitHub App or bot account per agent role), the one record an agent cannot edit.
+**Where hooks are absent or you want a second source:** the tool's own OpenTelemetry export (UNVERIFIED per tool); a git `pre-push` hook running `scripts/audit-report.sh --flags-only` (exit 1 on a high flag, 3 on a broken chain); a nightly job running `--verify` and `--json`; and the GitHub organisation audit log tied to a per-role identity (for example a dedicated GitHub App or bot account per agent role), the one record an agent cannot edit.
 
 ## Default location: the agent can delete the log
 

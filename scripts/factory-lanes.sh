@@ -1583,7 +1583,7 @@ cmd_init() {
   while IFS= read -r -d '' f; do
     case $f in *[!A-Za-z0-9._/+@=-]*|-*) continue ;; esac
     if protected_path "$f"; then continue; fi
-    case $f in scripts/factory-*|scripts/audit-*|scripts/risk-tier.sh|scripts/reviewer-trust.sh|scripts/safe-merge.sh|scripts/pr-guard-paths.sh) continue ;; esac   # the kit's own installed scripts are never a lane
+    case $f in scripts/factory-check.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-scan.sh|scripts/factory-publish.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/risk-tier.sh|scripts/reviewer-trust.sh|scripts/safe-merge.sh|scripts/pr-guard-paths.sh) continue ;; esac   # the kit's own installed scripts are never a lane
     case $f in
       */*) top=${f%%/*}; case $top in .*) continue ;; esac
            printf '%s\n' "$top" >> "$TMPF.top"

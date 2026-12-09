@@ -691,6 +691,14 @@ expect_ok "init default path is outside the repo" lc "$R" init
 [ -f "$T/i1.lanes" ] && ok "init default <repo-parent>/<repo>.lanes" || bad "init default path" "$(cat "$T/out")"
 expect_ok "init - prints to stdout" lc "$R" init -
 grep -q '^crates-api:' "$T/out" && ok "init - output is the manifest" || bad "init - output"
+# init: kit scripts are never a lane; migrations/ and alembic/ fold into one lane
+R=$(newrepo i3); mkdir -p "$R/scripts" "$R/app" "$R/migrations" "$R/alembic/versions"
+echo 1 > "$R/scripts/factory-run.sh"; echo 1 > "$R/app/a.py"; echo 1 > "$R/migrations/1.sql"; echo 1 > "$R/alembic/versions/x.py"
+git -C "$R" add -A; git -C "$R" commit -qm kit
+expect_ok "init kit/migrations repo" lc "$R" init "$T/i3.lanes"
+! grep -q '^scripts:' "$T/i3.lanes" && ok "init skips the kit's own scripts" || bad "init kit scripts" "$(cat "$T/i3.lanes")"
+[ "$(grep -cE '^[a-z0-9-]+: .*(migrations|alembic)/' "$T/i3.lanes")" = 1 ] && grep -qE '^migrations-alembic: migrations/ alembic/$' "$T/i3.lanes" && ok "init folds migrations and alembic into one lane" || bad "init migrations lane" "$(cat "$T/i3.lanes")"
+expect_ok "init kit/migrations manifest plans" lc "$R" plan "$T/i3.lanes"
 # many top-level dirs: capped at MAXLANES, still valid, no overlap
 R=$(newrepo i2); for k in 1 2 3 4 5 6 7 8 9 10 11 12; do mkdir -p "$R/d$k"; echo 1 > "$R/d$k/f"; done
 mkdir -p "$R/Foo_Bar" "$R/foo-bar"; echo 1 > "$R/Foo_Bar/f"; echo 1 > "$R/foo-bar/f"

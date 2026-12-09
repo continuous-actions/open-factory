@@ -127,7 +127,7 @@ Round 4 blockers 1 to 5, 7 and 8 were confirmed fixed by the personas. Scores ar
 3. Python-only repos with no configured linter report "NOTHING CHECKED (no supported stack detected)", and the installer then ships Rust agents on Codex and Cursor (2). Open.
 4. A markdown-only repo with the kit installed was not detected as docs, because the kit's own `.py` scripts counted as source (1, ops). Fixed in this round.
 5. `.env*` was not gitignored by the installer while the runner allows `git add -A` (1). The gitignore half is fixed in this round; replacing `git add -A` in `factory-run.sh` is open (another thread owns that file).
-6. No PR-triggered gate workflow for adopters; `--workflow` only installs the issue-label job (1). Open.
+6. No PR-triggered gate workflow for adopters (1). Fixed after round 5: copy-and-edit template at docs/templates/factory-gate.yml (not auto-installed).
 7. `audit-report.sh` did not mention a broken hash chain unless `--verify` was passed (1). Fixed in this round: every report now verifies the chain and exits 3 when it is broken.
 8. A fresh pnpm project fails the gate because `node_modules` is missing, and nothing offers to install (1). Open.
 9. Non-code work: no document, support or spreadsheet agents, and the connector guard misses `move-pages` tools (1). Fixed after round 5: `move`, `restore`, `execute` and `run_action` names are blocked. Rest open (see the roadmap).

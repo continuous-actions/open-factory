@@ -1,0 +1,38 @@
+# Open Factory gate for pull requests: copy this file to .github/workflows/factory-gate.yml in YOUR repository.
+# It runs the same tool-neutral gate an agent runs locally (bash scripts/factory-check.sh) on every pull request, so a
+# red agent PR is caught before a human reads it. It needs no secrets and no model. Requirements: the kit's
+# scripts/factory-check.sh and scripts/factory-stack.sh are committed to your default branch (the installer says so).
+# Add your toolchain setup below the checkout (setup-node, setup-python, setup-go, setup-java) and your install step;
+# the gate only runs the checks the stack detects, so it needs the project's dependencies installed first.
+# Note: it runs the pull request's own copy of the scripts and .factory/stack.conf, so protect those paths with a CODEOWNERS
+# rule and required review (scripts/risk-tier.sh treats them as T3), exactly as for any CI file.
+name: factory-gate
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # --changed needs history back to the base
+          persist-credentials: false
+      # --- your toolchain and dependencies, for example: ---
+      # - uses: actions/setup-node@v4
+      #   with: { node-version: 22 }
+      # - run: corepack enable && pnpm install --frozen-lockfile
+      # - uses: astral-sh/setup-uv@v5
+      # - run: uv sync --frozen
+      - name: Open Factory gate
+        # --require-checks fails the job when nothing was checked, so an empty gate cannot pass silently
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        # --changed scans only lines the PR changed for panics (old code never blocks); fmt, clippy and the stack checks run in full
+        run: bash scripts/factory-check.sh --require-checks --changed "origin/$BASE_REF"
+      - name: Risk tier (informational)
+        if: always()
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: bash scripts/risk-tier.sh --base "origin/$BASE_REF" --explain || true

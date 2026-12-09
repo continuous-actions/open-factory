@@ -39,7 +39,7 @@ STUB
 newrepo() { # newrepo name -> prints path (no `init -b`: git < 2.28)
   local r="$T/$1"
   # a reused name would make the caller's $R garbage (and a relative path into this checkout)
-  [ ! -e "$r" ] || { echo "newrepo: $r already exists" >&2; exit 2; }
+  [ ! -e "$r" ] || { echo "newrepo: $r already exists" >&2; kill -TERM $$; exit 2; }
   mkdir -p "$r"; git -C "$r" init -q; git -C "$r" symbolic-ref HEAD refs/heads/main
   mkdir -p "$r/a" "$r/b" "$r/dir with space" "$r/scripts"
   echo 1 > "$r/a/x.txt"; echo 1 > "$r/b/y.txt"; echo 1 > "$r/dir with space/s.txt"; echo 1 > "$r/shared.txt"
@@ -713,10 +713,10 @@ expect_ok "init with a misc directory" lc "$R" init "$T/i5.lanes"
 expect_ok "init output with a misc directory plans" lc "$R" plan "$T/i5.lanes"
 [ "$(grep -E '^[a-z0-9-]+: ' "$T/i5.lanes" | cut -d: -f1 | sort | uniq -d | wc -l | tr -d ' ')" = 0 ] && grep -qE '^misc: misc/$' "$T/i5.lanes" && grep -qE '^misc-2: ' "$T/i5.lanes" && ok "overflow lane is misc-2, not a duplicate misc" || bad "misc collision" "$(cat "$T/i5.lanes")"
 # colliding lane names ("Foo_Bar" and "foo-bar") and a root file that prefixes a dir name
-R=$(newrepo i3); mkdir -p "$R/Foo_Bar" "$R/foo-bar" "$R/docs"; echo 1 > "$R/Foo_Bar/f"; echo 1 > "$R/foo-bar/f"; echo 1 > "$R/docs/f"; echo 1 > "$R/doc"
+R=$(newrepo i6); mkdir -p "$R/Foo_Bar" "$R/foo-bar" "$R/docs"; echo 1 > "$R/Foo_Bar/f"; echo 1 > "$R/foo-bar/f"; echo 1 > "$R/docs/f"; echo 1 > "$R/doc"
 git -C "$R" add -A; git -C "$R" commit -qm odd
-expect_ok "init with colliding names" lc "$R" init "$T/i3.lanes"
-expect_ok "init output with colliding names plans" lc "$R" plan "$T/i3.lanes"
+expect_ok "init with colliding names" lc "$R" init "$T/i6.lanes"
+expect_ok "init output with colliding names plans" lc "$R" plan "$T/i6.lanes"
 R=$(newrepo i4); git -C "$R" rm -rq a b "dir with space" shared.txt scripts; git -C "$R" commit -qm empty
 expect_fail "init with nothing to own is refused" 'no lane-able' lc "$R" init "$T/i4.lanes"
 [ ! -e "$T/i4.lanes" ] && ok "failed init writes nothing" || bad "failed init wrote a file"

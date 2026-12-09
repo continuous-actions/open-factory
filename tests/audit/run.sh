@@ -63,6 +63,8 @@ report --verify --dir "$D"; check "chain verifies (exit 0)" 0 "$rc"
 cp "$F" "$tmp/good.jsonl"
 sed '3s/cargo test 3/cargo test X/' "$tmp/good.jsonl" >"$F"
 report --verify --dir "$D"; check "edited line detected (exit 3)" 3 "$rc"
+report --dir "$D"; check "plain report on an edited log exits 3 too" 3 "$rc"
+case "$out" in *"HASH CHAIN BROKEN"*) ok "plain report warns about a broken chain";; *) bad "plain report chain warning" "$out";; esac
 case "$out" in *"line 4"*) ok "first broken line is the one after the edit";; *) bad "first broken line reported" "$out";; esac
 sed '3d' "$tmp/good.jsonl" >"$F"
 report --verify --dir "$D"; check "deleted middle line detected (exit 3)" 3 "$rc"

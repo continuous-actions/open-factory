@@ -95,11 +95,13 @@ fi
 nstack=0; qskip=${qskip:-}
 stk="$here/factory-stack.sh"
 if [ "$bootstrap" = 1 ] && [ -f package.json ] && [ ! -d node_modules ] && [ -f "$stk" ]; then
-  bpm=$(bash "$stk" --list 2>/dev/null | awk -F'\t' '$1=="node"{split($3,a," "); print a[1]; exit}')
-  [ -n "$bpm" ] || bpm=npm
+  # the package manager the lockfile (then the packageManager field) names, never the first row of the stack list
+  if [ -f pnpm-lock.yaml ]; then bpm=pnpm; elif [ -f yarn.lock ]; then bpm=yarn; elif [ -f bun.lock ] || [ -f bun.lockb ]; then bpm=bun
+  elif [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then bpm=npm
+  else bpm=$(jq -r '(.packageManager // "npm") | split("@")[0]' package.json 2>/dev/null); case "$bpm" in pnpm|yarn|bun|npm) ;; *) bpm=npm;; esac; fi
   echo "factory-check: --bootstrap: installing dependencies with $bpm (node_modules was missing)"
   case "$bpm" in
-    pnpm|yarn|bun) "$bpm" install --frozen-lockfile >&2 || echo "factory-check: WARNING $bpm install failed; the node checks below will fail" >&2;;
+    pnpm|yarn|bun) { if [ -f pnpm-lock.yaml ] || [ -f yarn.lock ] || [ -f bun.lock ] || [ -f bun.lockb ]; then "$bpm" install --frozen-lockfile; else "$bpm" install; fi; } >&2 || echo "factory-check: WARNING $bpm install failed; the node checks below will fail" >&2;;
     *) if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then npm ci >&2; else npm install >&2; fi || echo "factory-check: WARNING npm install failed; the node checks below will fail" >&2;;
   esac
 fi

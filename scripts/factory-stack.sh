@@ -286,7 +286,7 @@ while [ "$i" -lt "${#nm[@]}" ]; do
     if [ "$rc" -ne 0 ]; then
       [ "$rc" = 127 ] && echo "FAIL: ${nm[$i]}: command or tool not found (a missing tool is a failure, not a skip)" >&2 || echo "FAIL: ${nm[$i]} exited $rc" >&2
       case "${nm[$i]}" in
-        node-*) echo "HINT: ${nm[$i]}: if dependencies are not installed yet, run the project's install first (npm install, pnpm install, yarn install or bun install), or run factory-check.sh --bootstrap." >&2;;
+        node-*) echo "HINT: ${nm[$i]}: if dependencies are not installed yet, run the project's install first (npm install, pnpm install, yarn install or bun install), or run factory-check.sh --bootstrap (root package.json only)." >&2;;
         python-ruff*) [ "$rc" = 127 ] || echo "HINT: ${nm[$i]}: a new project often fails import sorting (I001) or formatting; try 'ruff check --fix .'." >&2;;
         python-*) [ "$rc" = 127 ] && echo "HINT: ${nm[$i]}: install the tool (for example 'uv sync' or 'pip install' of the project's dependencies) and re-run." >&2;;
       esac

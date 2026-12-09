@@ -66,3 +66,6 @@ A human reads each proposal and runs the commands worth keeping. The resulting l
 - "Not reported" usage means the record said null, omitted it or gave an unusable number, not zero.
 
 Tests: `bash tests/insights/run.sh` (includes `tests/insights/e2e_add.py`, which feeds every printed command to `factory-memory.py add` and then runs `check`).
+
+## Outcomes: did the work land?
+A run that ended `completed` says little about whether its pull request merged. `scripts/factory-outcomes.sh` looks up the PR for each completed run's branch (`gh api`, needs `gh` and `jq`), writes `.factory/runs/<id>.outcome.json` (`state` merged, closed, open or none, the PR number and a check time) and prints merged, closed, open and none counts per tool. Closed-unmerged and none are the signal: work that was thrown away or never opened. Read them as a prompt to ask why (a review finding, a wrong plan) and record a lesson with `learn`. `--no-write` only prints. It is not part of the installers yet and `factory-insights.py` does not read the outcome files yet.

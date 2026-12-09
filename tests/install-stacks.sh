@@ -188,7 +188,7 @@ inst --tool claude "$T/py4"; bash "$k/install.sh" --uninstall "$T/py4" >/dev/nul
 # glob safety: a file named like the egg-info pattern in the cwd must not expand the line
 mk glob; printf '[project]\nname="x"\n' > "$T/glob/pyproject.toml"; mkdir -p "$T/globcwd/a.egg-info/"; touch "$T/globcwd/b.egg-info"
 (cd "$T/globcwd" && bash "$k/install.sh" --tool claude "$T/glob" >/dev/null 2>&1)
-{ grep -qxF '*.egg-info/' "$T/glob/.gitignore" && ! grep -q 'b.egg-info' "$T/glob/.gitignore"; } && ok "gitignore: *.egg-info/ not glob-expanded" || bad "gitignore: *.egg-info/ glob-expanded"
+{ grep -qxF '*.egg-info/' "$T/glob/.gitignore" && ! grep -qxF 'a.egg-info/' "$T/glob/.gitignore"; } && ok "gitignore: *.egg-info/ not glob-expanded" || bad "gitignore: *.egg-info/ glob-expanded"
 [ ! -e "$T/py2/.eslintignore" ] && ok "python: no .eslintignore" || bad "python: no .eslintignore"
 bash "$k/install.sh" --tool all "$T/py2" > "$T/out" 2>&1
 grep -q 'T3' "$T/out" && grep -q 'OPEN_FACTORY_AUDIT=1' "$T/out" && grep -q 'not a security boundary' "$T/out" && ok "banner: stack.conf T3, audit opt-in, guard caveat" || bad "banner: stack.conf T3, audit opt-in, guard caveat"

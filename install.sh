@@ -35,13 +35,15 @@ old_gitignore="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed
 # ignore lines the installer added, one per line; older manifests that say "created" (it made the whole file) own all five
 manifest_ignored() {
   [ -f "$old_manifest" ] || return 0
-  tr -d '\r' < "$old_manifest" | awk '/^  "ignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); print l}'
+  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split(".claude/settings.local.json|.open-factory/audit/|.open-factory/trust/|.factory/lanes/|.factory/runs/|__pycache__/|*.pyc|.gradle/|.env|.env.*|!.env.example|node_modules/|*.egg-info/|.venv/|/build/|/dist/|build/|dist/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
+    /^  "ignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); if (l in k) print l}'
   if [ "$old_gitignore" = created ] && ! grep -q '"ignored"' "$old_manifest"; then printf '%s\n' .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/; fi
 }
 old_eslintignore="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^  "eslintignore": \(.*\)$/\1/p' | head -1 | tr -d '",'; } || true)"   # created | appended | false
 manifest_eslintignored() { # .eslintignore lines the installer added, one per line
   [ -f "$old_manifest" ] || return 0
-  tr -d '\r' < "$old_manifest" | awk '/^  "eslintignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); print l}'
+  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split("scripts/factory-*|.claude/|.agents/|.open-factory/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
+    /^  "eslintignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); if (l in k) print l}'
 }
 manifest_links() { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^    "\([^"]*:[a-z]*\)",\{0,1\}$/\1/p'; return 0; }
 
@@ -149,6 +151,8 @@ if [ "$uninstall" = 1 ]; then
     tmp="$(mktemp)"; awk -v dropf="$el_drop" 'BEGIN{while((getline x < dropf)>0) d[x]=1} {l=$0; sub(/\r$/,"",l)} !(l in d)' "$dst/.eslintignore" > "$tmp"; cp "$tmp" "$dst/.eslintignore"; rm -f "$tmp" "$el_drop"
     [ -s "$dst/.eslintignore" ] || [ "$old_eslintignore" != created ] || { rm -f "$dst/.eslintignore"; echo "removed empty .eslintignore"; }
   fi
+  { [ -n "$(manifest_ignored)" ] && [ -f "$dst/.gitignore" ] && ! plain_write .gitignore; } && echo "kept .gitignore (it is a symlink or sits under .git, so its kit lines were not removed)"
+  { [ -n "$(manifest_eslintignored)" ] && [ -f "$dst/.eslintignore" ] && ! plain_write .eslintignore; } && echo "kept .eslintignore (it is a symlink or sits under .git, so its kit lines were not removed)"
   rm -f "$old_manifest"; rmdir "$dst/.open-factory" 2>/dev/null || true
   echo "Uninstalled: removed $removed unmodified kit file(s)."
   [ "$kept_any" = 1 ] && echo "Files you changed were kept; delete them by hand if you no longer want them."
@@ -168,7 +172,8 @@ IFS=, read -r -a tool_list <<< "$tools"
 for t in "${tool_list[@]}"; do
   case "$t" in claude|codex|cursor|gemini|copilot) ;; *) echo "unknown tool: $t (use claude,codex,cursor,gemini,copilot,all,auto)" >&2; exit 1;; esac
 done
-refuse() { warn "$1 is, or sits inside, a symlink that points outside the target, so the installer did not write it"; echo "skipped $1 (symlink leads outside the target)"; }
+has_glob() { local f; for f in "$@"; do [ -e "$f" ] || [ -L "$f" ] && return 0; done; return 1; }   # quoted-dir glob test: a $dst with glob characters is never expanded
+refuse() { warn "$1 is a symlink, or sits inside a symlink that points outside the target or under a .git folder, so the installer did not write it"; echo "skipped $1 (symlink, or under .git)"; }
 has() { local t; for t in "${tool_list[@]}"; do [ "$t" = "$1" ] && return 0; done; return 1; }
 
 gi_added="$(mktemp)"; el_added="$(mktemp)"; el_state=""; sorted_eignored="$(mktemp)"; new_entries="$(mktemp)"; new_links="$(mktemp)"; sorted_entries="$(mktemp)"; sorted_links="$(mktemp)"
@@ -395,10 +400,10 @@ if has claude; then
     # a quoted array, so a pattern like *.egg-info/ is never expanded against the current directory
     stack_ign=()
     if [ -f "$dst/package.json" ]; then stack_ign+=(node_modules/); fi
-    if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/setup.py" ] || [ -f "$dst/setup.cfg" ] || compgen -G "$dst/requirements*.txt" >/dev/null; then
+    if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/setup.py" ] || [ -f "$dst/setup.cfg" ] || has_glob "$dst"/requirements*.txt; then
       stack_ign+=('*.egg-info/' .venv/)
       for d in build dist; do   # anchored to the root; skipped when the folder holds tracked files (it is not build output then) or the user already ignores it
-        if [ -n "$(git -C "$dst" ls-files -- "$d" 2>/dev/null | head -1)" ]; then echo "not ignoring /$d/ in .gitignore: git tracks files under $d/"
+        if [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- "$d" 2>/dev/null | head -1)" ]; then echo "not ignoring /$d/ in .gitignore: git tracks files under $d/"
         elif has_line "$dst/.gitignore" "$d/" || has_line "$dst/.gitignore" "/$d/"; then :
         else stack_ign+=("/$d/"); fi
       done
@@ -420,8 +425,8 @@ fi
 # config (old ecmaVersion), which would turn a green `npm run lint` red. Legacy eslintrc gets .eslintignore lines
 # (appended idempotently, never clobbered); flat config and other linters get a note.
 lint_note=""
-has_flat=0; compgen -G "$dst/eslint.config.*" >/dev/null && has_flat=1
-has_legacy=0; compgen -G "$dst/.eslintrc*" >/dev/null && has_legacy=1
+has_flat=0; has_glob "$dst"/eslint.config.* && has_flat=1
+has_legacy=0; has_glob "$dst"/.eslintrc* && has_legacy=1
 [ -e "$dst/.eslintignore" ] && has_legacy=1
 if [ -f "$dst/package.json" ] && { grep -q '"eslint' "$dst/package.json" 2>/dev/null || grep -Eq '"lint"[[:space:]]*:[[:space:]]*"[^"]*eslint' "$dst/package.json" 2>/dev/null; }; then has_legacy=1; fi
 if [ "$has_flat" = 1 ]; then

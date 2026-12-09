@@ -94,6 +94,11 @@ if ($oldManifestText) {
     elseif ($inEIgnored -and $ml -cmatch '^    "(.*?)",?$') { $oldEslintIgnored.Add($Matches[1]) }
   }
 }
+# the manifest is untrusted: only lines the installer can itself add are ever removed
+$knownIgnored = @('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example', 'node_modules/', '*.egg-info/', '.venv/', '/build/', '/dist/', 'build/', 'dist/')
+$knownEslintIgnored = @('scripts/factory-*', '.claude/', '.agents/', '.open-factory/')
+$oldIgnored = New-Object System.Collections.Generic.List[string](, [string[]]@($oldIgnored | Where-Object { $knownIgnored -ccontains $_ }))
+$oldEslintIgnored = New-Object System.Collections.Generic.List[string](, [string[]]@($oldEslintIgnored | Where-Object { $knownEslintIgnored -ccontains $_ }))
 # a manifest from before per-line records that says 'created' made the whole file, so it owns all five lines
 if (-not $hasIgnored -and $oldGitignore -ceq 'created') { foreach ($g in '.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/') { $oldIgnored.Add($g) } }
 function Get-Sha256([string]$path) { # hash with CR bytes removed, so a checkout with other line endings still matches
@@ -176,6 +181,18 @@ function Test-MergedWithoutBackup {
 }
 function Test-OwnPath([string]$p) { return ((Test-ValidRel $p) -and (Test-SafeWrite ($p -replace '/', '\'))) }
 
+function Test-PlainWrite([string]$rel) { # Test-SafeWrite, and the file itself is not a symlink/reparse point and nothing on its path resolves under a .git folder
+  if (-not (Test-SafeWrite $rel)) { return $false }
+  $p = Join-Path $dst $rel
+  if (Test-PathAny $p) { if ((Get-Item -LiteralPath $p -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return $false } }
+  $par = Split-Path -Parent $p
+  while (-not (Test-PathAny $par)) { $par = Split-Path -Parent $par }
+  foreach ($seg in ((Resolve-Full $par) -split '[\\/]')) {
+    $sl = $seg.ToLowerInvariant()
+    if ($sl -eq '.git' -or $sl.StartsWith('.git.') -or $sl.StartsWith('.git ') -or $sl -match '^git~\d') { return $false }
+  }
+  return $true
+}
 if ($Uninstall) {
   if (-not (Test-Path -LiteralPath $oldManifest -PathType Leaf)) { [Console]::Error.WriteLine("nothing to uninstall: $manifestRel not found in $dst (installed by an older installer? remove the kit files by hand)"); exit 1 }
   if (-not (Test-SafeWrite $manifestRel) -or ((Get-Item -LiteralPath $oldManifest -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { [Console]::Error.WriteLine("refusing to uninstall: $manifestRel is, or sits inside, a symlink that leaves the target"); exit 1 }
@@ -245,11 +262,13 @@ if ($Uninstall) {
     Write-LinesLf $gif @((Get-LinesLf $gif) | Where-Object { $drop -cnotcontains $_.TrimEnd("`r") })
     if ($oldGitignore -ceq 'created' -and (Get-Item -LiteralPath $gif -Force).Length -eq 0) { Remove-Item -LiteralPath $gif -Force; Write-Host 'removed empty .gitignore' }
   }
+  if ($oldIgnored.Count -gt 0 -and (Test-Path -LiteralPath $gif -PathType Leaf) -and -not (Test-PlainWrite '.gitignore')) { Write-Host 'kept .gitignore (it is a symlink or sits under .git, so its kit lines were not removed)' }
   $eif = Join-Path $dst '.eslintignore'
   if ($oldEslintIgnored.Count -gt 0 -and (Test-Path -LiteralPath $eif -PathType Leaf) -and (Test-PlainWrite '.eslintignore')) {
     Write-LinesLf $eif @((Get-LinesLf $eif) | Where-Object { $oldEslintIgnored -cnotcontains $_.TrimEnd("`r") })
     if ($oldEslintignore -ceq 'created' -and (Get-Item -LiteralPath $eif -Force).Length -eq 0) { Remove-Item -LiteralPath $eif -Force; Write-Host 'removed empty .eslintignore' }
   }
+  if ($oldEslintIgnored.Count -gt 0 -and (Test-Path -LiteralPath $eif -PathType Leaf) -and -not (Test-PlainWrite '.eslintignore')) { Write-Host 'kept .eslintignore (it is a symlink or sits under .git, so its kit lines were not removed)' }
   Remove-Item -LiteralPath $oldManifest -Force
   $md = Split-Path -Parent $oldManifest
   if (-not (Get-ChildItem -LiteralPath $md -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $md -Force }
@@ -276,22 +295,10 @@ $conflicts = New-Object System.Collections.Generic.List[string]
 $warnings = New-Object System.Collections.Generic.List[string]
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
-function Test-PlainWrite([string]$rel) { # Test-SafeWrite, and the file itself is not a symlink/reparse point and nothing on its path resolves under a .git folder
-  if (-not (Test-SafeWrite $rel)) { return $false }
-  $p = Join-Path $dst $rel
-  if (Test-PathAny $p) { if ((Get-Item -LiteralPath $p -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return $false } }
-  $par = Split-Path -Parent $p
-  while (-not (Test-PathAny $par)) { $par = Split-Path -Parent $par }
-  foreach ($seg in ((Resolve-Full $par) -split '[\\/]')) {
-    $sl = $seg.ToLowerInvariant()
-    if ($sl -eq '.git' -or $sl.StartsWith('.git.') -or $sl.StartsWith('.git ') -or $sl -match '^git~\d') { return $false }
-  }
-  return $true
-}
 function Block-Write([string]$rel) {
   $shown = $rel -replace '\\', '/'
-  $warnings.Add("$shown is, or sits inside, a symlink that points outside the target, so the installer did not write it")
-  Write-Host "skipped $shown (symlink leads outside the target)"
+  $warnings.Add("$shown is a symlink, or sits inside a symlink that points outside the target or under a .git folder, so the installer did not write it")
+  Write-Host "skipped $shown (symlink, or under .git)"
 }
 
 # Rust-only agents and rules: skipped when the target has no Cargo.toml but another stack is detected. Hook configs and settings never name them.
@@ -602,7 +609,7 @@ if ($useClaude) {
       $stackIgn += '*.egg-info/', '.venv/'
       foreach ($d in 'build', 'dist') {   # anchored to the root; skipped when git tracks files under it (not build output then) or the user already ignores it
         $tracked = ''
-        if (Get-Command git -ErrorAction SilentlyContinue) { $pe = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $tracked = (& git -C $dst ls-files -- $d 2>$null | Select-Object -First 1); $ErrorActionPreference = $pe }
+        if (Get-Command git -ErrorAction SilentlyContinue) { $pe = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $tracked = (& git -c core.fsmonitor=false -C $dst ls-files -- $d 2>$null | Select-Object -First 1); $ErrorActionPreference = $pe }
         $gif0 = Join-Path $dst '.gitignore'
         $have = $false
         if (Test-Path -LiteralPath $gif0 -PathType Leaf) { foreach ($gl in ($utf8.GetString([System.IO.File]::ReadAllBytes($gif0)) -split "`n")) { $t = $gl.TrimEnd("`r"); if ($t -ceq "$d/" -or $t -ceq "/$d/") { $have = $true } } }

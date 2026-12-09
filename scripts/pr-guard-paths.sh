@@ -35,7 +35,8 @@ echo "base $b"; echo "merge-base $mb"; echo "head $h"
 
 die2() { echo "$1: a human must review this PR" >&2; exit 2; }
 lw() { # lw <string>: sets LW to the byte-exact lowercase of the string (the trailing "." keeps trailing newlines)
-  LW=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; printf .) || exit 2
+  LW=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' && printf .) || exit 2
+  case "$LW" in *.) ;; *) exit 2;; esac
   LW=${LW%.}
 }
 protected_why() { # protected_why <lowercased path> -> reason on stdout, empty if none
@@ -56,9 +57,9 @@ protected_why() { # protected_why <lowercased path> -> reason on stdout, empty i
 # fails closed with exit 2, whatever its name, so that no chain can route through it unseen.
 git ls-tree -r -z "$b" >"$tree" 2>/dev/null || { echo "git ls-tree failed" >&2; exit 2; }
 # Two paths that differ only in case could stand for one file on a case-insensitive checkout.
-dups=$(git ls-tree -r --name-only -z "$b" 2>/dev/null | tr '\0' '\n' | tr '[:upper:]' '[:lower:]' | sort | uniq -d; [ "${PIPESTATUS[0]}" = 0 ]) || die2 "cannot list base paths"
+dups=$(git ls-tree -r -t --name-only -z "$b" 2>/dev/null | tr '\0' '\n' | tr '[:upper:]' '[:lower:]' | sort | uniq -d; [ "${PIPESTATUS[0]}" = 0 ]) || die2 "cannot list base paths"
 [ -z "$dups" ] || die2 "two base paths differ only in case"
-sl_path=(); sl_raw=()
+sl_path=(); sl_raw=(); sl_xpath=(); sl_xraw=()
 while IFS= read -r -d '' rec; do
   [ "${rec%% *}" = 120000 ] || continue
   lpath=${rec#*$'\t'}; sha=${rec#* blob }; sha=${sha%%$'\t'*}
@@ -68,13 +69,19 @@ while IFS= read -r -d '' rec; do
   # outside [A-Za-z0-9._/@+-]: control bytes, non-ASCII, backslash and drive-letter ("c:") forms all land here
   case "$lpath$tgt" in *[!A-Za-z0-9._/@+-]*) die2 "a base symlink ($lpath) has unusual bytes in its path or target";; esac
   case "$tgt" in /*) die2 "a base symlink ($lpath) has an absolute target";; esac
+  sl_xpath+=("$lpath"); sl_xraw+=("$tgt")
   lw "$lpath"; sl_path+=("$LW"); lw "$tgt"; sl_raw+=("$LW")
 done <"$tree"
 MAXSTEPS=64   # bound on symlink substitutions while resolving one target, and on closure rounds
 MAXPAIRS=4000 # bound on (name, real path) pairs
 link_index() { # link_index <path>: sets LI to the index of the base symlink at that exact path, or empty
   local j; LI=""
-  for j in "${!sl_path[@]}"; do [ "${sl_path[$j]}" = "$1" ] && { LI=$j; return 0; }; done
+  for j in "${!sl_xpath[@]}"; do [ "${sl_xpath[$j]}" = "$1" ] && { LI=$j; return 0; }; done
+  # matches a link only after lowercasing: a case-sensitive checkout and a case-folding one would disagree
+  lw "$1"
+  for j in "${!sl_path[@]}"; do
+    [ "${sl_path[$j]}" = "$LW" ] && die2 "a path component ($1) matches a base symlink only after lowercasing"
+  done
   return 1
 }
 # resolve_link <i>: sets RES to the real repo-relative path link i points at; exits 2 if it leaves the repo or is the root.
@@ -83,8 +90,8 @@ link_index() { # link_index <path>: sets LI to the index of the base symlink at 
 resolve_link() {
   local i=$1 out queue steps=0 c rest peek r
   RES=""
-  out=${sl_path[$i]}; if [[ "$out" == */* ]]; then out=${out%/*}; else out=""; fi
-  queue=${sl_raw[$i]}
+  out=${sl_xpath[$i]}; if [[ "$out" == */* ]]; then out=${out%/*}; else out=""; fi
+  queue=${sl_xraw[$i]}
   while [ -n "$queue" ]; do
     case "$queue" in */*) c=${queue%%/*}; queue=${queue#*/};; *) c=$queue; queue="";; esac
     case "$c" in
@@ -106,18 +113,20 @@ resolve_link() {
     done
     [ "$peek" != .. ] || die2 "a '..' follows the symlinked component $out (from ${sl_path[$i]})"
     case "$out" in */*) out=${out%/*};; *) out="";; esac
-    queue="${sl_raw[$r]}${queue:+/$queue}"
+    queue="${sl_xraw[$r]}${queue:+/$queue}"
   done
   [ -n "$out" ] || die2 "the base symlink ${sl_path[$i]} resolves to the repo root"
-  RES=$out
+  lw "$out"; RES=$LW
 }
 pn=(); pr=(); pairs=$'\n'
 add_pair() { # add_pair <name> <real>: records a new pair, failing closed over the limit
+  [ "${#1}" -le 4096 ] || die2 "a symlink alias name is oversize"
   pn+=("$1"); pr+=("$2"); pairs="$pairs$1"$'\t'"$2"$'\n'
   [ "${#pn[@]}" -le "$MAXPAIRS" ] || die2 "too many symlink aliases on the base"
 }
 for i in "${!sl_path[@]}"; do
   resolve_link "$i"
+  case "${sl_path[$i]}" in "$RES"/*) die2 "symlink cycle: ${sl_path[$i]} lies under its own target";; esac
   add_pair "${sl_path[$i]}" "$RES"
 done
 # Names of names: a link that itself sits under another link's real path is also reachable through that link's name.
@@ -131,6 +140,7 @@ while [ "$added" = 1 ]; do
     for ((y = 0; y < m; y++)); do
       case "${pn[$x]}" in "${pr[$y]}"/*) ;; *) continue;; esac
       nn="${pn[$y]}${pn[$x]#"${pr[$y]}"}"
+      case "$nn" in "${pr[$x]}"/*) die2 "symlink cycle at $nn";; esac
       case "$pairs" in *$'\n'"$nn"$'\t'"${pr[$x]}"$'\n'*) continue;; esac
       add_pair "$nn" "${pr[$x]}"; added=1
     done

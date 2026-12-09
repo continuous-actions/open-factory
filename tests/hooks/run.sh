@@ -1221,6 +1221,25 @@ pgbase; ov=(); for l in 1 2 3 4; do for k in 1 2 3 4 5 6; do ov+=("d$l/p$k:../d$
 for k in 1 2 3 4 5 6; do ov+=("t$k:d1"); done
 pgidx 120000 "${ov[@]}"; pgit commit -qm overflow; pgit tag -f b92l >/dev/null
 pgsym b92l 2 'too many symlink aliases' src/lib.rs "alias closure over the limit fails closed"
+# issue #92 review: exact-case link resolution, and link cycles
+pgbase; pgidx 120000 ".claude:Tools/claude" "tools:vendor" "Tools/claude/settings.json:x"; git -C "$pgr" update-index --cacheinfo "100644,$(printf x | git -C "$pgr" hash-object -w --stdin),Tools/claude/settings.json"; pgit commit -qm casea; pgit tag -f b92m >/dev/null
+pgsym b92m 2 'human must review' Tools/claude/settings.json "case-only ambiguity between Tools/ and the tools link fails closed"
+pgbase; pgidx 120000 ".claude:Tools/claude" "tools/claude:../vendor"; pgit commit -qm caseb; pgit tag -f b92n >/dev/null
+pgsym b92n 2 'human must review' src/lib.rs "link tools/claude -> ../vendor beside Tools/claude fails closed"
+pgbase; pgidx 120000 ".claude:Tools/claude" "tools:vendor"; pgit commit -qm casec; pgit tag -f b92o >/dev/null
+pgit checkout -q --detach b92o; git -C "$pgr" update-index --add --cacheinfo "100644,$(printf x | git -C "$pgr" hash-object -w --stdin),Tools/claude/settings.json"; pgit commit -qm addsettings
+out=$(cd "$pgr" && bash "$PG" b92o HEAD 2>&1); rc=$?
+{ [ "$rc" = 2 ] || [ "$rc" = 1 ]; } && ok "pr-guard-paths: dangling .claude -> Tools/claude plus tools link is blocked" || bad "pr-guard-paths dangling case" "rc=$rc out=$out"
+pgit checkout -q --detach base
+pgbase; pgidx 120000 "inc/self:."; pgit commit -qm selflink; pgit tag -f b92p >/dev/null
+pgit checkout -q --detach b92p; echo e >> "$pgr/src/lib.rs"; pgit commit -qam e
+out=$(cd "$pgr" && timeout 60 bash "$PG" b92p HEAD 2>&1); rc=$?
+[ "$rc" = 2 ] && [[ "$out" =~ cycle ]] && ok "pr-guard-paths: link to its own folder fails closed as a cycle" || bad "pr-guard-paths self link" "rc=$rc out=$out"
+pgit checkout -q --detach base
+pgbase; pgidx 120000 "p/a:../q" "q/b:../p"; pgit commit -qm pq; pgit tag -f b92q >/dev/null
+pgit checkout -q --detach b92q; echo e >> "$pgr/src/lib.rs"; pgit commit -qam e
+out=$(cd "$pgr" && timeout 60 bash "$PG" b92q HEAD 2>&1); rc=$?
+[ "$rc" = 2 ] && ok "pr-guard-paths: mutual parent links fail closed" || bad "pr-guard-paths p/q links" "rc=$rc out=$out"
 pgit checkout -q --detach base
 # criss-cross history: a PR that merges both sides and reverts a guard must not pass
 pgit checkout -q --detach base; echo A > "$pgr/.claude/hooks/secret-guard.sh"; pgit commit -qam a1; pgit tag a1

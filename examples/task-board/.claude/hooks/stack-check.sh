@@ -173,6 +173,9 @@ esac
 nn() { [ -n "$note" ] || return 0; once "weak-$(printf '%s' "$note" | cksum | cut -d' ' -f1)" && printf '%s' "$note"; }
 nb() { printf '%s' "$note"; }
 FS=(bash "$priv/factory-stack.sh" --quick --no-rust --config "$priv/stack.conf")
+# The project is the current directory (the hook cds to CLAUDE_PROJECT_DIR, possibly a subdirectory of the repo): never let the script jump to the
+# git toplevel. A base copy older than --no-root rejects it (exit 2); it is then run without it, as before.
+"${FS[@]}" --list --no-root </dev/null >/dev/null 2>&1 && FS+=(--no-root)
 
 # Only run when factory-stack.sh detects one of those stacks (or the owner added custom checks in stack.conf).
 list=$("${FS[@]}" --list 2>/dev/null </dev/null) ||

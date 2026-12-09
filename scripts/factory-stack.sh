@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stack detection for the Open Factory gate: finds the non-Rust (and Rust) stacks in the current directory and lists or runs their checks.
-# Usage: scripts/factory-stack.sh --list|--run [--no-rust] [--quick] [--require-complete] [--full-output] [--config PATH] | --init
+# Usage: scripts/factory-stack.sh --list|--run [--no-rust] [--quick] [--require-complete] [--full-output] [--config PATH] [--no-root] | --init
 #   --init      write a commented .factory/stack.conf template if none exists (never overwrites)
 #   --list      print one line per check: stack<TAB>name<TAB>command
 #   --run       run every check; a missing tool or a failing command is a FAIL (exit 1), never a silent skip
@@ -9,20 +9,32 @@
 #               (java-quick=1 in the config, or OPEN_FACTORY_JAVA_QUICK=1): they run the project's build code, with network
 #   --require-complete  exit 3 when detection was incomplete (projects over the cap, skipped directories or symlinked manifests)
 #   --full-output  with --run: print a failing check's whole output (default: first 10 + last 15 lines and a saved log; in CI the full log in a group, nothing saved)
+#   --no-root   stay in the current directory (the project root) instead of jumping to the git toplevel (the Stop hook and the installer pass it)
 #   --config PATH  read overrides from PATH instead of .factory/stack.conf (which is then ignored); PATH must be a regular file
 # Detection looks at the root and manifests up to 2 directories deep, at most 12 projects (see docs/stacks.md). `.factory/stack.conf` (`name=command` lines) overrides or extends the
 # built-in checks. In CI that file must come from the default branch, never from the PR under test: its commands run through `bash -c`.
 set -u
+# Resolve the repo root first: run from a subdirectory (or through a relative script path) this would otherwise detect nothing and report a false green.
+# The jump happens only when this script itself lives inside the repo (a copy kept elsewhere, such as the Stop hook's reviewed copy or the
+# installer's source, serves the directory it was started in) and never with --no-root. A project that carries its own copy of the kit
+# (this script's parent directory is the current directory) is its own root.
+sdir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P); origpwd=$PWD; noroot=0
 mode=""; fullout=0; norust=0; quick=0; reqcomplete=0; incomplete=0; conf=.factory/stack.conf; confset=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;; --full-output) fullout=1;;
+    --check-rust-tests) mode=rustreg;; --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;; --no-root) noroot=1;; --full-output) fullout=1;;
     --config) [ $# -ge 2 ] && [ -n "$2" ] || { echo "factory-stack: --config needs a file path" >&2; exit 2; }; conf=$2; confset=1; shift;;
-    -h|--help) sed -n 2,14p "$0"; exit 0;;
+    -h|--help) sed -n 2,15p "$0"; exit 0;;
     *) echo "factory-stack: unknown option: $1" >&2; exit 2;;
   esac; shift
 done
 [ -n "$mode" ] || { echo "factory-stack: pass --list, --run or --init" >&2; exit 2; }
+if [ "$noroot" = 0 ] && [ "$(cd "$sdir/.." && pwd -P)" != "$(pwd -P)" ] && gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && gtop=$(cd "$gtop" 2>/dev/null && pwd -P) && [ -n "$gtop" ] && [ "$gtop" != "$(pwd -P)" ] && case "$sdir/" in "$gtop"/*) true;; *) false;; esac; then
+  # a relative --config path was given from the original directory
+  if [ "$confset" = 1 ]; then case "$conf" in /*) ;; *) conf="$origpwd/$conf";; esac; fi
+  cd "$gtop" || { echo "factory-stack: cannot enter the repo root $gtop" >&2; exit 2; }
+  echo "factory-stack: running from the repo root $gtop" >&2
+fi
 if [ "$confset" = 1 ]; then
   [ "$mode" != init ] || { echo "factory-stack: --config cannot be used with --init" >&2; exit 2; }
   [ -f "$conf" ] && [ -r "$conf" ] || { echo "factory-stack: --config $(printf '%q' "$conf"): not a readable regular file" >&2; exit 2; }
@@ -47,11 +59,83 @@ if [ "$mode" = init ]; then
 # go-govulncheck=govulncheck ./...
 # go-gosec=gosec -quiet ./...
 # go-test=go test -race ./...    # slow and needs cgo; replaces the default go test
+#
+# Rust: clippy runs with --all-targets by default, which breaks crates with nightly-only benches or examples. Opt out of them:
+# rust-clippy=cargo clippy --lib --tests -- -D warnings
 CONF
   [ $? -eq 0 ] || { echo "factory-stack: could not create .factory/stack.conf" >&2; exit 1; }
   echo "factory-stack: wrote .factory/stack.conf (all lines commented out; edit it to add checks)"; exit 0
 fi
 
+# autotests = false in the [package] table of Cargo.toml: tests/*.rs are then compiled only when a [[test]] target names them
+rust_autotests_off() { [ -f Cargo.toml ] && [ ! -L Cargo.toml ] && awk '/^\[/ { p = ($0 ~ /^\[package\][[:space:]]*(#.*)?$/) } p && /^[[:space:]]*autotests[[:space:]]*=[[:space:]]*false/ { f = 1 } END { exit !f }' Cargo.toml; }
+# --check-rust-tests: list top-level tests/*.rs and tests/*/main.rs that no [[test]] target covers and fail. A [[test]] with a path covers that
+# file; one without a path covers tests/NAME.rs or tests/NAME/main.rs. Files a covered target pulls in with `mod x;` or #[path = "..."] (resolved
+# from the target's directory, as for a crate root) are covered too (helper modules such as tests/util.rs).
+rust_test_registration() {
+  rust_autotests_off || { echo "factory-stack: autotests is not false in Cargo.toml; nothing to check"; return 0; }
+  local reg f miss="" cov="" work="" roots="" w dir m p k cand
+  reg=$(awk '
+    function flush() { if (t) { if (path != "") print "P\t" path; else if (name != "") print "N\t" name } path = ""; name = "" }
+    function val(   v) { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*#.*$/, "", v); gsub(/["\047 \t\r]/, "", v); return v }
+    /^\[/ { flush(); t = ($0 ~ /^\[\[test\]\][[:space:]]*(#.*)?$/); next }
+    t && /^[[:space:]]*path[[:space:]]*=/ { path = val() }
+    t && /^[[:space:]]*name[[:space:]]*=/ { name = val() }
+    END { flush() }' Cargo.toml)
+  while IFS=$'\t' read -r k p; do
+    [ -n "$p" ] || continue
+    p=${p#./}
+    if [ "$k" = P ]; then cand="$p"; else cand="tests/$p.rs
+tests/$p/main.rs"; fi
+    while IFS= read -r f; do case "$f" in /*|..|../*|*/..|*/../*) continue;; esac; [ -f "$f" ] && [ ! -L "$f" ] && { work="$work$f"$'\n'; roots="$roots|$f"; }; done <<EOF3
+$cand
+EOF3
+  done <<EOF4
+$reg
+EOF4
+  local guard=0
+  # queue a candidate module file: no absolute or `..` paths (never leave the crate), only regular files, no duplicates
+  rust_queue() {
+    case "$1" in /*|..|../*|*/..|*/../*) return 0;; esac
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
+    case "$cov"$'\n'"$work" in *$'\n'"$1"$'\n'*) return 0;; esac
+    work="$work$1"$'\n'
+  }
+  while [ -n "$work" ] && [ "$guard" -lt 5000 ]; do
+    guard=$((guard+1))
+    w=${work%%$'\n'*}; work=${work#*$'\n'}
+    case "$cov" in *$'\n'"$w"$'\n'*) continue;; esac
+    cov="$cov"$'\n'"$w"$'\n'
+    # a target (crate root) or mod.rs resolves `mod x;` beside itself; any other module file inside a directory named after it
+    case "|$roots|" in *"|$w|"*) dir=${w%/*};; *) case "$w" in */mod.rs) dir=${w%/*};; *) dir=${w%.rs};; esac;; esac
+    while IFS= read -r m; do
+      [ -n "$m" ] || continue
+      for cand in "$dir/$m.rs" "$dir/$m/mod.rs"; do rust_queue "$cand"; done
+    done <<EOF5
+$(grep -hoE '^[[:space:]]*(pub(\([a-z]+\))?[[:space:]]+)?mod[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*;' "$w" 2>/dev/null | sed -E 's/^[[:space:]]*(pub(\([a-z]+\))?[[:space:]]+)?mod[[:space:]]+//; s/[[:space:]]*;$//')
+EOF5
+    while IFS= read -r m; do
+      [ -n "$m" ] || continue
+      cand="${w%/*}/$m"; cand=${cand#./}
+      rust_queue "$cand"
+    done <<EOF6
+$(grep -hoE '#\[path[[:space:]]*=[[:space:]]*"[^"]+"\]' "$w" 2>/dev/null | sed -E 's/^#\[path[[:space:]]*=[[:space:]]*"//; s/"\]$//')
+EOF6
+  done
+  for f in tests/*.rs tests/*/main.rs; do
+    [ -f "$f" ] || continue
+    case "$cov" in *$'\n'"$f"$'\n'*) continue;; esac
+    miss="$miss $f"
+  done
+  if [ -n "$miss" ]; then
+    echo "FAIL: autotests = false, so these test files are never compiled or run (no [[test]] target names or includes them):$miss" >&2
+    echo "      add a [[test]] entry (name = ..., path = ...) for each, remove autotests = false, or opt out with rust-test-registration=true in .factory/stack.conf." >&2
+    return 1
+  fi
+  return 0
+}
+
+if [ "$mode" = rustreg ]; then rust_test_registration; exit $?; fi
 st=(); nm=(); cm=(); sl=(); dr=(); rw=(); ov=()
 cur=.
 add() { st+=("$1"); nm+=("$2"); cm+=("$3"); sl+=("${4:-0}"); dr+=("$cur"); rw+=("$3"); ov+=(0); }
@@ -132,6 +216,18 @@ pyresolve() { # DIR TOOL: the virtualenv tool for a project dir (here, then each
 hasuvlock() { [ -f "$1/uv.lock" ]; }
 hasgradlew() { [ -x "$1/gradlew" ] && [ -f "$1/gradlew" ]; }
 
+# mypy_files_set: does the mypy config that mypy itself would read set `files`? mypy tries mypy.ini, .mypy.ini, pyproject.toml ([tool.mypy]),
+# setup.cfg ([mypy]) in that order and uses the first one that has the section; the others are ignored.
+mypy_files_set() {
+  local f hdr
+  for f in mypy.ini .mypy.ini pyproject.toml setup.cfg; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    case "$f" in pyproject.toml) hdr='^\[tool\.mypy\][[:space:]]*(#.*)?$';; *) hdr='^\[mypy\][[:space:]]*(#.*)?$';; esac
+    grep -qE "$hdr" "$f" 2>/dev/null || continue
+    awk -v h="$hdr" '/^\[/ { p = ($0 ~ h) } p && /^[[:space:]]*files[[:space:]]*=/ { f = 1 } END { exit !f }' "$f"; return
+  done
+  return 1
+}
 mfok() { [ -f "$1" ] && [ ! -L "$1" ]; }   # a symlinked manifest is never read (it could point at /dev/zero)
 has() { [ ! -L "$1" ] && grep -qE "$2" "$1" 2>/dev/null; }
 
@@ -141,7 +237,12 @@ for m in package.json pyproject.toml setup.cfg setup.py go.mod pom.xml build.gra
 done
 
 # Rust
-[ "$norust" = 0 ] && [ "$cur" = . ] && [ -f Cargo.toml ] && { add rust rust-fmt 'cargo fmt --all -- --check'; add rust rust-clippy 'cargo clippy --workspace --all-targets -- -D warnings' 1; }
+if [ "$norust" = 0 ] && [ "$cur" = . ] && [ -f Cargo.toml ]; then
+  add rust rust-fmt 'cargo fmt --all -- --check'; add rust rust-clippy 'cargo clippy --workspace --all-targets -- -D warnings' 1
+  add rust rust-test 'cargo test --workspace' 1
+  # the invoking script's own path (not scripts/factory-stack.sh in the project), and --no-root: the check reads the current directory's Cargo.toml
+  if rust_autotests_off; then add rust rust-test-registration "bash $(printf '%q' "$sdir/factory-stack.sh") --check-rust-tests --no-root"; fi
+fi
 
 # Node / TypeScript: only scripts the package.json actually defines, run through the package manager the lockfile names.
 if mfok package.json; then
@@ -179,7 +280,9 @@ if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; the
   if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "${uvr}ruff check .${kitruff:+ $kitruff}"; fi
   # mypy runs only when the project configures it: a bare `mypy .` fails on ordinary projects (duplicate modules under build/, files found twice)
   if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy'; then
-    add python python-mypy "${uvr}mypy . --exclude '(^|/)(build|dist|\.venv|venv|node_modules|\.tox)(/|\$)'${kitmypy:+ $kitmypy}"
+    # when the config sets `files`, plain `mypy` honours it; `mypy .` would check directories the project never checks
+    mt="."; if mypy_files_set; then mt=""; fi
+    add python python-mypy "${uvr}mypy${mt:+ $mt} --exclude '(^|/)(build|dist|\.venv|venv|node_modules|\.tox)(/|\$)'${kitmypy:+ $kitmypy}"
   elif inreq mypy; then
     [ "$mode" != run ] || echo "NOTE: python-mypy skipped in $cur: mypy is listed in requirements but not configured ([tool.mypy], mypy.ini or setup.cfg [mypy]); add a config to enable it." >&2
   fi
@@ -265,6 +368,9 @@ if [ -f "$conf" ]; then
       case "$c" in 1|on|true|yes) javaquick=1;; 0|off|false|no) javaquick=0;; *) echo "factory-stack: $conf:$ln: java-quick must be 1 or 0" >&2; exit 2;; esac
       continue
     fi
+    # --no-rust leaves the Rust rows to the caller (which runs cargo itself) when there is a root Cargo.toml: an override of one must not come back
+    # as a custom row. Without a root Cargo.toml (nested crates) nobody else runs them, so the override stays a row. (After validation above.)
+    if [ "$norust" = 1 ] && [ -f Cargo.toml ]; then case "$n" in rust-fmt|rust-clippy|rust-test|rust-test-registration) continue;; esac; fi
     i=0; found=-1
     while [ "$i" -lt "${#nm[@]}" ]; do [ "${nm[$i]}" = "$n" ] && found=$i; i=$((i+1)); done
     if [ "$found" -ge 0 ]; then

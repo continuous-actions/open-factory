@@ -16,9 +16,9 @@ GOFMT='out=$(gofmt -l .) || exit 1; [ -z "$out" ] || { printf "%s\n" "$out"; ech
 out=$( { row node-lint 'pnpm run lint'; row node-format-check 'npm run format:check'; row python-ruff 'ruff check . --extend-exclude a.py'
   row python-mypy "mypy . --exclude 'x'"; row python-pytest pytest; row go-fmt "$GOFMT"; row go-vet 'go vet ./...'; row go-test 'go test ./...'
   row java-maven 'mvn -q verify'; row java-gradle './gradlew check'; } | al 2>/dev/null)
-eq root "$out" "$(printf '%s\n' 'pnpm run lint' 'npm run format:check' 'ruff check .' 'mypy .' 'pytest' 'gofmt -l .' 'go vet ./...' 'go test ./...' 'mvn -q verify' 'mvn -q compile' './gradlew check' './gradlew -q compileJava')"
+eq root "$out" "$(printf '%s\n' 'pnpm run lint' 'npm run format:check' 'ruff check .' 'mypy .' 'mypy' 'pytest' 'gofmt -l .' 'go vet ./...' 'go test ./...' 'mvn -q verify' 'mvn -q compile' './gradlew check' './gradlew -q compileJava')"
 eq uv-root "$( { row python-ruff 'uv run --frozen ruff check . --extend-exclude a'; row python-mypy 'uv run --frozen mypy .'; row python-pytest 'uv run --frozen pytest'; } | al)" \
-  "$(printf '%s\n' 'uv run --frozen ruff check .' 'uv run --frozen mypy .' 'uv run --frozen pytest')"
+  "$(printf '%s\n' 'uv run --frozen ruff check .' 'uv run --frozen mypy .' 'uv run --frozen mypy' 'uv run --frozen pytest')"
 eq docs-root "$(row docs-links 'bash scripts/factory-docs.sh' | al)" "bash scripts/factory-docs.sh"
 eq docs-other "$(row docs-links 'bash other.sh' | al 2>/dev/null)" ""
 # uv without --frozen (could resolve and rewrite uv.lock) has no exact form
@@ -40,6 +40,7 @@ yarn --cwd b run typecheck
 bun --cwd c run lint
 uv run --frozen --directory svc/api ruff check .
 uv run --frozen --directory svc/api mypy .
+uv run --frozen --directory svc/api mypy
 uv run --frozen --directory svc/api pytest
 ruff check py
 mypy py
@@ -99,7 +100,7 @@ for w in 'pnpm --dir packages/web run lint' 'pnpm --dir packages/web run test' '
          './gradlew -p java/app check' './gradlew -p java/app -q compileJava'; do
   printf '%s\n' "$out" | grep -qxF -- "$w" && ok || bad "e2e missing [$w] in [$out]"
 done
-eq e2e-count "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 10
+eq e2e-count "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 11
 # the quick list (java compile only, when opted in) maps too
 out=$(cd "$p" && OPEN_FACTORY_JAVA_QUICK=1 bash "$repo/scripts/factory-stack.sh" --list --no-rust --quick 2>/dev/null | al)
 printf '%s\n' "$out" | grep -qxF './gradlew -p java/app -q compileJava' && ok || bad "quick list compile"

@@ -35,7 +35,7 @@ need(m_as is not None and m_as.group(1).find("*[!A-Za-z0-9\\ .:/_-]*") >= 0 and 
 need("factory-allowlist.sh ${cargo:+" in lrun and "env -i" in lrun.split("bash scripts/factory-allowlist.sh")[0].rsplit("\n", 3)[-2], "factory-allowlist.sh must run with a minimal env")
 entries = re.findall(r'add "([^"]*)"', lrun)
 EXACT = {"cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace",
-         "cargo check --workspace", "$pm run $s", "ruff check .", "mypy .", "pytest", "gofmt -l .", "go vet ./...",
+         "cargo check --workspace", "$pm run $s", "ruff check .", "mypy .", "mypy", "pytest", "gofmt -l .", "go vet ./...",
          "go test ./...", "mvn -q verify", "./gradlew check", "gradle check"}  # same table as scripts/factory-run.sh
 need(len(entries) >= 10, "allowlist table looks truncated")
 need(set(entries) <= EXACT, f"allowlist entries outside the fixed table: {sorted(set(entries) - EXACT)}")

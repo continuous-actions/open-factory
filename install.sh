@@ -220,7 +220,7 @@ stack_bash=""; for b in /bin/bash /usr/bin/bash; do [ -x "$b" ] && { stack_bash=
 [ -n "$stack_bash" ] || case "${BASH:-}" in /*) stack_bash="$BASH";; esac
 stack_run() { # args for factory-stack.sh; runs in the target
   [ -n "$stack_bash" ] && [ -x /usr/bin/env ] || return 1
-  (cd "$dst" && /usr/bin/env -i PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin HOME="${HOME:-/}" LC_ALL=C "$stack_bash" "$src/scripts/factory-stack.sh" "$@")
+  (cd "$dst" && /usr/bin/env -i PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin HOME="${HOME:-/}" LC_ALL=C "$stack_bash" "$src/scripts/factory-stack.sh" --no-root "$@")
 }
 # any Cargo.toml in directories 0-3 levels deep (a Tauri app keeps src-tauri/Cargo.toml under a package.json root)
 has_cargo() { [ -n "$(find "$dst" -maxdepth 4 \( -name node_modules -o -name target -o -name .git \) -prune -o -name Cargo.toml -print 2>/dev/null | head -1)" ]; }

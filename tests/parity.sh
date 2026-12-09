@@ -24,12 +24,13 @@ fixture() { # name dir
     badjson) mkdir -p "$d/.claude" "$d/.codex"; printf '{ nope' > "$d/.claude/settings.json"; printf '{}' > "$d/.codex/hooks.json";;
     hookconf) mkdir -p "$d/.cursor" "$d/.gemini" "$d/.github/hooks"; printf '{}' > "$d/.cursor/hooks.json"; printf '{}' > "$d/.gemini/settings.json"; printf '{}' > "$d/.github/hooks/open-factory.json";;
     modhooks) mkdir -p "$d/.claude/hooks" "$d/.agents/hooks"; printf '#!/bin/sh\n' > "$d/.claude/hooks/secret-guard.sh"; printf '#!/bin/sh\n' > "$d/.agents/hooks/factory-guard.sh"; printf 'mine\n' > "$d/.agents/open-factory.md";;
+    barepy) printf '[project]\nname="x"\n' > "$d/pyproject.toml"; printf 'x = 1\n' > "$d/a.py";;
     gitignore) printf 'target\n.claude/settings.local.json\n' > "$d/.gitignore";;
   esac
 }
 tools=(claude codex cursor gemini copilot all auto "claude,codex" "copilot,codex")
 for ps in "${shells[@]}"; do
-for fx in ${PARITY_FIXTURES:-empty existing detected contracts atagents linked settings kitsettings arrayjson badjson hookconf modhooks gitignore}; do
+for fx in ${PARITY_FIXTURES:-empty existing detected contracts atagents linked settings kitsettings arrayjson badjson hookconf modhooks gitignore barepy}; do
   for tool in "${tools[@]}"; do
     a=$(mktemp -d); b=$(mktemp -d); name="$ps/$fx/$tool"
     fixture "$fx" "$a"; fixture "$fx" "$b"

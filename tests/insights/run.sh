@@ -439,5 +439,18 @@ n_e=$(grep -c '^ok ' <<<"$OUT"); f_e=$(grep -c '^FAIL' <<<"$OUT")
 n_ok=$((n_ok+n_e)); n_fail=$((n_fail+f_e))
 if [ "$RC" != 0 ]; then fail=1; fi
 
+# ---- outcome files (factory-outcomes.sh): counted by state, never as runs; junk ignored ----
+OD=$T/outc; mkdir -p "$OD"; cp "$M"/*.json "$OD"/
+printf '%s' '{"state":"merged","pr":1}' > "$OD/a.outcome.json"; printf '%s' '{"state":"merged"}' > "$OD/b.outcome.json"
+printf '%s' '{"state":"closed"}' > "$OD/c.outcome.json"; printf '%s' '{"state":"evil\u001b[31m"}' > "$OD/d.outcome.json"; printf 'junk' > "$OD/e.outcome.json"
+run --runs "$M" --json report; base_total=$(printf '%s' "$OUT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["runs"]["total"])')
+run --runs "$OD" --json report
+jt "outcomes counted by state" 'd["outcomes"]' "{'closed': 1, 'merged': 2, 'none': 0, 'open': 0}"
+jt "outcome files are not runs" 'd["runs"]["total"]' "$base_total"
+run --runs "$OD" report
+want "report prints the outcomes section" 'merged 2, closed 1, open 0, none 0'
+run --runs "$M" --json report
+jt "no outcome files, no outcomes key" '"outcomes" in d' "False"
+
 echo "---- $n_ok ok, $n_fail failed"
 exit "$fail"

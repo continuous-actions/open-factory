@@ -203,6 +203,28 @@ classify() {
     middleware.[jt]s|middleware.[jt]sx|middleware.[cm][jt]s|_middleware.[jt]s|_middleware.[jt]sx|proxy.[jt]s|proxy.[cm][jt]s) r 2 "request gate: web middleware runs before every matched request";;
     next.config.*) r 2 "request gate: Next.js config (headers, redirects, rewrites)";;
   esac
+  # T2: release and CI pipeline config outside .github/ (which is T3 above): it builds, signs and publishes artifacts and
+  # runs with CI secrets. Root and nested, any CI vendor. Go lint config can switch off security linters repo-wide.
+  case "/$lc" in
+    */.goreleaser.yml|*/.goreleaser.yaml|*/.goreleaser.*.yml|*/.goreleaser.*.yaml|*/goreleaser.yml|*/goreleaser.yaml) r 2 "release config: goreleaser builds, signs and publishes release artifacts";;
+    */.gitea/workflows/*|*/.forgejo/workflows/*|*/.gitlab/ci/*|*.gitlab-ci.yml|*.gitlab-ci.yaml|*/.woodpecker.yaml|*/cloudbuild.json|*/buildspec.yml|*/buildspec.yaml|\
+    */jenkinsfile|*/jenkinsfile.*|*/.gitlab-ci.yml|*/.gitlab-ci.yaml|*/.gitlab-ci/*|*/azure-pipelines.yml|*/azure-pipelines.yaml|*/azure-pipelines-*.yml|*/azure-pipelines-*.yaml|*/.azure-pipelines/*|*/.azuredevops/*|\
+    */.circleci/*|*/bitbucket-pipelines.yml|*/.travis.yml|*/.buildkite/*|*/.drone.yml|*/.woodpecker.yml|*/.woodpecker/*|*/appveyor.yml|*/.appveyor.yml|*/cloudbuild.yaml|*/cloudbuild.yml|*/.tekton/*) \
+      r 2 "CI pipeline config: runs with CI secrets and can publish or deploy";;
+    */.golangci.yml|*/.golangci.yaml|*/.golangci.toml|*/.golangci.json) r 2 "lint config: can disable security linters (gosec, errcheck) repo-wide";;
+  esac
+  # T2: native code linked into a Go build. .syso and .s always; C-family sources only when a go.mod sits in the file's
+  # directory or an ancestor (checked on disk, up to the repo root), so a plain C project is not flagged.
+  case "$lc" in
+    *.syso|*.s) r 2 "native code linked into the build";;
+    *.c|*.cc|*.cpp|*.m|*.h)
+      local d=$lc gm=0
+      while :; do
+        [ -f "${top:-.}/${d:+$d/}go.mod" ] && { gm=1; break; }
+        case "$d" in */*) d=${d%/*};; "") break;; *) d="";; esac
+      done
+      [ "$gm" = 1 ] && r 2 "native code linked into the build";;
+  esac
   # T2: sensitive build, release, API and config surface
   # shellcheck disable=SC2221,SC2222  # harmless overlap: */tsconfig*.json is covered by *config*.json, same arm and result; arms mirror pr-guard-paths.sh, so not reordered
   case "$lc" in
@@ -433,7 +455,7 @@ else
   resolve_aliases
   tmp=$(mktemp) || exit 1; trap 'rm -f "$tmp"' EXIT
   gdiff -M --raw -z >"$tmp" 2>/dev/null || fail_closed "git diff failed" "run git diff $(san "$base") by hand to see the error (corrupt or missing objects?)"
-  rs=(); chg_p=(); chg_st=(); chg_nm=(); seen=$'\001'
+  rs=(); chg_p=(); chg_st=(); chg_nm=(); seen=$'\001'   # rs: files whose changed lines get a content check (Rust, Go, go.mod)
   while IFS= read -r -d '' meta; do
     IFS= read -r -d '' p1 || fail_closed "malformed git output" "upgrade git, or run with --files-from and report the issue"
     [ "${meta#:}" != "$meta" ] || fail_closed "malformed git output" "upgrade git, or run with --files-from and report the issue"
@@ -447,7 +469,7 @@ else
     n=$((n+1))
     record "$p1" "$st" "$om" "$nm" "$p2"
     chg_p+=("$p1"); chg_st+=("$st"); chg_nm+=("$nm")
-    case "$(lower "$p1")" in *.rs) rs+=("$p1");; esac
+    case "$(lower "$p1")" in *.rs|*.go|go.mod|*/go.mod|go.work|*/go.work) rs+=("$p1");; esac
   done <"$tmp"
   # untracked, non-ignored files in the working tree (default mode only)
   ut=()
@@ -460,7 +482,7 @@ else
       record "$p1" A "" "$nm" ""
       chg_p+=("$p1"); chg_st+=(A); chg_nm+=("$nm")
       [ "$nm" = 100644 ] && ut+=("$p1")
-      case "$(lower "$p1")" in *.rs) [ "$nm" = 100644 ] && rs+=("$p1");; esac
+      case "$(lower "$p1")" in *.rs|*.go|go.mod|*/go.mod|go.work|*/go.work) [ "$nm" = 100644 ] && rs+=("$p1");; esac
     done <"$tmp"
   fi
   # content triggers (before the kit hint, which never lowers the tier)
@@ -476,6 +498,27 @@ else
     else
       d=$(GP=$p gdiff -U0 2>/dev/null)
     fi
+    case "/$(lower "$p")" in */vendor/*) continue;; esac   # vendored code: tiered by path (T2), never content-scanned
+    case "$(lower "$p")" in
+      *.go)
+        # Go native code and build-time code execution: go:generate runs commands, linkname and unsafe bypass the type
+        # system, cgo links C. unsafe.<Exported> or the "unsafe" import only, so a word like unsafety does not match.
+        # (strip the +/- first, so a pattern can match at the start of the changed line)
+        if printf '%s\n' "$d" | grep -aE '^[+-]([^+-]|$)' | sed 's/^.//' | grep -aqE '(//go:(generate|linkname)|#cgo[[:space:]]|import[[:space:]]+"C"|^[[:space:]]*"C"|(^|[^A-Za-z0-9_])C\.[A-Za-z_]|#include|"unsafe"|(^|[^A-Za-z0-9_])unsafe\.[A-Z])'; then
+          raise 2; add_reason "T2 $(san "$p"): go:generate, cgo, linkname or unsafe in changed lines"
+        fi
+        continue;;
+      go.mod|*/go.mod|go.work|*/go.work)
+        # a replace directive points a module at another source (a fork, a local path): name it for the reviewer
+        # (the "=>" line names the target, also inside a replace ( ... ) block; else the bare replace line)
+        rl=$(printf '%s\n' "$d" | grep -aE '^\+([^+]|$)' | sed 's/^+//' | grep -avE '^[[:space:]]*//' | grep -a '=>' | head -n 1)
+        [ -n "$rl" ] || rl=$(printf '%s\n' "$d" | grep -aE '^\+[[:space:]]*replace([[:space:]]|\(|$)' | sed 's/^+//' | grep -avE '^[[:space:]]*//' | head -n 1)
+        rl=$(printf '%s' "$rl" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        if [ -n "$rl" ]; then
+          raise 2; add_reason "T2 $(san "$p"): replace directive in changed lines: $(san "$rl")"
+        fi
+        continue;;
+    esac
     if printf '%s\n' "$d" | grep -aqE '^[+-]([^+-]|$).*((^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)|extern +"|#\[no_mangle\]|wasm_bindgen|proc_macro|#\[link)'; then
       raise 2; add_reason "T2 $(san "$p"): unsafe, FFI, wasm-bindgen export or proc-macro in changed lines"
     fi

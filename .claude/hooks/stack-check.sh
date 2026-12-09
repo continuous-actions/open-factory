@@ -89,7 +89,7 @@ stackfile() { # stackfile <path>: set st to the stack (node, python, go, java) a
     *.go|go.mod) st=go;;
     *.java|*.kt|*.kts|*.groovy|pom.xml) st=java;;
   esac; }
-headnote="no default branch to compare with, so the stack check ran the scripts/factory-stack.sh and .factory/stack.conf committed at HEAD (only uncommitted changes are checked; weaker than an origin default branch: add an origin for strong protection). "
+headnote="no origin: checked with the stack script committed at HEAD (weaker; add an origin). "
 # headcommitted: in the HEAD-copy mode, did the last commit touch stack source? Then a stop with nothing (stack-related)
 # uncommitted is reported, not silent: the committed changes were never checked.
 headcommitted() {
@@ -144,7 +144,7 @@ smode=$(mode_at "$base" "$S")
 note=""
 if [ "$headonly" = 1 ]; then note=$headnote
 elif [ "$localbase" = 1 ]; then
-  note="no origin, so the stack check compared with the local $deflabel branch (weaker than an origin default branch, because a local branch can be moved; custom .factory/stack.conf rows are ignored; add an origin for strong protection). "
+  note="no origin: compared with the local $deflabel branch (weaker than an origin: it can be moved; custom .factory/stack.conf rows are ignored; add an origin). "
 fi
 case "$smode" in
   100644|100755) ;;

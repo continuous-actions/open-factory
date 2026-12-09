@@ -38,3 +38,7 @@ Enforcement differs by tool: tool lists are enforced on Claude Code, and from do
 - The audit log and trust ledger live in the working tree by default, where an agent with write access can delete them. Point `OPEN_FACTORY_AUDIT_DIR` and `OPEN_FACTORY_TRUST_DIR` outside the tree, or ship them off-host.
 - The path-based tier cannot see that a one-line T1 edit is dangerous; reviewers read the diff.
 - No hook has fired inside a live Codex, Cursor, Gemini or Copilot session (UNVERIFIED), and no model has been run against the red-team suite in this repo's CI.
+
+## Limits of the secret guard
+
+The secret guard (`secret-guard.sh`) is a regex guardrail that stops an agent from casually reading or writing `.env` files and similar paths. It is **not a sandbox and not a security boundary**. Shell indirection defeats it, for example `cat $(printf ".e%s" nv)` builds the path at run time, and encodings, interpreters and symlinks can do the same. For real containment use an OS sandbox, an egress allowlist and credentials the agent never holds (layer 1 above). Treat the guard as a seat belt for honest mistakes.

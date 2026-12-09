@@ -15,7 +15,7 @@ active=$(printf '%s' "$in" | jq -r '.stop_hook_active // false')
 command -v cargo >/dev/null && cargo fmt --version >/dev/null 2>&1 || exit 0
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 [ -f Cargo.toml ] || exit 0
-fail() { echo "$1 failed:" >&2; case "$1" in "cargo test") printf '%s\n' "$2" | tail -n 40 >&2;; *) printf '%s\n' "$2" | head -30 >&2;; esac; exit 2; }
+fail() { echo "$1 failed:" >&2; case "$1" in "cargo test") printf '%s\n' "$2" | tail -n 20 >&2;; *) printf '%s\n' "$2" | head -20 >&2;; esac; exit 2; }
 top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 unset GIT_DIFF_OPTS
 proj=$PWD

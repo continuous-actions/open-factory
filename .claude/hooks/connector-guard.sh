@@ -15,7 +15,8 @@ tool=${name#mcp__}; tool=${tool#*__}                       # drop mcp__<server>_
 tok=$(printf '%s' "$tool" | sed -E 's/([a-z0-9])([A-Z])/\1_\2/g' | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n' '_')
 t="_${tok}_"
 has() { [[ "$t" == *"_$1_"* ]]; }
-strong="send publish unpublish delete remove trash destroy cancel share unshare invite deploy release merge submit approve spam push commit upload schedule refund payout transfer pay purchase order archive"
+strong="send publish unpublish delete remove trash destroy cancel share unshare invite deploy release merge submit approve spam push commit upload schedule refund payout transfer pay purchase order archive move restore execute"
+if has run && has action; then echo "Blocked: connector tool '$name' is a catch-all action runner that can release anything. A human allows it with OPEN_FACTORY_ALLOW_TOOLS=$name." >&2; exit 2; fi
 weak="reply forward post comment create update respond"
 for v in $strong; do
   if has "$v"; then

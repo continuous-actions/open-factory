@@ -49,6 +49,8 @@ For every tool except Claude Code the guard scripts and a wrapper are also copie
 
 Hook guards: enforced on Claude Code; hook configs for Codex, Cursor and Gemini CLI, and a secret guard for Copilot, are installed too but have not been seen firing in a live session (see [How it works](how-it-works.md#tool-support)). The hook guards need `jq`.
 
+**CI for your pull requests:** `--workflow` installs only the issue-to-PR job. To gate every pull request (agent or human) with the same checks, copy [docs/templates/factory-gate.yml](templates/factory-gate.yml) to `.github/workflows/factory-gate.yml`, add your toolchain and install steps, and commit it. It runs `scripts/factory-check.sh --require-checks` and prints the risk tier.
+
 **Windows (PowerShell):** `git clone https://github.com/continuous-actions/open-factory`, then `powershell -ExecutionPolicy Bypass -File .\open-factory\install.ps1 C:\path\to\your\project [-Tool claude,codex,cursor,gemini,copilot|all|auto]`. It does everything `install.sh` does (same files, contract linking, settings merge, per-tool hook guards, `scripts/factory-check.sh`, and the warning summary), and a parity test in CI diffs the two installers' results. The hooks run through Git Bash and use `jq`, so install Git for Windows and `winget install jqlang.jq` (needed for the Claude tool and for the Codex, Cursor, Gemini and Copilot hook guards).
 
 ## First run

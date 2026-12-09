@@ -59,7 +59,7 @@ jobs:
       matrix:
         ps: [pwsh, powershell]
         fixtures:
-          - "empty existing detected contracts"
+          - "empty existing detected contracts barepy"
           - "atagents linked settings kitsettings"
           - "arrayjson badjson hookconf modhooks gitignore"
     defaults:

@@ -8,6 +8,7 @@
 #   --quick          skip clippy and the slow stack checks (tests, mvn verify, gradle check); the skipped checks are printed
 #   --max-allow N    fail if the project holds more than N `factory:allow-panic` markers
 #   --require-checks exit 1 when no check actually ran, stack checks were skipped, or stack detection was incomplete (cap, skipped dirs, symlinked manifests) (default: print NOTHING CHECKED / WARNING and exit 0)
+#   --bootstrap      first install the root Node project's dependencies when node_modules is missing (lockfile respected; runs the packages' install scripts, so use it only on code you trust)
 #   --install-hook   write .git/hooks/pre-commit that runs `--staged --quick` (never overwrites an existing hook)
 # --changed and --staged scope only the panic scan; fmt and clippy always cover the whole workspace (use --quick to skip clippy).
 #   In CI, --changed needs history back to the base (fetch-depth: 0); on pushes to main use --changed HEAD^.
@@ -15,10 +16,10 @@
 # --check` and `cargo clippy -D warnings` (the workspace `[workspace.lints.clippy]` table is the real gate), printed only
 # when Rust files are in scope; for other stacks, the checks scripts/factory-stack.sh detects.
 set -u
-mode=all; quick=0; maxallow=""; base=""; reqchecks=0
+mode=all; quick=0; maxallow=""; base=""; reqchecks=0; bootstrap=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --staged) mode=staged;; --all) mode=all;; --quick) quick=1;; --require-checks) reqchecks=1;;
+    --staged) mode=staged;; --all) mode=all;; --quick) quick=1;; --require-checks) reqchecks=1;; --bootstrap) bootstrap=1;;
     --changed) mode=changed; case "${2:-}" in ''|-*) ;; *) base="$2"; shift;; esac;;
     --max-allow) maxallow="${2:-}"; case "$maxallow" in ''|*[!0-9]*) echo "--max-allow needs a number" >&2; exit 1;; esac; shift;;
     --install-hook)
@@ -94,6 +95,17 @@ if [ ! -f Cargo.toml ]; then
 fi
 nstack=0; qskip=${qskip:-}
 stk="$here/factory-stack.sh"
+if [ "$bootstrap" = 1 ] && [ -f package.json ] && [ ! -d node_modules ] && [ -f "$stk" ]; then
+  # the package manager the lockfile (then the packageManager field) names, never the first row of the stack list
+  if [ -f pnpm-lock.yaml ]; then bpm=pnpm; elif [ -f yarn.lock ]; then bpm=yarn; elif [ -f bun.lock ] || [ -f bun.lockb ]; then bpm=bun
+  elif [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then bpm=npm
+  else bpm=$(jq -r '(.packageManager // "npm") | split("@")[0]' package.json 2>/dev/null); case "$bpm" in pnpm|yarn|bun|npm) ;; *) bpm=npm;; esac; fi
+  echo "factory-check: --bootstrap: installing dependencies with $bpm (node_modules was missing)"
+  case "$bpm" in
+    pnpm|yarn|bun) { if [ -f pnpm-lock.yaml ] || [ -f yarn.lock ] || [ -f bun.lock ] || [ -f bun.lockb ]; then "$bpm" install --frozen-lockfile; else "$bpm" install; fi; } >&2 || echo "factory-check: WARNING $bpm install failed; the node checks below will fail" >&2;;
+    *) if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then npm ci >&2; else npm install >&2; fi || echo "factory-check: WARNING npm install failed; the node checks below will fail" >&2;;
+  esac
+fi
 if [ -f "$stk" ]; then
   stkargs="--no-rust"; [ "$quick" = 1 ] && stkargs="--no-rust --quick"
   # shellcheck disable=SC2086  # fixed flags, word splitting intended
@@ -133,6 +145,9 @@ if [ "$ran" = 0 ]; then
       echo "factory-check: HINT source files were found but no checks are configured. To add your own, run:"
       echo "  bash scripts/factory-stack.sh --init     # writes a commented .factory/stack.conf"
       echo "then add lines like:   test=npm test    or    lint=ruff check .    or    web-test=cd web && npm test"
+      if [ -f pyproject.toml ] || ls requirements*.txt >/dev/null 2>&1 || [ -f setup.py ]; then
+        echo "factory-check: HINT a Python project was found but no ruff, mypy or pytest is configured, so there is nothing for the gate to run. Add one (for example [tool.ruff] in pyproject.toml, or tests/ with pytest in your requirements), or add a line such as   test=python -m pytest"
+      fi
     fi
   fi
   [ "$reqchecks" = 1 ] && { echo "factory-check: FAILED (--require-checks)" >&2; reqfail=1; }

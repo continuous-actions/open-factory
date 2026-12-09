@@ -1187,6 +1187,14 @@ cgcase "non-connector tool ignored" Bash 0
 cgcase "camelCase send blocked" mcp__x__sendMessage 2
 cgcase "chat_postMessage blocked" mcp__x__chat_postMessage 2
 cgcase "push_files blocked" mcp__g__push_files 2
+cgcase "move_pages blocked" mcp__Notion__notion-move-pages 2
+cgcase "restore_pages blocked" mcp__Notion__notion-restore-pages 2
+cgcase "run_action blocked" mcp__x__run_action 2
+cgcase "execute_sql blocked" mcp__x__execute_sql 2
+cgcase "run_action allowed by name" mcp__x__run_action 0 OPEN_FACTORY_ALLOW_TOOLS=mcp__x__run_action
+cgcase "search still allowed" mcp__Notion__notion-search 0
+cgcase "list_restore_points read is allowed" mcp__x__list_restore_points 0
+cgcase "get_action_run read is allowed" mcp__x__get_action_run 0
 cgcase "create_event blocked" mcp__c__create_event 2
 cgcase "refund blocked" mcp__s__create_refund 2
 cgcase "draft_reply allowed" mcp__d__draft_reply 0

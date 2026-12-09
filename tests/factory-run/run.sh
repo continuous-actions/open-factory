@@ -626,5 +626,34 @@ run --usage-total "task" >/dev/null 2>&1; [ $? = 2 ]; check $? "usage-total refu
 [ "$(ls -A "$T/repo/.factory/runs" | sort | tr '\n' ' ')" = "$before" ] && [ ! -e "$T/cursor-agent.argv" ]; check $? "usage-total writes nothing and runs no tool"
 newrepo; out=$(run --usage-total 2>&1); [ $? = 0 ] && echo "$out" | grep -q "no run records"; check $? "usage-total with no records is fine"
 
+# --- kill switch and retry breaker
+newrepo; mkdir -p "$T/repo/.factory"; : > "$T/repo/.factory/STOP"
+out=$(run "x" --tool claude 2>&1); rc=$?
+[ $rc = 2 ] && echo "$out" | grep -q "kill switch" && [ ! -e "$T/claude.argv" ]; check $? "STOP file refuses a run"
+out=$(run "x" --tool claude --dry-run 2>&1); [ $? = 2 ]; check $? "STOP file refuses even a dry run"
+rm -f "$T/repo/.factory/STOP"; run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "run allowed once STOP is removed"
+newrepo; ( cd "$T/repo" && git worktree add -q -b lane "$T/lane" ) ; mkdir -p "$T/repo/.factory"; : > "$T/repo/.factory/STOP"
+( cd "$T/lane" && bash "$SCRIPT" "x" --tool claude --dry-run ) >/dev/null 2>&1; rc=$?; [ $rc = 2 ]; check $? "STOP in the main checkout stops a lane worktree"
+rm -rf "$T/lane"
+newrepo; mkdir -p "$T/repo/.factory/runs"
+mk() { echo "{\"id\":\"$1\",\"started\":\"2026-01-0$2T00:00:00Z\",\"outcome\":\"$3\"}" > "$T/repo/.factory/runs/$1.json"; }
+mk a 1 failed; mk b 2 timed_out; mk c 3 main_modified
+out=$(run "x" --tool claude 2>&1); rc=$?
+[ $rc = 2 ] && echo "$out" | grep -q "retry breaker" && [ ! -e "$T/claude.argv" ]; check $? "three failures in a row trip the breaker"
+run "x" --tool claude --dry-run --ignore-breaker >/dev/null 2>&1; check $? "--ignore-breaker overrides it"
+mk d 4 completed
+run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "a success resets the breaker"
+# files named against start order: only the sort by started makes the three latest a2 (completed) b..., so the run is allowed
+rm -f "$T"/repo/.factory/runs/*.json
+mk z1 1 failed; mk y2 2 completed; mk x3 3 failed; mk w4 4 interrupted; mk v5 5 plan_ready
+run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "interrupted and plan_ready are not counted (a completed run is still in the last three)"
+mk u6 6 failed; mk t7 7 failed
+out=$(run "x" --tool claude 2>&1); [ $? = 2 ] && echo "$out" | grep -q "retry breaker"; check $? "only the latest three finished runs count (older success ignored)"
+echo '{"id":"s8","started":"9999-01-01T00:00:00Z","outcome":"completed"}' > "$T/repo/.factory/runs/s8.json"
+out=$(run "x" --tool claude 2>&1); [ $? = 2 ] && echo "$out" | grep -q "retry breaker"; check $? "a forged future-dated success does not switch the breaker off"
+rm -f "$T/repo/.factory/runs/s8.json"
+echo 'not json' > "$T/repo/.factory/runs/z.json"; mk f 8 completed
+run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "garbage record is ignored, success resets"
+
 [ "$fail" = 0 ] && echo "factory-run tests passed" || echo "factory-run tests FAILED"
 exit "$fail"

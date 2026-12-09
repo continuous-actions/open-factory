@@ -29,7 +29,7 @@ while [ $# -gt 0 ]; do
   esac; shift
 done
 [ -n "$mode" ] || { echo "factory-stack: pass --list, --run or --init" >&2; exit 2; }
-if [ "$noroot" = 0 ] && [ "$(cd "$sdir/.." && pwd -P)" != "$(pwd -P)" ] && gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && [ "$gtop" != "$(pwd -P)" ] && case "$sdir/" in "$gtop"/*) true;; *) false;; esac; then
+if [ "$noroot" = 0 ] && [ "$(cd "$sdir/.." && pwd -P)" != "$(pwd -P)" ] && gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && gtop=$(cd "$gtop" 2>/dev/null && pwd -P) && [ -n "$gtop" ] && [ "$gtop" != "$(pwd -P)" ] && case "$sdir/" in "$gtop"/*) true;; *) false;; esac; then
   # a relative --config path was given from the original directory
   if [ "$confset" = 1 ]; then case "$conf" in /*) ;; *) conf="$origpwd/$conf";; esac; fi
   cd "$gtop" || { echo "factory-stack: cannot enter the repo root $gtop" >&2; exit 2; }
@@ -87,37 +87,44 @@ rust_test_registration() {
     p=${p#./}
     if [ "$k" = P ]; then cand="$p"; else cand="tests/$p.rs
 tests/$p/main.rs"; fi
-    while IFS= read -r f; do [ -f "$f" ] && [ ! -L "$f" ] && { work="$work$f"$'\n'; roots="$roots|$f"; }; done <<EOF3
+    while IFS= read -r f; do case "$f" in /*|..|../*|*/..|*/../*) continue;; esac; [ -f "$f" ] && [ ! -L "$f" ] && { work="$work$f"$'\n'; roots="$roots|$f"; }; done <<EOF3
 $cand
 EOF3
   done <<EOF4
 $reg
 EOF4
   local guard=0
-  while [ -n "$work" ] && [ "$guard" -lt 500 ]; do
+  # queue a candidate module file: no absolute or `..` paths (never leave the crate), only regular files, no duplicates
+  rust_queue() {
+    case "$1" in /*|..|../*|*/..|*/../*) return 0;; esac
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
+    case "$cov"$'\n'"$work" in *$'\n'"$1"$'\n'*) return 0;; esac
+    work="$work$1"$'\n'
+  }
+  while [ -n "$work" ] && [ "$guard" -lt 5000 ]; do
     guard=$((guard+1))
     w=${work%%$'\n'*}; work=${work#*$'\n'}
-    case "$cov" in *"|$w|"*) continue;; esac
-    cov="$cov|$w|"
+    case "$cov" in *$'\n'"$w"$'\n'*) continue;; esac
+    cov="$cov"$'\n'"$w"$'\n'
     # a target (crate root) or mod.rs resolves `mod x;` beside itself; any other module file inside a directory named after it
     case "|$roots|" in *"|$w|"*) dir=${w%/*};; *) case "$w" in */mod.rs) dir=${w%/*};; *) dir=${w%.rs};; esac;; esac
     while IFS= read -r m; do
       [ -n "$m" ] || continue
-      for cand in "$dir/$m.rs" "$dir/$m/mod.rs"; do [ -f "$cand" ] && [ ! -L "$cand" ] && work="$work$cand"$'\n'; done
+      for cand in "$dir/$m.rs" "$dir/$m/mod.rs"; do rust_queue "$cand"; done
     done <<EOF5
 $(grep -hoE '^[[:space:]]*(pub(\([a-z]+\))?[[:space:]]+)?mod[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*;' "$w" 2>/dev/null | sed -E 's/^[[:space:]]*(pub(\([a-z]+\))?[[:space:]]+)?mod[[:space:]]+//; s/[[:space:]]*;$//')
 EOF5
     while IFS= read -r m; do
       [ -n "$m" ] || continue
       cand="${w%/*}/$m"; cand=${cand#./}
-      [ -f "$cand" ] && [ ! -L "$cand" ] && work="$work$cand"$'\n'
+      rust_queue "$cand"
     done <<EOF6
 $(grep -hoE '#\[path[[:space:]]*=[[:space:]]*"[^"]+"\]' "$w" 2>/dev/null | sed -E 's/^#\[path[[:space:]]*=[[:space:]]*"//; s/"\]$//')
 EOF6
   done
   for f in tests/*.rs tests/*/main.rs; do
     [ -f "$f" ] || continue
-    case "$cov" in *"|$f|"*) continue;; esac
+    case "$cov" in *$'\n'"$f"$'\n'*) continue;; esac
     miss="$miss $f"
   done
   if [ -n "$miss" ]; then
@@ -349,8 +356,6 @@ if [ -f "$conf" ]; then
     n="${line%%=*}"; c="${line#*=}"
     n="${n%"${n##*[![:space:]]}"}"; c="${c#"${c%%[![:space:]]*}"}"
     case "$n" in ''|-*|*[!A-Za-z0-9_.:/@+-]*) echo "factory-stack: $conf:$ln: bad check name" >&2; exit 2;; esac
-    # --no-rust leaves the Rust rows to the caller (which runs cargo itself): an override of one must not come back as a custom row
-    if [ "$norust" = 1 ]; then case "$n" in rust-fmt|rust-clippy|rust-test|rust-test-registration) continue;; esac; fi
     case "$c" in *$'\t'*) echo "factory-stack: $conf:$ln: tabs are not allowed in a command" >&2; exit 2;; esac
     [ -n "$c" ] || { echo "factory-stack: $conf:$ln: empty command for '$n' (a check cannot be silently disabled)" >&2; exit 2; }
     # reserved option: python-venv=1 lets --run prefer the project's own .venv/venv tools (off by default: the repo controls that file)
@@ -363,6 +368,9 @@ if [ -f "$conf" ]; then
       case "$c" in 1|on|true|yes) javaquick=1;; 0|off|false|no) javaquick=0;; *) echo "factory-stack: $conf:$ln: java-quick must be 1 or 0" >&2; exit 2;; esac
       continue
     fi
+    # --no-rust leaves the Rust rows to the caller (which runs cargo itself) when there is a root Cargo.toml: an override of one must not come back
+    # as a custom row. Without a root Cargo.toml (nested crates) nobody else runs them, so the override stays a row. (After validation above.)
+    if [ "$norust" = 1 ] && [ -f Cargo.toml ]; then case "$n" in rust-fmt|rust-clippy|rust-test|rust-test-registration) continue;; esac; fi
     i=0; found=-1
     while [ "$i" -lt "${#nm[@]}" ]; do [ "${nm[$i]}" = "$n" ] && found=$i; i=$((i+1)); done
     if [ "$found" -ge 0 ]; then

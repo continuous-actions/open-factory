@@ -591,5 +591,22 @@ p=$(newproj mypyorder); printf '[tool.mypy]\nfiles = ["src"]\n' > "$p/pyproject.
 has mypy-order-ini "$(cd "$p" && stack --list | cut -f3)" "mypy . --exclude"
 rm "$p/mypy.ini"; printf '[mypy]\nstrict = true\n' > "$p/setup.cfg"; has mypy-order-pyproject "$(cd "$p" && stack --list | cut -f3)" "mypy --exclude"
 
+# R2 M1: a malformed rust-* line is still rejected under --no-rust, and factory-check fails (not green) on it
+kit "rs bad"; printf '[package]\nname="x"\n' > "$p/Cargo.toml"; mkdir -p "$p/.factory" "$p/src"; echo 'fn main() {}' > "$p/src/main.rs"
+printf 'rust-clippy=\n' > "$p/.factory/stack.conf"
+(cd "$p" && stack --list --no-rust >/dev/null 2>&1); eq norust-empty-rc $? 2
+printf 'rust-test=a\tb\n' > "$p/.factory/stack.conf"; (cd "$p" && stack --list --no-rust >/dev/null 2>&1); eq norust-tab-rc $? 2
+printf 'rust-test-registration=\n' > "$p/.factory/stack.conf"
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --quick 2>&1); eq check-badconf-rc $? 1; has check-badconf-msg "$out" "could not read its configuration"
+# R2 M2: nested crate only (no root Cargo.toml): a rust-* override stays a row under --no-rust
+p=$(newproj nested-rs); mkdir -p "$p/app" "$p/.factory"; printf '[package]\nname="x"\n' > "$p/app/Cargo.toml"; printf 'rust-test=cd app && cargo test\n' > "$p/.factory/stack.conf"
+eq nested-rust-override "$(cd "$p" && stack --list --no-rust | cut -f2)" "rust-test"
+# R2 M2: a rust-fmt override is honoured by factory-check
+kit "rs fmtov"; printf '[package]\nname="x"\n' > "$p/Cargo.toml"; mkdir -p "$p/.factory" "$p/src"; echo 'fn main() {}' > "$p/src/main.rs"; printf 'rust-fmt=echo FMT-OVERRIDE\n' > "$p/.factory/stack.conf"
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --quick 2>&1); has rust-fmt-override "$out" "FMT-OVERRIDE"
+# R2 L3: a [[test]] path that escapes the crate does not cover anything
+p=$(newproj rs-esc); printf '[package]\nname="x"\nautotests = false\n\n[[test]]\nname = "a"\npath = "../a.rs"\n' > "$p/Cargo.toml"; mkdir "$p/tests"; : > "$p/tests/lost.rs"; : > "$tmp/a.rs"
+out=$(cd "$p" && stack --check-rust-tests 2>&1); eq rs-escape-rc $? 1; has rs-escape-msg "$out" "tests/lost.rs"
+
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

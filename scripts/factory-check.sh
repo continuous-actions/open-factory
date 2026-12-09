@@ -45,24 +45,36 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # own copy of the kit is its own root); none found: the toplevel. If that directory has no Cargo.toml but one nearer to the start does (the kit sits above
 # a Rust project, as in examples/*), that Cargo.toml's directory is the root so the Rust gate still runs.
 herep=$(cd "$here/.." && pwd -P)
-if gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && [ "$gtop" != "$(pwd -P)" ]; then
+# gtop is normalised with pwd -P so it compares equal to the physical cwd (Git Bash returns C:/... from git but /c/... from pwd)
+if gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && gtop=$(cd "$gtop" 2>/dev/null && pwd -P) && [ -n "$gtop" ] && [ "$gtop" != "$(pwd -P)" ]; then
   stop=""; wd=$(pwd -P)
-  while :; do
-    if [ "$wd" = "$herep" ] || [ -f "$wd/scripts/factory-check.sh" ]; then stop=$wd; break; fi
-    [ "$wd" != "$gtop" ] && [ "$wd" != / ] && [ -n "$wd" ] || break
-    wd=${wd%/*}
-  done
-  [ -n "$stop" ] || stop=$gtop
-  if [ "$stop" != "$(pwd -P)" ] && [ ! -f "$stop/Cargo.toml" ]; then
-    wd=$(pwd -P)
-    while [ "$wd" != "$stop" ] && [ -n "$wd" ] && [ "$wd" != / ]; do
-      if [ -f "$wd/Cargo.toml" ]; then stop=$wd; break; fi
+  # only walk when the physical cwd is inside the toplevel; otherwise (symlinks, odd mounts) leave the directory alone
+  case "$wd/" in "$gtop"/*) walk=1;; *) walk=0;; esac
+  if [ "$walk" = 1 ]; then
+    while :; do
+      if [ "$wd" = "$herep" ] || [ -f "$wd/scripts/factory-check.sh" ]; then stop=$wd; break; fi
+      [ "$wd" != "$gtop" ] && [ "$wd" != / ] && [ -n "$wd" ] || break
       wd=${wd%/*}
     done
-  fi
-  if [ "$stop" != "$(pwd -P)" ]; then
-    cd "$stop" || { echo "factory-check: cannot enter the project root $stop" >&2; exit 1; }
-    echo "factory-check: running from the project root $stop"
+    [ -n "$stop" ] || stop=$gtop
+    # the kit sits above a Rust project (examples/*): use the nearest Cargo.toml's directory, but only when the stop directory has no stack of its own
+    if [ "$stop" != "$(pwd -P)" ] && [ ! -f "$stop/Cargo.toml" ]; then
+      own=0; for m in package.json pyproject.toml setup.py setup.cfg go.mod pom.xml build.gradle build.gradle.kts; do [ -f "$stop/$m" ] && own=1; done
+      if [ "$own" = 0 ]; then
+        wd=$(pwd -P)
+        while [ "$wd" != "$stop" ] && [ -n "$wd" ] && [ "$wd" != / ]; do
+          if [ -f "$wd/Cargo.toml" ]; then
+            echo "factory-check: WARNING scope narrowed to the nested crate $wd (the project root $stop has no stack of its own)" >&2
+            stop=$wd; break
+          fi
+          wd=${wd%/*}
+        done
+      fi
+    fi
+    if [ "$stop" != "$(pwd -P)" ]; then
+      cd "$stop" || { echo "factory-check: cannot enter the project root $stop" >&2; exit 1; }
+      echo "factory-check: running from the project root $stop"
+    fi
   fi
 fi
 hd=""
@@ -113,28 +125,30 @@ if [ -n "$rs" ]; then
 fi
 if [ -n "$maxallow" ] && [ "$markers" -gt "$maxallow" ]; then echo "FAIL: $markers allow-panic markers exceed --max-allow $maxallow" >&2; fail=1; fi
 
+# the Rust commands come from factory-stack.sh so .factory/stack.conf overrides (rust-fmt, rust-clippy, rust-test, rust-test-registration) are honoured.
+# The listing and its exit status are captured first (never through a pipeline): a configuration error must fail the gate, not drop a check.
+cfmt='cargo fmt --all -- --check'; cclip='cargo clippy --workspace --all-targets -- -D warnings'; ctest='cargo test --workspace'; rtr=""
+if [ -f Cargo.toml ] && [ -f "$here/factory-stack.sh" ]; then
+  rrows=$(bash "$here/factory-stack.sh" --list --no-root 2>/dev/null); rrc=$?
+  if [ "$rrc" != 0 ]; then
+    echo "FAIL: factory-stack.sh could not read its configuration (the Rust checks cannot be resolved)" >&2; fail=1; rrows=""
+  fi
+  x=$(printf '%s\n' "$rrows" | awk -F'\t' '$2=="rust-fmt"{print $3; exit}'); [ -z "$x" ] || cfmt=$x
+  x=$(printf '%s\n' "$rrows" | awk -F'\t' '$2=="rust-clippy"{print $3; exit}'); [ -z "$x" ] || cclip=$x
+  x=$(printf '%s\n' "$rrows" | awk -F'\t' '$2=="rust-test"{print $3; exit}'); [ -z "$x" ] || ctest=$x
+  rtr=$(printf '%s\n' "$rrows" | awk -F'\t' '$2=="rust-test-registration"{print $3; exit}')
+fi
 if [ -f Cargo.toml ] && command -v cargo >/dev/null && [ -n "$rsgate" ]; then
-  ran=1; echo "== cargo fmt"; cargo fmt --all -- --check >&2 || fail=1
+  ran=1; echo "== cargo fmt"; bash -c "$cfmt" </dev/null >&2 || fail=1
   if [ "$quick" = 0 ]; then
-    # the commands come from factory-stack.sh so a .factory/stack.conf override (rust-clippy=..., rust-test=...) is honoured
-    cclip='cargo clippy --workspace --all-targets -- -D warnings'; ctest='cargo test --workspace'
-    if [ -f "$here/factory-stack.sh" ]; then
-      rrows=$(bash "$here/factory-stack.sh" --list --no-root 2>/dev/null) || rrows=""
-      x=$(printf '%s\n' "$rrows" | awk -F'\t' '$2=="rust-clippy"{print $3; exit}'); [ -z "$x" ] || cclip=$x
-      x=$(printf '%s\n' "$rrows" | awk -F'\t' '$2=="rust-test"{print $3; exit}'); [ -z "$x" ] || ctest=$x
-    fi
     echo "== cargo clippy"; bash -c "$cclip" </dev/null >&2 || fail=1
     echo "== cargo test"; bash -c "$ctest" </dev/null >&2 || fail=1
   else qskip="rust-clippy, rust-test"; fi
 elif [ -f Cargo.toml ] && [ -n "$rsgate" ]; then echo "FAIL: Cargo.toml present but cargo is not installed, so fmt and clippy did not run" >&2; fail=1
 elif [ -f Cargo.toml ]; then echo "== cargo checks skipped (no Rust files in scope)"; fi
-# autotests = false: a tests/*.rs file no [[test]] target names is never compiled, so the gates above pass without running it. This check is cheap and
-# needs no cargo, so it runs whenever a Cargo.toml exists, whatever is in scope. The command comes from the stack list so a rust-test-registration=...
-# override in .factory/stack.conf (for example `true`) is honoured.
-if [ -f Cargo.toml ] && [ -f "$here/factory-stack.sh" ]; then
-  rtr=$(bash "$here/factory-stack.sh" --list --no-root 2>/dev/null | awk -F'\t' '$2=="rust-test-registration"{print $3; exit}')
-  if [ -n "$rtr" ]; then ran=1; echo "== rust test registration"; bash -c "$rtr" </dev/null >&2 || fail=1; fi
-fi
+# autotests = false: a tests/*.rs file no [[test]] target names is never compiled, so the gates above pass without running it. Cheap, needs no cargo,
+# so it runs whenever a Cargo.toml exists, whatever is in scope; a rust-test-registration=... override (for example `true`) is honoured.
+if [ -n "$rtr" ]; then ran=1; echo "== rust test registration"; bash -c "$rtr" </dev/null >&2 || fail=1; fi
 # The Rust gate is root-only; say loudly when a nested Cargo.toml is therefore not covered.
 if [ ! -f Cargo.toml ]; then
   find . -maxdepth 3 \( -name node_modules -o -name .git -o -name target -o -name vendor -o -name dist -o -name build -o -name .venv -o -name .factory \) -prune -o -type f -name Cargo.toml -print 2>/dev/null | sed 's#^\./##; s#/[^/]*$##' | LC_ALL=C sort -u | head -12 |

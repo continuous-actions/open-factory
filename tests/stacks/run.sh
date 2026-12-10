@@ -689,5 +689,21 @@ kit "toolmiss"; git -C "$p" init -q; echo 'lintx=nosuchtool-xyz' > /dev/null; mk
 cm base; echo x > "$p/n.txt"; cm next
 out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq toolmissing-rc $? 1; has toolmissing "$out" "tool-missing"
 
+# baseline hardening: custom names never excused; a full SHA resolves only as an object; a ref named like a SHA is refused
+kit "baseline-c"; git -C "$p" init -q; mkdir -p "$p/.factory"; echo 'my-lint=exit 1' > "$p/.factory/stack.conf"
+cm base; echo x > "$p/n.txt"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-custom-rc $? 1
+kit "baseline-sha"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+cm base; echo x > "$p/n.txt"; cm next
+sha=$(git -C "$p" rev-parse HEAD~1)
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref "$sha" 2>&1); eq baseline-sha-rc $? 0
+git -C "$p" tag "$(git -C "$p" rev-parse HEAD)" HEAD~1 2>/dev/null
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref "$(git -C "$p" rev-parse HEAD)" 2>&1); eq baseline-shaname-rc $? 1; has baseline-shaname "$out" "a ref has that name"
+# tracked .rs under node_modules is scanned; untracked is skipped
+kit "nm-rs"; git -C "$p" init -q; mkdir -p "$p/node_modules/x" "$p/node_modules/y"
+printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/node_modules/x/a.rs"; git -C "$p" add -f node_modules/x/a.rs; cm base
+printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/node_modules/y/b.rs"
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh 2>&1); has nm-tracked "$out" "node_modules/x/a.rs"; case "$out" in *node_modules/y/b.rs*) bad "untracked node_modules .rs scanned";; *) ok;; esac
+
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

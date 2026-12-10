@@ -29,7 +29,7 @@ priv_mkdir() {
   PRIV_RC=1
   (umask 077 && mkdir -- "$d") 2>/dev/null || return 1
   chmod 700 -- "$d" 2>/dev/null || true
-  if [ -L "$d" ] || [ ! -d "$d" ] || [ ! -O "$d" ]; then PRIV_RC=2; return 2; fi
+  if [ -L "$d" ] || [ ! -d "$d" ] || { [ ! -O "$d" ] && case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) false;; *) true;; esac; }; then PRIV_RC=2; return 2; fi
   PRIV_RC=0
   case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac
   mode=$(stat -c %a "$d" 2>/dev/null || stat -f %Lp "$d" 2>/dev/null) || mode=""
@@ -503,7 +503,7 @@ proc_start() { # best effort, same function for writer and checker: /proc start 
 lock_field() { [ -f "$LOCKD/$1" ] && [ ! -L "$LOCKD/$1" ] && head -n1 "$LOCKD/$1" 2>/dev/null; return 0; }
 LOCKD="$RUNS/.tree.lock"; HOSTN=$(hostname 2>/dev/null || echo unknown); _try=0; _loops=0
 while ! priv_mkdir "$LOCKD"; do
-  [ "$PRIV_RC" = 1 ] || die "cannot create the working-tree lock $LOCKD safely (not owned by you, or a symlink); this is not a held lock"
+  [ "$PRIV_RC" = 1 ] || { [ "$PRIV_RC" != 2 ] || [ -L "$LOCKD" ] || rmdir "$LOCKD" 2>/dev/null; die "cannot create the working-tree lock $LOCKD safely (not owned by you, or a symlink); this is not a held lock"; }
   _loops=$((_loops + 1)); [ "$_loops" -le 12 ] || die "cannot take the working-tree lock $LOCKD"
   [ ! -L "$LOCKD" ] || die "$LOCKD is a symlink; refusing"
   lp=$(lock_field pid); lh=$(lock_field host); lst=$(lock_field proc_start); stale=0

@@ -324,6 +324,15 @@ instq --tool claude,gemini "$T/dotsec"
 n=$(git -C "$T/dotsec" ls-files .claude/settings.json AGENTS.md .open-factory/manifest.json | wc -l | tr -d ' ')
 [ "$n" = 3 ] && ok "dotfile gitignore: kit committed alongside untouched secrets ($n/3)" || bad "dotfile gitignore: kit committed ($n/3; $(tail -2 "$T/dotsec.log"))"
 ! grep -q 'git add -f -- .*\.gemini [^/]' "$T/out" && ok "dotfile gitignore: force-add names files, not folders" || bad "dotfile gitignore: force-add names files, not folders"
+# force-add must not sweep .open-factory/: scan/ and audit.enabled stay out; bogus manifest paths are never listed
+mk scanig; echo '{"scripts":{"lint":"x"}}' > "$T/scanig/package.json"; printf '.*\n' > "$T/scanig/.gitignore"
+mkdir -p "$T/scanig/.open-factory/scan"; echo x > "$T/scanig/.open-factory/scan/r.json"; echo x > "$T/scanig/.open-factory/audit.enabled"
+printf '{\n  "kit": "open-factory",\n  "files": {\n    "evil/payload.txt": "abc",\n    "../x": "abc"\n  },\n  "links": []\n}\n' > "$T/scanig/.open-factory/manifest.json"
+instq --tool claude "$T/scanig"
+( cd "$T/scanig" && git config user.email t@t && git config user.name t && grep -E '^  (git add|git commit)' "$T/out" | sed 's/^  //' | while IFS= read -r c; do eval "$c" || exit 1; done ) >"$T/scanig.log" 2>&1
+[ -z "$(git -C "$T/scanig" ls-files .open-factory/scan .open-factory/audit.enabled)" ] && [ -n "$(git -C "$T/scanig" ls-files .open-factory/manifest.json)" ] && ok "force-add: manifest committed, scan/ and audit.enabled not swept in" || bad "force-add: scan/audit.enabled swept ($(tail -2 "$T/scanig.log"))"
+! grep -q 'evil/payload.txt\|\.\./x' "$T/out" && ok "force-add: invalid manifest entries are not listed" || bad "force-add: invalid manifest entries are not listed"
+grep -qxF '.open-factory/scan/' "$T/scanig/.gitignore" && ok "gitignore: installer ignores .open-factory/scan/" || bad "gitignore: installer ignores .open-factory/scan/"
 mk plainig; echo '{"scripts":{"lint":"x"}}' > "$T/plainig/package.json"; instq --tool claude "$T/plainig"
 { grep -q 'git add --' "$T/out" && ! grep -q 'git add -f --' "$T/out" && ! grep -q 'hides kit files' "$T/out"; } && ok "normal gitignore: plain git add, no warning" || bad "normal gitignore: plain git add, no warning"
 

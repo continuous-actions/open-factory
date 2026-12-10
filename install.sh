@@ -35,7 +35,7 @@ old_gitignore="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed
 # ignore lines the installer added, one per line; older manifests that say "created" (it made the whole file) own all five
 manifest_ignored() {
   [ -f "$old_manifest" ] || return 0
-  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split(".claude/settings.local.json|.open-factory/audit/|.open-factory/trust/|.factory/lanes/|.factory/runs/|__pycache__/|*.pyc|.gradle/|.env|.env.*|!.env.example|node_modules/|*.egg-info/|.venv/|/build/|/dist/|build/|dist/|/target/|target/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
+  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split(".claude/settings.local.json|.open-factory/audit/|.open-factory/trust/|.open-factory/scan/|.factory/lanes/|.factory/runs/|__pycache__/|*.pyc|.gradle/|.env|.env.*|!.env.example|node_modules/|*.egg-info/|.venv/|/build/|/dist/|build/|dist/|/target/|target/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
     /^  "ignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); if (l in k) print l}'
   if [ "$old_gitignore" = created ] && ! grep -q '"ignored"' "$old_manifest"; then printf '%s\n' .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/; fi
 }
@@ -470,7 +470,7 @@ else
     else stack_ign+=(/target/); fi
   fi
   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
-  for g in ${claude_ign[@]+"${claude_ign[@]}"} .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' ${stack_ign[@]+"${stack_ign[@]}"}; do
+  for g in ${claude_ign[@]+"${claude_ign[@]}"} .open-factory/audit/ .open-factory/trust/ .open-factory/scan/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' ${stack_ign[@]+"${stack_ign[@]}"}; do
     case "$g" in *$'\n'*|*$'\r'*) continue;; esac
     if ! has_line "$dst/.gitignore" "$g"; then
       if append_line "$dst/.gitignore" "$g"; then
@@ -675,8 +675,9 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   { cat "$inst_log.top"; echo .open-factory; [ "$gi_edited" = 1 ] && echo .gitignore; [ "$el_edited" = 1 ] && echo .eslintignore; [ "$pr_edited" = 1 ] && echo .prettierignore; [ -e "$dst/.factory/stack.conf" ] && echo .factory/stack.conf; true; } | grep . | LC_ALL=C sort -u > "$inst_log.top2" || true
   # Which kit paths does your .gitignore hide (for example a '.*' rule)? A plain `git add` refuses them. Only EXACT kit files that are
   # ignored get `git add -f`, never whole folders: a folder could also hold an ignored secret (.gemini/.env, .cursor/mcp.json).
-  { cat "$inst_log.top2"; grep -E '^[^ ]+$' "$inst_log.paths"
-    if [ -d "$dst/.open-factory" ]; then ( cd "$dst" && find .open-factory -type f ! -path '.open-factory/audit/*' ! -path '.open-factory/trust/*' 2>/dev/null ) || true; fi
+  { cat "$inst_log.top2"
+    grep -E '^[^ ]+$' "$inst_log.paths" | while IFS= read -r vp; do valid_rel "$vp" && printf '%s\n' "$vp"; done
+    echo .open-factory/manifest.json; echo .open-factory/risk-tiers.conf
   } | LC_ALL=C sort -u | while IFS= read -r p; do
     if [ -e "$dst/$p" ] || [ -L "$dst/$p" ]; then printf '%s\n' "$p"; fi
   done > "$inst_log.chk"
@@ -693,7 +694,7 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   done < "$inst_log.top2"
   rm -f "$inst_log.paths" "$inst_log.top" "$inst_log.top2" "$inst_log.chk" "$inst_log.ign"
   set +f
-  excl="$(printf '%q' ':(exclude)*.factory-new') $(printf '%q' ':(exclude)*.factory-backup') $(printf '%q' ':(exclude,glob)**/.env') $(printf '%q' ':(exclude,glob)**/.env.*') $(printf '%q' ':(exclude).claude/settings.local.json') $(printf '%q' ':(exclude).open-factory/audit') $(printf '%q' ':(exclude).open-factory/trust')"
+  excl="$(printf '%q' ':(exclude)*.factory-new') $(printf '%q' ':(exclude)*.factory-backup') $(printf '%q' ':(exclude,glob)**/.env') $(printf '%q' ':(exclude,glob)**/.env.*') $(printf '%q' ':(exclude).claude/settings.local.json') $(printf '%q' ':(exclude).open-factory/audit') $(printf '%q' ':(exclude).open-factory/trust') $(printf '%q' ':(exclude).open-factory/scan') $(printf '%q' ':(exclude).open-factory/audit.enabled')"
   if [ -n "$force_list" ]; then echo "WARNING: your .gitignore hides kit files, so a plain 'git add' skips or refuses them; the commands below use 'git add -f' for those exact files only (never whole folders)."; fi
   echo ""
   echo "+----------------------------------------------------------------------+"

@@ -102,7 +102,7 @@ if ($oldManifestText) {
   }
 }
 # the manifest is untrusted: only lines the installer can itself add are ever removed
-$knownIgnored = @('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example', 'node_modules/', '*.egg-info/', '.venv/', '/build/', '/dist/', 'build/', 'dist/', '/target/', 'target/')
+$knownIgnored = @('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.open-factory/scan/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example', 'node_modules/', '*.egg-info/', '.venv/', '/build/', '/dist/', 'build/', 'dist/', '/target/', 'target/')
 $knownEslintIgnored = @('scripts/factory-*', '.claude/', '.agents/', '.open-factory/', '.factory/lanes/', '.factory/runs/')
 $knownPrettierIgnored = @('scripts/factory-*', '.claude/', '.agents/', '.open-factory/', '.factory/')
 $oldPrettierIgnored = New-Object System.Collections.Generic.List[string](, [string[]]@($oldPrettierIgnored | Where-Object { $knownPrettierIgnored -ccontains $_ }))
@@ -684,7 +684,7 @@ if (Test-PlainWrite '.gitignore') {
     elseif (-not $have) { $stackIgn += '/target/' }
   }
   $claudeIgn = @(); if ($useClaude) { $claudeIgn = @('.claude/settings.local.json') }
-  foreach ($g in ($claudeIgn + @('.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') + $stackIgn)) {
+  foreach ($g in ($claudeIgn + @('.open-factory/audit/', '.open-factory/trust/', '.open-factory/scan/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') + $stackIgn)) {
     if ($g.Contains("`n") -or $g.Contains("`r")) { continue }
     try { $addedLine = Add-Line (Join-Path $dst '.gitignore') $g } catch { $warnings.Add(".gitignore: could not add $g"); continue }
     if ($addedLine) {
@@ -904,7 +904,7 @@ if ($inGit) {
   }
   $q = { param($x) "'" + ($x -replace "'", "''") + "'" }
   $kitPaths = @($top | Sort-Object -Unique -CaseSensitive | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) } | ForEach-Object { & $q $_ })
-  $exclP = @((& $q ':(exclude)*.factory-new'), (& $q ':(exclude)*.factory-backup'), (& $q ':(exclude,glob)**/.env'), (& $q ':(exclude,glob)**/.env.*'), (& $q ':(exclude).claude/settings.local.json'), (& $q ':(exclude).open-factory/audit'), (& $q ':(exclude).open-factory/trust'))
+  $exclP = @((& $q ':(exclude)*.factory-new'), (& $q ':(exclude)*.factory-backup'), (& $q ':(exclude,glob)**/.env'), (& $q ':(exclude,glob)**/.env.*'), (& $q ':(exclude).claude/settings.local.json'), (& $q ':(exclude).open-factory/audit'), (& $q ':(exclude).open-factory/trust'), (& $q ':(exclude).open-factory/scan'), (& $q ':(exclude).open-factory/audit.enabled'))
   # Exact kit FILES that .gitignore hides get 'git add -f' (never whole folders, which could also hold an ignored secret such as .gemini/.env).
   $forceFiles = @()
   $chkList = @()
@@ -915,9 +915,16 @@ if ($inGit) {
       if ($e2 -and (Test-ValidRel $e2) -and (Test-Path -LiteralPath (Join-Path $dst $e2) -PathType Leaf)) { $chkList += $e2 }
     }
   }
+  # top-level file entries (not folders) plus the manifest, .gitignore and stack.conf are checked too, as in install.sh
+  foreach ($t in @($top | Sort-Object -Unique -CaseSensitive) + @('.open-factory/manifest.json', '.open-factory/risk-tiers.conf', '.gitignore', '.factory/stack.conf')) {
+    if ($t -and (Test-Path -LiteralPath (Join-Path $dst $t) -PathType Leaf) -and ($chkList -cnotcontains $t)) { $chkList += $t }
+  }
   if ($chkList.Count -gt 0) {
     $ignOut = @($chkList | & git --no-pager -c core.fsmonitor=false -C $dst check-ignore --no-index --stdin 2>$null)
-    foreach ($ig in $ignOut) { if ($ig -and ($chkList -ccontains "$ig")) { $forceFiles += (& $q "$ig") } }
+    $ignSet = @()
+    foreach ($ig in $ignOut) { if ($ig -and ($chkList -ccontains "$ig")) { $forceFiles += (& $q "$ig"); $ignSet += "$ig" } }
+    # drop ignored entries from the plain add list (a plain git add refuses them)
+    $kitPaths = @($top | Sort-Object -Unique -CaseSensitive | Where-Object { ($ignSet -cnotcontains $_) -and (Test-Path -LiteralPath (Join-Path $dst $_)) } | ForEach-Object { & $q $_ })
   }
   Write-Host ''
   Write-Host '+----------------------------------------------------------------------+'

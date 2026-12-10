@@ -118,11 +118,11 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
 elif [ "$mode" != all ]; then echo "factory-check: --$mode needs a git repository" >&2; exit 1
 else files=$(find . \( -name node_modules -o -name vendor -o -name target -o -name dist -o -name .venv -o -name site-packages \) -prune -o -name '*.rs' -print | sed 's#^\./##'); fi
 # evals/tasks/*/hidden and */ref hold deliberately bad Rust (the eval reference answers and hidden tests): not production code
-# third-party trees are never the project's code (node_modules, .venv, site-packages anywhere); untracked vendor/dist/target are generated output.
-# TRACKED .rs under vendor/dist/target are the project's own source and are scanned.
-rs=$(printf '%s\n' "$files" | grep '\.rs$' | grep -Ev '^(.*/)?evals/tasks/[^/]+/(hidden|ref)/' | grep -Ev '(^|/)(node_modules|\.venv|site-packages)/' || true)
+# UNTRACKED .rs under node_modules, .venv, site-packages, vendor, dist or target are third-party/generated output and are skipped.
+# TRACKED .rs under those directories are the project's own source and are scanned.
+rs=$(printf '%s\n' "$files" | grep '\.rs$' | grep -Ev '^(.*/)?evals/tasks/[^/]+/(hidden|ref)/' || true)
 if git rev-parse --git-dir >/dev/null 2>&1; then
-  untr=$(git -c core.quotePath=false ls-files --others --exclude-standard -- . 2>/dev/null | grep -E '(^|/)(vendor|dist|target)/' || true)
+  untr=$(git -c core.quotePath=false ls-files --others --exclude-standard -- . 2>/dev/null | grep -E '(^|/)(vendor|dist|target|node_modules|\.venv|site-packages)/' || true)
   [ -z "$untr" ] || rs=$(printf '%s\n' "$rs" | grep -vxFf <(printf '%s\n' "$untr") || true)
 fi
 # Rust gate scope: Rust files, or a changed Cargo.toml / Cargo.lock (a dependency or [[test]] edit can break the build with no .rs change)
@@ -205,10 +205,10 @@ if [ -f "$stk" ]; then
     echo "== stacks ($nstack check(s))"
     ran=1
     # shellcheck disable=SC2086
-    sfn=$(mktemp "${TMPDIR:-/tmp}/factory-check-fail.XXXXXX") || sfn=""
+    sfd=$(mktemp -d "${TMPDIR:-/tmp}/factory-check-fail.XXXXXX") && sfn="$sfd/failed" || { sfd=""; sfn=""; }
     if [ -n "$sfn" ]; then
       bash "$stk" --run --no-root $stkargs ${only:+--only "$only"} --failed-file "$sfn" || { fail=1; while IFS= read -r sn; do [ -n "$sn" ] && mark "$sn"; done < "$sfn"; [ -s "$sfn" ] || mark stack-run; }
-      rm -f "$sfn"
+      rm -rf "$sfd"
     else bash "$stk" --run --no-root $stkargs ${only:+--only "$only"} || mark stack-run; fi
   fi
 else
@@ -241,10 +241,10 @@ elif [ "$fail" = 0 ] && [ "$stkmissing" = 0 ]; then echo "factory-check: ok"; fi
 [ "$reqfail" != 0 ] && case ",$fnames," in *",require-checks,"*) ;; *) fnames="${fnames:+$fnames,}require-checks";; esac
 [ -z "$fnfile" ] || printf '%s\n' "$fnames" | tr ',' '\n' > "$fnfile" 2>/dev/null
 # --baseline-ref: re-run only the failed checks at REF; excused only when every failed check is a formatting/lint-style check that also fails there
-excusable() { # whitelist: fmt/format/lint/ruff/prettier/eslint checks only; never tests, panic-scan, max-allow, compile/type checks, tool or config errors
-  case "$1" in
-    ''|*test*|*panic*|*max-allow*|*require*|*clippy*|*vet*|*mypy*|*typecheck*|*compile*|*missing*|*config*|*detection*|*stack-run*|*memory*|*docs*) return 1;;
-    *fmt*|*format*|*lint*|*ruff*|*prettier*|*eslint*) return 0;;
+excusable() { # exact allowlist of the builtin formatting/lint check names (sub-project suffix after the first ':' is ignored); custom stack.conf names are never excusable
+  local b=${1%%:*}
+  case "$b" in
+    rust-fmt|node-lint|node-format-check|python-ruff|go-fmt) return 0;;
   esac; return 1; }
 if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]; then
   bl=""; bw=""; bwt=""; blok=0; allx=1
@@ -255,17 +255,24 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
   else
     # resolve REF to one commit: ambiguous names (matching more than one of tag/remote/branch) are rejected, remotes preferred over local branches
     rev=""; nm_=0
+    if printf '%s' "$baseref" | grep -qE '^[0-9a-f]{40}([0-9a-f]{24})?$'; then
+      # a full object id resolves only as an object, never through ref-name lookup; refuse when a ref has that name
+      for pre in refs/tags refs/remotes refs/heads; do git rev-parse --verify -q "$pre/$baseref" >/dev/null 2>&1 && nm_=$((nm_+2)); done
+      if [ "$nm_" -gt 1 ]; then echo "factory-check: --baseline-ref: $baseref looks like a commit id but a ref has that name; refusing; failing as usual" >&2
+      elif git cat-file -e "$baseref^{commit}" 2>/dev/null; then rev=$baseref; fi
+    else
     for pre in refs/tags refs/remotes refs/heads; do git rev-parse --verify -q "$pre/$baseref^{commit}" >/dev/null 2>&1 && nm_=$((nm_+1)); done
     if [ "$nm_" -gt 1 ]; then echo "factory-check: --baseline-ref: $baseref is ambiguous (matches more than one of tag, remote, branch); pass a full ref or a SHA; failing as usual" >&2
     else
       for cand in "refs/remotes/$baseref" "refs/heads/$baseref" "$baseref"; do rev=$(git rev-parse --verify -q "$cand^{commit}" 2>/dev/null) && [ -n "$rev" ] && break; rev=""; done
+    fi
     fi
     if [ -z "$rev" ]; then [ "$nm_" -gt 1 ] || echo "factory-check: --baseline-ref: cannot resolve $baseref; failing as usual" >&2
     else
       bw=$(mktemp -d "${TMPDIR:-/tmp}/factory-baseline.XXXXXX") && bwt="$bw/tree" && bl="$bw/names"
       bcleanup() { [ -z "$bwt" ] || git worktree remove --force "$bwt" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1; [ -z "$bw" ] || rm -rf "$bw"; bw=""; bwt=""; }
       trap 'bcleanup' EXIT; trap 'bcleanup; exit 130' INT; trap 'bcleanup; exit 143' TERM
-      if [ -n "$bw" ] && git -c core.hooksPath=/dev/null worktree add --detach -q "$bwt" "$rev" >/dev/null 2>&1; then
+      if [ -n "$bw" ] && env -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE git -c core.hooksPath=/dev/null worktree add --detach -q "$bwt" "$rev" >/dev/null 2>&1; then
         # only node_modules is linked (a missing install must not fake a failure); Python envs are never linked
         [ -d "$PWD/node_modules" ] && [ ! -e "$bwt/node_modules" ] && ln -s "$PWD/node_modules" "$bwt/node_modules"
         subp=$(git rev-parse --show-prefix); bargs=""
@@ -278,11 +285,13 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
         [ -n "$maxallow" ] && bargs="$bargs --max-allow $maxallow"
         echo "== baseline: re-running the failed check(s) [$(printf '%s' "$fnames" | sed 's/,/, /g')] at $baseref ($(printf '%s' "$rev" | cut -c1-12))" >&2
         # shellcheck disable=SC2086
-        (cd "$bwt/${subp:-.}" && env -u PYTHONPATH -u NODE_PATH -u VIRTUAL_ENV -u PYTHONHOME UV_PROJECT_ENVIRONMENT="$bw/uv-env" bash "$here/factory-check.sh" $bargs --no-walk --only "$fnames" --failed-names-file "$bl") >"$bw/out" 2>"$bw/err"; brc=$?
+        (cd "$bwt/${subp:-.}" && env -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u PYTHONPATH -u NODE_PATH -u VIRTUAL_ENV -u PYTHONHOME UV_PROJECT_ENVIRONMENT="$bw/uv-env" bash "$here/factory-check.sh" $bargs --no-walk --only "$fnames" --failed-names-file "$bl") >"$bw/out" 2>"$bw/err"; brc=$?
         if [ -f "$bl" ]; then
           blok=1
           # every currently failed check must also be in the baseline's failed set
           for nmf in $(printf '%s' "$fnames" | tr ',' ' '); do grep -qxF -- "$nmf" "$bl" || blok=0; done
+          # and every check that failed at the baseline must itself be excusable (a missing tool or stack error there invalidates the excusal)
+          while IFS= read -r nmb; do [ -z "$nmb" ] || excusable "$nmb" || { blok=0; echo "factory-check: --baseline-ref: baseline could not run the check ($nmb failed there)" >&2; }; done < "$bl"
         fi
         if [ "$blok" = 1 ]; then
           echo "factory-check: baseline output at $baseref (tail):" >&2; { tail -n 15 "$bw/err"; } >&2

@@ -1414,7 +1414,7 @@ cat > "$R/scripts/factory-check.sh" <<'BSTUB'
 #!/usr/bin/env bash
 [ "${1:-}" = --help ] && { echo "usage: factory-check.sh [--baseline-ref REF]"; exit 0; }
 printf '%s\n' "$*" >> "${STUB_CHECK_LOG:-/dev/null}"
-case " $* " in *" --baseline-ref "*) echo "WARN: lint is pre-existing (also fails at base)"; exit 0 ;; esac
+case " $* " in *" --baseline-ref "*) echo "factory-check: WARNING PRE-EXISTING at base (abc): lint also fails at base"; echo "note: this is not pre-existing noise, just text"; exit 0 ;; esac
 exit 1
 BSTUB
 git -C "$R" add -A; git -C "$R" commit -qm stub

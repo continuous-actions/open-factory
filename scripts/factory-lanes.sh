@@ -68,7 +68,12 @@ priv_mkdir() {
 TMPF=$(mktemp "${TMPDIR:-/tmp}/factory-lanes.XXXXXX") || exit 1
 PRIV=""; RUNLOCK=""; GATEWT=""; GATEPG=""
 on_exit() {
-  [ -z "$GATEPG" ] || kill -s KILL -- "-$GATEPG" 2>/dev/null
+  if [ -n "$GATEPG" ]; then
+    kill -s TERM -- "-$GATEPG" 2>/dev/null; sleep 2; kill -s KILL -- "-$GATEPG" 2>/dev/null
+    # a killed baseline run may have left its scratch worktree behind
+    g worktree prune >/dev/null 2>&1
+    for _b in "${TMPDIR:-/tmp}"/factory-baseline.*; do [ -d "$_b" ] && [ -O "$_b" ] && [ ! -e "$_b/tree/.git" ] && rm -rf "$_b"; done 2>/dev/null
+  fi
   if [ -n "$GATEWT" ]; then g worktree remove --force "$GATEWT" >/dev/null 2>&1; g worktree prune >/dev/null 2>&1; fi
   rm -f "$TMPF" "$TMPF.top" "$TMPF.sub" "$TMPF.root" "$TMPF.subcnt" "$TMPF.subcnt.names" "$TMPF.units" "$TMPF.units2" "$TMPF.sorted" "$TMPF.kit" "$TMPF.scr"; [ -z "$PRIV" ] || rm -rf "${PRIV:?}"
   [ -z "$RUNLOCK" ] || { rm -f "$RUNLOCK/pid"; rmdir "$RUNLOCK" 2>/dev/null; }
@@ -942,7 +947,12 @@ gate_exec() {
   set +m
   wait "$GATEPG"; rc=$?
   # nothing the check started outlives it into the next lane's check
-  kill -s KILL -- "-$GATEPG" 2>/dev/null; GATEPG=""
+  if kill -0 -- "-$GATEPG" 2>/dev/null; then
+    kill -s TERM -- "-$GATEPG" 2>/dev/null
+    for _w in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$GATEPG" 2>/dev/null || break; sleep 0.2; done
+    kill -s KILL -- "-$GATEPG" 2>/dev/null
+  fi
+  GATEPG=""
   g worktree remove --force "$gt" >/dev/null 2>&1 || { rm -rf "${gt:?}"; g worktree prune >/dev/null 2>&1; }
   GATEWT=""
   return "$rc"
@@ -996,7 +1006,7 @@ gate_checks() { # lane base sha -> GATE_CHECK pass|fail|skipped|missing|moved|no
     python_gate_hint "$GATE_LOG" "$sha"
   elif [ "$GATE_CHECK" = pass ] && [ "${#GATE_BASEARG[@]}" -gt 0 ]; then
     # exit status 0 with --baseline-ref means every failing check also fails at the base: say so loudly
-    GATE_WARN=$(grep -i 'pre-existing' "$GATE_LOG" 2>/dev/null | head -n 5 | clean_text | sed 's/^/    | /')
+    GATE_WARN=$(grep '^factory-check: WARNING PRE-EXISTING at ' "$GATE_LOG" 2>/dev/null | head -n 5 | clean_text | sed 's/^/    | /')
     if [ -n "$GATE_WARN" ]; then
       GATE_WARN="  WARNING pre-existing failures (informational, read from the check log: it never affects the merge decision, which is the check's exit status; they also fail at the lane's base ${base:0:12}). Fix them on main:"$'\n'"$GATE_WARN"
       GATE_REPORT=$GATE_WARN

@@ -381,19 +381,23 @@ if (-not $WithRust -and -not (Test-AnyCargo $dst) -and (Test-Path -LiteralPath $
   # a manifest with no configured tools (a bare pyproject.toml, a package.json without scripts) is still not a Rust repo (same as install.sh)
   if (-not $skipRust) {
     $manifestNames = @('pyproject.toml', 'setup.py', 'setup.cfg', 'package.json', 'go.mod', 'pom.xml')
-    function Find-AnyManifest([string]$dir, [int]$depth = 0) {
-      foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue)) {
-        if ($manifestNames -ccontains $f.Name -or $f.Name -clike 'requirements*.txt' -or $f.Name -clike 'build.gradle*') { return $f.Name }
+    function Find-AnyManifest([string]$dir, [int]$depth = 0, [string]$rel = '') {
+      foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        if ($manifestNames -ccontains $f.Name -or $f.Name -clike 'requirements*.txt' -or $f.Name -clike 'build.gradle*') { return "$rel$($f.Name)" }
       }
       if ($depth -ge 2) { return $null }
-      foreach ($d in @(Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue)) {
+      foreach ($d in @(Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue | Sort-Object Name)) {
         if (@('node_modules', 'target', '.git', '.venv') -ccontains $d.Name -or ($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
-        $hit = Find-AnyManifest $d.FullName ($depth + 1)
+        $hit = Find-AnyManifest $d.FullName ($depth + 1) "$rel$($d.Name)/"
         if ($hit) { return $hit }
       }
       return $null
     }
-    $mf = Find-AnyManifest $dst
+    # name the real manifest: root files in a fixed order first, then the first nested one (shown by relative path)
+    $mf = $null
+    foreach ($m in 'pyproject.toml', 'setup.py', 'setup.cfg', 'package.json', 'go.mod', 'pom.xml', 'build.gradle', 'build.gradle.kts') { if (Test-Path -LiteralPath (Join-Path $dst $m) -PathType Leaf) { $mf = $m; break } }
+    if (-not $mf) { $rq = @(Get-ChildItem -LiteralPath $dst -File -Force -Filter 'requirements*.txt' -ErrorAction SilentlyContinue | Sort-Object Name); if ($rq.Count -gt 0) { $mf = $rq[0].Name } }
+    if (-not $mf) { $mf = Find-AnyManifest $dst }
     if ($mf) { $skipRust = $true; $otherStacks = $mf }
   }
 }

@@ -195,23 +195,41 @@ Hooks on the other tools run the same guard scripts through a small wrapper, but
 ### Prerequisites
 
 * An AI coding tool: Claude Code, Codex, Cursor, Gemini CLI or Copilot
-* `jq` (the hook guards on every tool and `scripts/factory-check.sh` need it)
-* `git`, plus `cargo` for Rust verification, and the `wasm32-unknown-unknown` target if you build for WASM (`rustup target add wasm32-unknown-unknown`)
+* `git`, and `bash` (on Windows, Git Bash from Git for Windows)
+* `jq`: the installer (for Claude Code), the hook guards on every tool and `scripts/factory-check.sh` need it. Without it the installer stops with a clear error. Install: `brew install jq` (macOS), `sudo apt install jq` (Debian/Ubuntu), `winget install jqlang.jq` or `choco install jq` (Windows; open a new terminal afterwards)
+* Your stack's toolchain on PATH, because the gate runs your own checks:
+  * Rust: `cargo`, and the `wasm32-unknown-unknown` target if you build for WASM (`rustup target add wasm32-unknown-unknown`)
+  * Java: a JDK (not only a JRE) and `mvn` or Gradle. The `java` on your PATH may be too old for your build: set `JAVA_HOME` to the right JDK (`export JAVA_HOME=/path/to/jdk-21`, check with `mvn -v`)
+  * Node, Python, Go: see [stacks](docs/stacks.md)
 * `gh` (optional), for opening pull requests and `land-pr`
+
+**Windows (Git Bash) notes**
+* `warning: LF will be replaced by CRLF` messages from git are normal. Silence them with `git config core.autocrlf false`, or per command with `git -c core.safecrlf=false ...`.
+* Use `install.ps1` from PowerShell, or `install.sh` from Git Bash; both produce the same files. `mkdir -m` modes are not honored on Windows file systems.
 
 ### Installation
 
-Pick **one** of these two methods (using both makes the hooks fire twice), then do step 3.
+Pick **one** of the two options (using both makes the hooks fire twice), then commit the result.
 
 **Option A: installer (any tool)**
-```sh
-git clone https://github.com/continuous-actions/open-factory
-./open-factory/install.sh --tool auto /path/to/your/rust-project
-```
+
+1. Clone and run it against your project:
+   ```sh
+   git clone https://github.com/continuous-actions/open-factory
+   ./open-factory/install.sh --tool auto /path/to/your/project
+   ```
+2. Read the short summary it prints. `--verbose` lists every file and shows the notes it hides by default (`.gitignore` lines added, linter and test-runner excludes, guard details).
+3. Run the commands in the boxed NEXT STEP at the end: commit the kit on your **default branch**, then push. If your `.gitignore` ignores dotfiles (`.*`), the box uses `git add -f` for the kit paths and says so.
+4. Follow [docs/first-run.md](docs/first-run.md) (first 5 minutes: check the gate, add your first test command).
+
+What to know:
 - `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects tools on your PATH or as existing folders (Copilot by an existing `.github/instructions/`) and falls back to `claude`; name the tool if you want to be sure.
 - Always installed: `AGENTS.md` (the contract) and `scripts/factory-check.sh` (a gate for CI or pre-commit). Claude Code also gets `.claude/skills` and `.claude/rules`; the other tools get `.agents/skills`, and Codex and Gemini also get `rules-src/`. Guard scripts and each tool's hook config install for the chosen tools.
-- It never overwrites your files. Conflicts are saved beside them as `*.factory-new`; an existing `.claude/settings.json` is merged (backup kept); an existing `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` gets a pointer to `.agents/open-factory.md`; every install, whichever tool you pick, appends secret and local-data lines to `.gitignore` (`.env`, `.env.*`, `.open-factory/audit/`, `.factory/lanes/`, `.factory/runs/`, `__pycache__/` and similar; `.claude/settings.local.json` for the Claude adapter; `node_modules/` for Node, `/target/` for Rust, anchored `/build/` and `/dist/`, `*.egg-info/` and `.venv/` for Python, skipping `/build/`, `/dist/` or `target/` when git tracks files there) and prints exactly which lines it added. If git already tracks files the kit ignores (a committed `node_modules/`, `target/` or `.pyc`), it prints a `git rm -r --cached` suggestion (fixed `:(glob)` pathspecs only, never file names) and changes nothing. `/target/` is added only for a `Cargo.toml` at the repo root, and an existing `target/` or `/target` line counts. The installer never rewrites or truncates a `.gitignore` you already have, and only lines it added are recorded and removed. If uninstall keeps a line because that folder still holds data (`node_modules/`, `.venv/`, `/build/` ...), it leaves a small stub `.open-factory/manifest.json` that records those lines, so a reinstall restores the same state (line order in `.gitignore` may differ) and a later `--uninstall` removes them once the folders are gone. Lane worktrees live in `.factory/lanes/` inside the repo, so vitest/jest need `exclude: ['.factory/**']` and `tsconfig.json` needs `"exclude": [".factory"]` while lanes exist (the installer prints this note for Node projects). For a legacy eslintrc project it also appends the kit paths, including `.factory/lanes/` and `.factory/runs/`, to `.eslintignore` (created if missing); a flat `eslint.config.*` project gets a note to add the ignores there instead. Both edits are recorded in the manifest and undone by `--uninstall`; it never writes either file through a symlink. With other whole-repo linters (eclint/editorconfig-checker, prettier, lint-staged, pre-commit) it prints one note with the kit paths to exclude and a per-tool hint, and appends the kit's files under `.claude/`, `.agents/`, `.open-factory/`, `.factory/` and `scripts/factory-*` to `.prettierignore` (when it exists or prettier is a dependency; recorded and undone like `.eslintignore`). Agent tool calls are secret-guarded (Claude Code natively; other tools via `.agents/hooks`, runtime unverified, see `adapters/README.md`); nothing blocks a human `git add -f .env && git commit`, and `--install-hook` runs panic/fmt/stack checks only, not a secret check. `--uninstall` warns if it leaves an existing `.env` or `.env.*` (not `.env.example`/`.sample`/`.template`) unignored.
-- It prints a WARNING if a guard could not be activated, and the list of files to commit.
+- It never overwrites your files. Conflicts are saved beside them as `*.factory-new`; an existing `.claude/settings.json` is merged (backup kept); an existing `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` gets a pointer to `.agents/open-factory.md`. It prints a WARNING if a guard could not be activated.
+- Non-Rust projects skip the Rust-only agents and rules (the summary names the manifest it found); `--with-rust` installs them.
+- Every install appends secret and local-data lines to `.gitignore` (`.env`, `.env.*`, `.open-factory/audit/`, `.factory/lanes/`, `.factory/runs/` and your stack's build folders) and never rewrites a `.gitignore` you have. Only the lines it added are recorded and removed by `--uninstall`. Details: [docs/quickstart.md](docs/quickstart.md).
+- Whole-repo linters: `.eslintignore` and `.prettierignore` get the kit paths when they apply (undone by `--uninstall`). For Apache RAT (`pom.xml`), eclint, flake8, ruff, lint-staged and pre-commit it prints the exact exclude to add (`--verbose`); your `pom.xml` is never edited.
+- Agent tool calls are secret-guarded (Claude Code natively; other tools via `.agents/hooks`, runtime unverified, see `adapters/README.md`); nothing blocks a human `git add -f .env && git commit`. `--uninstall` warns if it leaves an unignored `.env`.
 
 **Option B: Claude Code plugin**
 ```
@@ -219,7 +237,7 @@ git clone https://github.com/continuous-actions/open-factory
 /plugin install open-factory@open-factory
 ```
 
-**Step 3.** Review and commit the new files (`git status`), start your tool in the project (for example `claude`) and ask for something.
+**Then** review and commit the new files (`git status`), start your tool in the project (for example `claude`) and ask for something. [docs/first-run.md](docs/first-run.md) walks the first 5 minutes.
 
 The plugin is Claude Code only and provides the agents, skills and hooks (not `scripts/factory-check.sh`; its `pr-reviewer` has no shell, because Claude Code ignores hooks in a plugin agent). A plugin cannot ship `CLAUDE.md`, so it carries the contract as the `open-factory:contract` skill, which Claude loads for engineering tasks; plugin skills and agents are namespaced (`open-factory:pr-reviewer`). For path rules and the `.env` deny rules, use the installer or copy those files. With either method the hooks need `jq`.
 

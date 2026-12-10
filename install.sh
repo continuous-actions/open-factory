@@ -113,7 +113,7 @@ valid_rel() {
   case "$1" in
     AGENTS.md|CLAUDE.md|GEMINI.md|.agents/*|.claude/*|.codex/*|.cursor/*|.gemini/*|rules-src/*) ;;
     .github/instructions/*|.github/agents/*|.github/hooks/*|.github/workflows/factory.yml) ;;
-    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/factory-scan.sh|scripts/reviewer-trust.sh|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-demo.sh|scripts/factory-outcomes.sh|scripts/safe-merge.sh) ;;
+    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/factory-scan.sh|scripts/reviewer-trust.sh|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-demo.sh|scripts/factory-sandbox.sh|scripts/factory-outcomes.sh|scripts/safe-merge.sh) ;;
     *) return 1;;
   esac
   return 0
@@ -463,7 +463,7 @@ safe_exec scripts/pr-guard-paths.sh
 copy scripts/factory-memory.py scripts/factory-memory.py   # lessons store CLI (the learn skill and understand-plan call it)
 for s in factory-insights factory-skills factory-trace-eval; do copy "scripts/$s.py" "scripts/$s.py"; done   # optional maintenance tools: mine run records, lint skills, behavioral trace checks
 copy scripts/factory-ui-capture.mjs scripts/factory-ui-capture.mjs   # headless-browser screenshots for the ui-review skill
-for s in risk-tier audit-report audit-seal audit-export factory-scan reviewer-trust factory-stack factory-allowlist factory-docs factory-lanes factory-run factory-demo factory-outcomes safe-merge; do   # risk tiers (land-pr, audit-deliver); opt-in audit report and reviewer trust ledger
+for s in risk-tier audit-report audit-seal audit-export factory-scan reviewer-trust factory-stack factory-allowlist factory-docs factory-lanes factory-run factory-demo factory-sandbox factory-outcomes safe-merge; do   # risk tiers (land-pr, audit-deliver); opt-in audit report and reviewer trust ledger
   copy "scripts/$s.sh" "scripts/$s.sh"; safe_exec "scripts/$s.sh"
 done
 

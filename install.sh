@@ -194,7 +194,8 @@ if [ "$uninstall" = 1 ]; then
     tmp="$(mktemp)"; awk -v dropf="$gi_drop" 'BEGIN{while((getline x < dropf)>0) d[x]=1} {l=$0; sub(/\r$/,"",l)} !(l in d)' "$dst/.gitignore" > "$tmp"
     # the installer ended an unterminated last line to append after it: put the file back exactly as it was
     if [ "$old_gi_nonl" = true ] && [ -s "$tmp" ] && ! cmp -s "$tmp" "$dst/.gitignore"; then
-      n=$(wc -c < "$tmp"); if [ "$(tail -c2 "$tmp" | od -An -c | tr -d ' ')" = '\r\n' ]; then truncate -s $((n - 2)) "$tmp"; else truncate -s $((n - 1)) "$tmp"; fi
+      n=$(wc -c < "$tmp" | tr -d ' '); cut=1; [ "$(tail -c2 "$tmp" | od -An -c | tr -d ' ')" != '\r\n' ] || cut=2   # portable: no truncate (absent on macOS)
+      if head -c $((n - cut)) "$tmp" > "$tmp.t"; then mv "$tmp.t" "$tmp"; else rm -f "$tmp.t"; echo "install.sh: warning: could not restore the missing final newline of .gitignore; keeping the newline" >&2; fi
     fi
     cp "$tmp" "$dst/.gitignore"; rm -f "$tmp" "$gi_drop"
     [ -s "$dst/.gitignore" ] || [ "$old_gitignore" != created ] || { rm -f "$dst/.gitignore"; echo "removed empty .gitignore"; }

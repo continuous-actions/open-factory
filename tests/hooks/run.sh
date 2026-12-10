@@ -1710,7 +1710,7 @@ done
 t "denial message tells how to exclude" $S "$(sj 'grep -r foo .')" 2 "Exclude it.*rg -g.*git grep.*sandbox"
 for cmd in "grep -r --exclude='.env*' foo ." "grep -rn --exclude=.env* foo" "grep -r --exclude='.env*' --exclude-dir=app foo ." "grep -r --exclude-dir=app --exclude=.env foo ." "grep -r --exclude '.env*' foo ." \
            "grep -r --include='*.js' foo ." "grep -r --include=*.js foo" "rg -g '!.env*' foo" "rg --glob '!.env*' foo" "rg --glob='!.env*' foo" "rg --iglob '!.env*' foo" "rg -g '!*.env*' -g '!.env*' foo" "rg -g '*.js' foo" "rg -tjs foo" "rg -t js foo" \
-           "ag --ignore '.env*' foo" "ag --ignore=.env* foo" "ack --ignore-file=match:/^\.env/ foo" "git grep foo -- ':!.env*'" "git grep foo -- . ':(exclude).env*'" "git grep foo -- ':^.env*'" "git grep -n foo -- src"; do
+           "ag --ignore '.env*' foo" "ag --ignore=.env* foo" "ack --ignore-file=match:/^\.env/ foo" "git grep foo -- ':(exclude,glob)**/.env*'" "git grep foo -- . ':(exclude,glob)**/.env*'" "git grep -n foo -- src"; do
   t "excluded or filtered search allowed: $cmd" $S "$(sj "$cmd" "$sgd")" 0 ""
 done
 # the same exclusions with .env.local nested: app/.env.local needs its own exclusion
@@ -1739,6 +1739,28 @@ t 'NOT covered: node -e String.fromCharCode passes' $S "$(bj "node -e 'console.l
 t "search with .env as an explicit operand is still denied" $S "$(sj "grep -r --exclude='.env*' foo .env" "$sgd")" 2 "\.env"
 t "rg --glob .env (positive) still denied" $S "$(sj "rg --glob .env foo" "$sgd")" 2 "\.env"
 t "cat .env --exclude is still denied" $S "$(sj "cat .env --exclude=x" "$sgd")" 2 "\.env"
+# review fixes: redirects, globs, exclusion semantics, cd/-C, listing modes, operand stripping
+mkdir -p "$sgd/clean2"; echo x > "$sgd/clean2/f.txt"
+for cmd in 'grep -rn API_KEY 2>&1' 'grep -rn API_KEY >&2' 'grep -rn API_KEY 2>/dev/null' 'grep -rn API_KEY 2>&1 | head' 'grep -rn API_KEY &>/dev/null' 'grep -rn API_KEY >/tmp/o 2>&1' 'grep -rn TOKEN *' 'grep -rn TOKEN a*' 'rg TOKEN ap?' 'grep -r --exclude-dir=".env*" foo .' 'grep -r --exclude-dir=.env foo .' 'grep -r --exclude="*.min.js" --include="*.js" foo .' 'rg --files-with-matches foo' 'ag --ignore-dir=.env foo' 'git grep foo -- ":!.env*"' 'git grep foo -- ":(exclude).env*"' 'git grep foo -- ":(exclude,glob).env*"' 'git grep foo -- ":!app"' 'cd clean2 && cd .. && grep -r foo' '(cd clean; true); grep -r foo' 'git -C clean2 -C .. grep foo'; do
+  t "review fix denied: $cmd" $S "$(sj "$cmd")" 2 "recursive search.*\.env|\.env.*recursive search"
+done
+for cmd in 'grep -rn API_KEY 2>&1 src' 'grep -r foo src >&2' 'grep -r --exclude-dir=app --exclude=".env*" foo .' 'grep -r --exclude=.env --exclude=".env.*" foo .' 'grep -r --include="*.js" --exclude=".env*" foo .' 'grep -r --include="*.js" foo .' 'git grep foo -- ":(exclude,glob)**/.env*"' 'git grep foo -- ":(glob,exclude)**/.env*"' 'git grep foo -- ":!.env*" ":!app"' 'rg -g "!**/.env*" foo' 'ag --ignore ".env*" --ignore-dir=app foo' 'cd clean && grep -r foo' 'cd clean2 && rg foo .' 'git -C clean grep foo' 'git -C clean2 grep foo' 'grep -rn TOKEN clean*' 'grep -rn TOKEN src*' 'rg --files' 'rg --files -g "*.js"' 'ag -g foo' 'ack -f' 'ack -g foo' 'git ls-files' 'grep -r foo /tmp/nonexistent 2>&1' ; do
+  t "review fix allowed: $cmd" $S "$(sj "$cmd")" 0 ""
+done
+for cmd in 'grep -rn TOKEN .[a-z]*' 'grep -r --include="*.js" --exclude="*.min.js" --include=".env*" foo .' 'grep -r --noignore-dir=.env foo .'; do
+  t "review fix denied (word scan or search): $cmd" $S "$(sj "$cmd")" 2 "\.env"
+done
+t "non-glob pathspec :^**/.env* misses the top-level .env (needs a slash): denied" $S "$(sj "git grep foo -- ':^**/.env*'")" 2 "recursive search"
+t "plain pathspec :!.env* leaves nested app/.env.local: denied" $S "$(sj "git grep foo -- ':!.env*'")" 2 "env.local"
+t "pathspec :(exclude).env* leaves nested app/.env.local: denied" $S "$(sj "git grep foo -- ':(exclude).env*'")" 2 "env.local"
+t "pathspec denial suggests the glob form" $S "$(sj 'git grep foo -- ":!.env*"')" 2 "exclude,glob"
+# M4: the operand stripping must not hide real operands
+t "git log --exclude then cat< ssh key denied" $S "$(sj 'git log -1 --exclude=x;cat<~/.ssh/id_rsa')" 2 "id_rsa|ssh|secret|credential"
+t "tar --exclude= then .env denied" $S "$(sj 'tar -czf /tmp/o.tgz --exclude= .env; git status')" 2 "\.env"
+t "grep --exclude= (empty) leaves .env operand denied" $S "$(sj 'grep foo --exclude= .env')" 2 "\.env"
+t "tar --exclude=.env operand is not a search: denied" $S "$(sj 'tar czf o.tgz --exclude=.env src')" 2 "\.env"
+t "git grep exclusion operand still not a secret operand" $S "$(sj 'git grep foo -- ":!.env*" src')" 0 ""
+t "env wrapper search keeps stripping" $S "$(sj 'FOO=1 grep -r --exclude=.env* foo src')" 0 ""
 rm -rf "$sgd"
 
 # ---------------------------------------------------------------------- hygiene

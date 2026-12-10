@@ -2,7 +2,7 @@
 # Run a command inside an OS-level sandbox (bubblewrap or Docker): read-only system, the project directory the only writable
 # place, no home directory, no ~/.ssh ~/.aws ~/.config/gcloud, no docker socket, optionally no network.
 # Usage: scripts/factory-sandbox.sh [--engine auto|docker|bwrap] [--net none|default] [--env NAME]... [--guards ro|rw]
-#          [--image IMAGE] [--project DIR] [--no-mask-secrets] [--mask GLOB]... [--dry-run] -- CMD [ARG...]
+#          [--image IMAGE] [--project DIR] [--bin DIR]... [--no-mask-secrets] [--mask GLOB]... [--dry-run] -- CMD [ARG...]
 #   e.g. scripts/factory-sandbox.sh --net none -- bash scripts/factory-run.sh "fix the bug" --tool claude
 # --dry-run prints the exact engine command (shell-quoted) and runs nothing; it does not need the engine installed
 # when --engine is given. --env NAME passes that one host variable through (the environment is otherwise empty apart from
@@ -13,8 +13,8 @@
 # or a default picked from the project: node:22-slim for package.json, python:3.12-slim for pyproject.toml/requirements*.txt,
 # golang:1.23 for go.mod, maven:3-eclipse-temurin-21 for pom.xml, else ubuntu:24.04; it must contain the tools CMD needs).
 # Secret masking (default on): secret-looking files inside the project (.env and .env.* but not .env.example/.sample/.template,
-# *.pem, id_rsa*, .npmrc, .pypirc, .netrc, credentials*, files under .aws; depth <= 4, node_modules and .git skipped) are hidden by
-# binding /dev/null over them, so the agent reads an empty file. --no-mask-secrets turns that off; --mask GLOB adds a pattern
+# *.pem, id_rsa*, .pypirc, .netrc, the exact names credentials credentials.json credentials.db, files under .aws; .npmrc is not masked by default (use --mask .npmrc); depth <= 4, node_modules and .git skipped) are hidden by
+# binding an empty read-only file over them, so the agent reads an empty file. --no-mask-secrets turns that off; --mask GLOB adds a pattern
 # (a name glob such as '*.p12', or a path glob such as 'config/*.key'). --dry-run lists the masked paths. See docs/sandbox.md for what this does and does not protect.
 # Bash 3.2 compatible. Exit 2 on a usage error or when no engine is available; otherwise the command's own exit code.
 set -u
@@ -24,7 +24,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; }
 
 engine=auto; net=none; guards=ro; dry=0; image=${OPEN_FACTORY_SANDBOX_IMAGE:-}; proj=""
-envs=(); mask=1; masks=()
+envs=(); mask=1; masks=(); bins=(); maskf=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --engine) [ $# -ge 2 ] || die "--engine needs a value"; engine=$2; shift 2;;
@@ -33,6 +33,7 @@ while [ $# -gt 0 ]; do
     --image) [ $# -ge 2 ] || die "--image needs a value"; image=$2; shift 2;;
     --project) [ $# -ge 2 ] || die "--project needs a value"; proj=$2; shift 2;;
     --env) [ $# -ge 2 ] || die "--env needs a variable name"; envs+=("$2"); shift 2;;
+    --bin) [ $# -ge 2 ] || die "--bin needs a directory"; [ -d "$2" ] || die "--bin: not a directory: $2"; case "$2" in /*[[:space:]]*|/*:*|/*,*) die "--bin path must not contain spaces, colons or commas";; /*) ;; *) die "--bin needs an absolute path";; esac; bins+=("$2"); shift 2;;
     --no-mask-secrets) mask=0; shift;;
     --mask) [ $# -ge 2 ] || die "--mask needs a glob"; case "$2" in ''|*$'\n'*|/*|*..*) die "--mask takes a relative name or path glob inside the project, not '$2'";; esac; masks+=("$2"); shift 2;;
     --dry-run) dry=1; shift;;
@@ -86,7 +87,7 @@ mpaths=()
 if [ "$mask" = 1 ] || [ ${#masks[@]} -gt 0 ]; then
   fargs=()
   if [ "$mask" = 1 ]; then
-    fargs+=(-name .env -o -name '.env.*' -o -name '*.pem' -o -name 'id_rsa*' -o -name .npmrc -o -name .pypirc -o -name .netrc -o -name 'credentials*' -o -path '*/.aws/*')
+    fargs+=(-name .env -o -name '.env.*' -o -name '*.pem' -o -name 'id_rsa*' -o -name .pypirc -o -name .netrc -o -name credentials -o -name credentials.json -o -name credentials.db -o -path '*/.aws/*')
   fi
   for m in ${masks[@]+"${masks[@]}"}; do
     [ ${#fargs[@]} -gt 0 ] && fargs+=(-o)
@@ -147,10 +148,17 @@ if [ "$guards" = ro ]; then
     [ -e "$proj/$gd/hooks" ] || [ -L "$proj/$gd/hooks" ] || placeholders+=("$gd/hooks")
   done
 fi
+# mask file: an empty regular file (chmod 444), so reads give empty content (not EACCES like /dev/null as a char device can on some engines)
+maskfile=/dev/null
+if [ ${#mpaths[@]} -gt 0 ]; then
+  if [ "$dry" = 1 ]; then maskfile="${TMPDIR:-/tmp}/factory-sandbox-mask.DRYRUN"
+  else maskfile=$(mktemp "${TMPDIR:-/tmp}/factory-sandbox-mask.XXXXXX") || die "cannot create a temporary file"; chmod 444 "$maskfile"; trap 'rm -f "$maskfile"; rm -rf "${emptyd:-}"' EXIT; fi
+  case "$maskfile" in *[[:space:]]*|*:*|*,*) die "temporary file path must not contain spaces, colons or commas: $maskfile";; esac
+fi
 emptyd=""
 if [ ${#placeholders[@]} -gt 0 ]; then
   if [ "$dry" = 1 ]; then emptyd="${TMPDIR:-/tmp}/factory-sandbox-empty.DRYRUN"
-  else emptyd=$(mktemp -d "${TMPDIR:-/tmp}/factory-sandbox-empty.XXXXXX") || die "cannot create a temporary directory"; trap 'rm -rf "$emptyd"' EXIT; fi
+  else emptyd=$(mktemp -d "${TMPDIR:-/tmp}/factory-sandbox-empty.XXXXXX") || die "cannot create a temporary directory"; trap 'rm -f "$maskfile"; rm -rf "$emptyd"' EXIT; fi
   case "$emptyd" in *[[:space:]]*|*:*|*,*) die "temporary directory path must not contain spaces, colons or commas: $emptyd";; esac
 fi
 cmd=()
@@ -179,7 +187,9 @@ if [ "$engine" = bwrap ]; then
   cmd+=(--bind "$proj" "$proj")
   for g in ${gpaths[@]+"${gpaths[@]}"}; do cmd+=(--ro-bind "$proj/$g" "$proj/$g"); done
   for g in ${placeholders[@]+"${placeholders[@]}"}; do cmd+=(--ro-bind "$emptyd" "$proj/$g"); done
-  for g in ${mpaths[@]+"${mpaths[@]}"}; do cmd+=(--ro-bind /dev/null "$proj/$g"); done
+  for g in ${mpaths[@]+"${mpaths[@]}"}; do cmd+=(--ro-bind "$maskfile" "$proj/$g"); done
+  for b in ${bins[@]+"${bins[@]}"}; do cmd+=(--ro-bind "$b" "$b"); done
+  [ ${#bins[@]} -eq 0 ] || PATH="$(IFS=:; echo "${bins[*]}"):${PATH:-/usr/local/bin:/usr/bin:/bin}"   # inherited by bwrap
   cmd+=(--chdir "$proj" --setenv HOME "$home")
   cmd+=(-- "$@")
   passed=()
@@ -194,7 +204,9 @@ else
        -v "$proj:/work:rw" -w /work)
   for g in ${gpaths[@]+"${gpaths[@]}"}; do cmd+=(-v "$proj/$g:/work/$g:ro"); done
   for g in ${placeholders[@]+"${placeholders[@]}"}; do cmd+=(-v "$emptyd:/work/$g:ro"); done
-  for g in ${mpaths[@]+"${mpaths[@]}"}; do cmd+=(-v "/dev/null:/work/$g:ro"); done
+  for g in ${mpaths[@]+"${mpaths[@]}"}; do cmd+=(-v "$maskfile:/work/$g:ro"); done
+  for b in ${bins[@]+"${bins[@]}"}; do cmd+=(-v "$b:$b:ro"); done
+  [ ${#bins[@]} -eq 0 ] || cmd+=(-e "PATH=$(IFS=:; echo "${bins[*]}"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
   for e in ${envs[@]+"${envs[@]}"}; do [ -n "${!e+x}" ] && cmd+=(-e "$e"); done   # -e NAME copies the host value without printing it
   [ -t 0 ] && [ -t 1 ] && cmd+=(-t)
   cmd+=("$image" "$@")
@@ -202,7 +214,7 @@ fi
 
 if [ "$dry" = 1 ]; then
   printf '%q ' "${cmd[@]}"; printf '\n'
-  if [ ${#mpaths[@]} -gt 0 ]; then printf '# masked secret files (%s, bound to /dev/null):' "${#mpaths[@]}"; for g in "${mpaths[@]}"; do printf ' %q' "$g"; done; printf '\n'
+  if [ ${#mpaths[@]} -gt 0 ]; then printf '# masked secret files (%s, bound to an empty read-only file):' "${#mpaths[@]}"; for g in "${mpaths[@]}"; do printf ' %q' "$g"; done; printf '\n'
   elif [ "$mask" = 1 ]; then printf '# masked secret files: none found\n'; else printf '# secret masking off (--no-mask-secrets)\n'; fi
   if [ "$engine" = bwrap ]; then
     printf '# environment (values not shown): PATH HOME TERM LANG%s\n' "$(for e in ${passed[@]+"${passed[@]}"}; do printf ' %s' "$e"; done)"
@@ -227,6 +239,7 @@ if [ "$engine" = bwrap ]; then
     if [ ${#leftover[@]} -gt 0 ]; then
       [ "$reexec" = 1 ] && die "cannot clean the environment (still holds: ${leftover[*]})"
       uargs=(); for n in "${leftover[@]}"; do uargs+=(-u "$n"); done
+      rm -f "$maskfile" 2>/dev/null; [ -z "$emptyd" ] || rm -rf "$emptyd"; trap - EXIT
       exec env "${uargs[@]}" _FACTORY_SANDBOX_REEXEC=1 bash "$0" "${orig_args[@]}"
     fi
   fi

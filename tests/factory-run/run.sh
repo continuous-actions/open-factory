@@ -684,5 +684,64 @@ newrepo; echo "FILE BODY" > "$T/tfile2.md"
 ( cd "$T/repo" && bash "$SCRIPT" --dry-run --tool claude -- ../tfile2.md >/dev/null 2>&1 ); rc=$?; [ $rc = 0 ]; check $? "a task after -- that names a file is accepted as text"
 out=$( cd "$T/repo" && bash "$SCRIPT" --tool claude ../tfile2.md 2>&1 ); [ $? != 0 ] && echo "$out" | grep -q 'existing file'; check $? "the file-argument refusal still applies without --"
 
+# --- --sandbox (opt-in): wraps only the agent invocation with factory-sandbox.sh; refuses clearly when there is no engine
+newrepo
+out=$(run "do the thing" --tool claude --dry-run 2>&1); echo "$out" | grep -q '^sandbox:'; [ $? != 0 ]; check $? "sandbox is off by default (no sandbox line in a dry run)"
+out=$(run "do the thing" --tool claude --dry-run --sandbox 2>&1); rc=$?
+[ $rc = 0 ] && echo "$out" | grep -q '^sandbox:  ON' && echo "$out" | grep -q 'factory-sandbox.sh --net default --project .* -- claude -p'; check $? "dry-run --sandbox prints the wrapped command"
+out=$(OPEN_FACTORY_SANDBOX=1 run "do the thing" --tool claude --dry-run 2>&1); echo "$out" | grep -q '^sandbox:  ON'; check $? "OPEN_FACTORY_SANDBOX=1 enables the sandbox"
+out=$(ANTHROPIC_API_KEY=sk-secret-value run "do the thing" --tool claude --dry-run --sandbox 2>&1); echo "$out" | grep -q -- '--env ANTHROPIC_API_KEY' && ! echo "$out" | grep -q sk-secret-value; check $? "the API key is passed by name, never its value"
+# no engine: a real run refuses before creating a record or calling the tool
+mkdir -p "$T/noeng"; for f in /usr/bin/* /bin/*; do b=${f##*/}; case $b in bwrap|docker|claude) ;; *) ln -sf "$f" "$T/noeng/$b" 2>/dev/null;; esac; done
+ln -sf "$T/bin/claude" "$T/noeng/claude"
+out=$( cd "$T/repo" && PATH="$T/noeng" bash "$SCRIPT" "do it" --tool claude --sandbox 2>&1 ); rc=$?
+[ $rc = 2 ] && echo "$out" | grep -q 'no sandbox engine found' && [ ! -e "$T/claude.calls" ] && [ -z "$(ls "$T/repo/.factory/runs" 2>/dev/null)" ]; check $? "--sandbox with no engine refuses clearly and runs nothing"
+# stub engine: a fake bwrap on PATH; the sandbox script must run the tool through it, prompt on stdin
+newrepo
+cat > "$T/bin/bwrap" <<BW
+#!/usr/bin/env bash
+# the sandbox script clears the environment, so the stub dir is baked in
+export STUB_DIR=$T
+printf '%s\\n' "\$@" > "$T/bwrap.argv"
+while [ \$# -gt 0 ] && [ "\$1" != claude ]; do shift; done
+exec "\$@"
+BW
+chmod +x "$T/bin/bwrap"
+out=$(run "sandboxed task" --tool claude --sandbox 2>&1); rc=$?
+[ -s "$T/bwrap.argv" ] && grep -q 'sandboxed task' "$T/claude.stdin" 2>/dev/null ; check $? "--sandbox runs the tool through the engine with the prompt on stdin (stub bwrap, rc=$rc)"
+rm -f "$T/bin/bwrap"
+# H1: plan-first --sandbox, then --approve (without --sandbox) must run the write pass sandboxed too
+newrepo
+cat > "$T/bin/bwrap" <<BW
+#!/usr/bin/env bash
+export STUB_DIR=$T
+echo called >> "$T/bwrap.count"
+while [ \$# -gt 0 ] && [ "\$1" != claude ]; do shift; done
+exec "\$@"
+BW
+chmod +x "$T/bin/bwrap"; rm -f "$T/bwrap.count"
+out=$(run "plan then approve" --tool claude --plan-first --sandbox 2>&1); rc=$?
+pid=$(ls "$T/repo/.factory/runs"/*.json 2>/dev/null | grep -v '\.plan' | head -1); pid=${pid##*/}; pid=${pid%.json}
+[ "$(jq -r .sandbox "$T/repo/.factory/runs/$pid.json")" = true ] && echo "$out" | grep -q -- "--approve $pid --sandbox"; check $? "H1: plan record has sandbox:true and the approve hint carries --sandbox"
+n1=$(wc -l < "$T/bwrap.count" 2>/dev/null || echo 0)
+out=$(run --approve "$pid" 2>&1); rc=$?
+n2=$(wc -l < "$T/bwrap.count" 2>/dev/null || echo 0)
+[ "$n2" -gt "$n1" ] && [ "$(jq -r .sandbox "$T/repo/.factory/runs/$pid.json")" = true ]; check $? "H1: --approve of a sandboxed plan runs the write pass through the engine (rc=$rc, $n1 -> $n2 engine calls)"
+newrepo; out=$(run "plain plan" --tool claude --plan-first 2>&1)
+pid=$(ls "$T/repo/.factory/runs"/*.json | grep -v '\.plan' | head -1); pid=${pid##*/}; pid=${pid%.json}
+[ "$(jq -r .sandbox "$T/repo/.factory/runs/$pid.json")" = false ] && ! echo "$out" | grep -q -- "--approve $pid --sandbox"; check $? "H1: an unsandboxed plan records sandbox:false and no --sandbox hint"
+rm -f "$T/bin/bwrap"
+# L5: OPEN_FACTORY_SANDBOX values
+for v in on true 1; do out=$(OPEN_FACTORY_SANDBOX=$v run "x" --tool claude --dry-run 2>&1); echo "$out" | grep -q '^sandbox:  ON'; check $? "L5: OPEN_FACTORY_SANDBOX=$v enables"; done
+for v in off false 0 ""; do out=$(OPEN_FACTORY_SANDBOX=$v run "x" --tool claude --dry-run 2>&1); ! echo "$out" | grep -q '^sandbox:'; check $? "L5: OPEN_FACTORY_SANDBOX='$v' disables"; done
+out=$(OPEN_FACTORY_SANDBOX=maybe run "x" --tool claude --dry-run 2>&1); rc=$?
+[ $rc = 2 ] && echo "$out" | grep -q 'OPEN_FACTORY_SANDBOX'; check $? "L5: an unknown OPEN_FACTORY_SANDBOX value is refused"
+# L6: preflight warning and per-tool key names
+out=$( unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN; run "x" --tool claude --sandbox --dry-run 2>&1 )
+echo "$out" | grep -q 'ANTHROPIC_API_KEY is not set' ; check $? "L6: --sandbox warns when claude has no API key"
+out=$(OPENAI_API_KEY=sk-o run "x" --tool codex --sandbox --dry-run 2>&1); echo "$out" | grep -q -- '--env OPENAI_API_KEY' && ! echo "$out" | grep -q 'sk-o'; check $? "L6: codex gets OPENAI_API_KEY by name"
+out=$(GEMINI_API_KEY=gk run "x" --tool gemini --sandbox --dry-run 2>&1); echo "$out" | grep -q -- '--env GEMINI_API_KEY' && ! echo "$out" | grep -q 'gk$'; check $? "L6: gemini gets GEMINI_API_KEY by name"
+mkdir -p "$T/sbin"; out=$(run "x" --tool claude --sandbox-bin "$T/sbin" --dry-run 2>&1); echo "$out" | grep -q -- "--bin $T/sbin"; check $? "L6: --sandbox-bin passes --bin DIR to the sandbox"
+
 [ "$fail" = 0 ] && echo "factory-run tests passed" || echo "factory-run tests FAILED"
 exit "$fail"

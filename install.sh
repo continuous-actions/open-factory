@@ -57,6 +57,7 @@ old_hash() { [ -f "$old_manifest" ] || return 0; { tr -d '\r' < "$old_manifest" 
 manifest_files() { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^    "\([^"]*\)": "\([0-9a-f]*\)",\{0,1\}$/\1 \2/p'; return 0; }
 old_settings_mode="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^  "settings": "\([a-z]*\)",$/\1/p' | head -1; } || true)"
 old_gitignore="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^  "gitignore": \(.*\)$/\1/p' | head -1 | tr -d '",'; } || true)"   # created | appended | true (older installers) | false
+old_gi_nonl="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^  "gitignore_nonl": \(true\),\{0,1\}$/\1/p' | head -1; } || true)"   # true: your .gitignore had no final newline before the kit appended to it
 # ignore lines the installer added, one per line; older manifests that say "created" (it made the whole file) own all five
 manifest_ignored() {
   [ -f "$old_manifest" ] || return 0
@@ -190,7 +191,13 @@ if [ "$uninstall" = 1 ]; then
       fi
     done
     gi_keep="$(manifest_ignored | LC_ALL=C sort -u | grep -vxFf "$gi_drop" || true)"   # kit lines that stay because local data exists
-    tmp="$(mktemp)"; awk -v dropf="$gi_drop" 'BEGIN{while((getline x < dropf)>0) d[x]=1} {l=$0; sub(/\r$/,"",l)} !(l in d)' "$dst/.gitignore" > "$tmp"; cp "$tmp" "$dst/.gitignore"; rm -f "$tmp" "$gi_drop"
+    tmp="$(mktemp)"; awk -v dropf="$gi_drop" 'BEGIN{while((getline x < dropf)>0) d[x]=1} {l=$0; sub(/\r$/,"",l)} !(l in d)' "$dst/.gitignore" > "$tmp"
+    # the installer ended an unterminated last line to append after it: put the file back exactly as it was
+    if [ "$old_gi_nonl" = true ] && [ -s "$tmp" ] && ! cmp -s "$tmp" "$dst/.gitignore"; then
+      n=$(wc -c < "$tmp" | tr -d ' '); cut=1; [ "$(tail -c2 "$tmp" | od -An -c | tr -d ' ')" != '\r\n' ] || cut=2   # portable: no truncate (absent on macOS)
+      if head -c $((n - cut)) "$tmp" > "$tmp.t"; then mv "$tmp.t" "$tmp"; else rm -f "$tmp.t"; echo "install.sh: warning: could not restore the missing final newline of .gitignore; keeping the newline" >&2; fi
+    fi
+    cp "$tmp" "$dst/.gitignore"; rm -f "$tmp" "$gi_drop"
     [ -s "$dst/.gitignore" ] || [ "$old_gitignore" != created ] || { rm -f "$dst/.gitignore"; echo "removed empty .gitignore"; }
   fi
   gi_stub_state="$old_gitignore"; [ "$gi_stub_state" = true ] && gi_stub_state=appended
@@ -486,6 +493,8 @@ else
   gi_existed=0; [ -e "$dst/.gitignore" ] && gi_existed=1
   # an earlier install (or the stub an uninstall left) already recorded whether the kit made this file: that evidence wins
   case "$old_gitignore" in created) gi_state=created;; appended|true) gi_state=appended;; esac
+  gi_nonl=""; [ "$old_gi_nonl" != true ] || gi_nonl=true
+  if [ -s "$dst/.gitignore" ] && [ -f "$dst/.gitignore" ] && [ -n "$(tail -c1 "$dst/.gitignore")" ] && [ "$gi_state" != created ]; then gi_nonl=true; fi
   touch "$dst/.gitignore" || warn ".gitignore could not be written"
   claude_ign=(); has claude && claude_ign=(.claude/settings.local.json)
   # build artifacts of the detected stack, appended only when missing (a Python or Node project should not commit them);
@@ -651,7 +660,9 @@ if safe_write "$manifest"; then
     awk 'NR>1{printf ",\n"} {printf "    \"%s\": \"%s\"", $1, $2} END{if(NR)printf "\n"}' "$sorted_entries"
     printf '  },\n  "links": ['
     if [ -s "$sorted_links" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$sorted_links"; fi
-    printf '],\n  "gitignore": %s,\n  "ignored": [' "$([ -n "$gi_state" ] && echo "\"$gi_state\"" || echo false)"
+    printf '],\n'
+    [ "${gi_nonl:-}" != true ] || printf '  "gitignore_nonl": true,\n'
+    printf '  "gitignore": %s,\n  "ignored": [' "$([ -n "$gi_state" ] && echo "\"$gi_state\"" || echo false)"
     if [ -s "$sorted_ignored" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$sorted_ignored"; fi
     printf '],\n  "eslintignore": %s,\n  "eslintignored": [' "$([ -n "$el_state" ] && echo "\"$el_state\"" || echo false)"
     if [ -s "$sorted_eignored" ]; then printf '\n'; awk 'NR>1{printf ",\n"} {printf "    \"%s\"", $0} END{printf "\n  "}' "$sorted_eignored"; fi

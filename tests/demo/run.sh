@@ -113,5 +113,9 @@ else
 fi
 bash "$kit/scripts/factory-demo.sh" --live --tool codex >"$T/live-codex" 2>&1; rc=$?
 [ "$rc" = 2 ] && ok "live: unsupported --tool is refused" || bad "live: --tool codex (rc=$rc)"
+# live from an installed project (scripts copied without install.sh): clear message, not "hooks missing"
+mkdir -p "$T/inst/scripts"; cp "$kit/scripts/factory-demo.sh" "$T/inst/scripts/"
+bash "$T/inst/scripts/factory-demo.sh" --live >"$T/live-inst" 2>&1; rc=$?
+{ [ "$rc" != 0 ] && has "$T/live-inst" 'run --live from a checkout of the Open Factory repo \(it needs install.sh and the kit sources\); --project works in an installed repo' && ! has "$T/live-inst" 'hooks missing'; } && ok "live: from an installed project the error says to use a checkout, not 'hooks missing'" || bad "live: installed-project message (rc=$rc)"
 echo "demo tests: $pass passed, $fail failed"
 [ "$fail" = 0 ]

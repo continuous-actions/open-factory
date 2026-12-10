@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tool-neutral headless runner: caps, plan approval, wall-clock timeout and a run record.
 # Usage: scripts/factory-run.sh (TASK_TEXT | - | --task-file FILE) --tool claude|codex|gemini|cursor [--max-turns N] [--max-budget-usd N]
-#          [--timeout-min N] [--plan-first] [--approve ID [--plan-sha SHA]] [--dry-run] [--allow-high] [--ignore-breaker] [--allow-cmd 'EXACT COMMAND']...
+#          [--timeout-min N] [--plan-first] [--approve ID [--plan-sha SHA]] [--dry-run] [--allow-high] [--ignore-breaker] [--allow-cmd 'EXACT COMMAND']... [--sandbox]
 #        scripts/factory-run.sh --usage-total [--since YYYY-MM-DD]   (read-only totals over .factory/runs/*.json)
 # See docs/factory-run.md. Task text is data: it goes to the tool on stdin from a file, never into a command line,
 # a shell string or an eval. Needs bash, git and jq (Bash 3.2 compatible). Never merges, never pushes to main.
@@ -40,7 +40,8 @@ priv_mkdir() {
 }
 num_gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>b+0)}'; }
 
-DASHDASH=0; TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""; ALLOW_CMDS=(); USAGE_TOTAL=0; SINCE=""; IGNORE_BREAKER=0
+DASHDASH=0; TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""; ALLOW_CMDS=(); USAGE_TOTAL=0; SINCE=""; IGNORE_BREAKER=0; SANDBOX=0; SBX_BIN=""
+case "${OPEN_FACTORY_SANDBOX:-}" in 1|on|true) SANDBOX=1;; 0|off|false|"") ;; *) die "OPEN_FACTORY_SANDBOX='${OPEN_FACTORY_SANDBOX}' is not understood: use 1, on or true to enable, 0, off, false or empty to disable";; esac
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0;;
@@ -58,6 +59,8 @@ while [ $# -gt 0 ]; do
     --since) [ $# -ge 2 ] || die "--since needs a date YYYY-MM-DD"; SINCE=$2; shift 2;;
     --plan-first) PLAN_FIRST=1; shift;;
     --dry-run) DRY=1; shift;;
+    --sandbox) SANDBOX=1; shift;;
+    --sandbox-bin) [ $# -ge 2 ] || die "--sandbox-bin needs a directory"; [ -d "$2" ] || die "--sandbox-bin: not a directory: $2"; SBX_BIN=$(cd -P -- "$2" && pwd -P); SANDBOX=1; shift 2;;
     --allow-high) HIGH=1; shift;;
     --ignore-breaker) IGNORE_BREAKER=1; shift;;
     --) DASHDASH=1; shift; if [ $# -gt 0 ] && [ "$HAVE_TASK" = 0 ]; then TASK_ARG=$1; HAVE_TASK=1; shift; fi; [ $# -eq 0 ] || die "unexpected extra arguments";;
@@ -239,6 +242,8 @@ if [ -n "$APPROVE" ]; then
   [ "$HEAD_SHA" = "$S_HEAD" ] || die "HEAD moved since planning (planned $S_HEAD, now $HEAD_SHA); re-run --plan-first"
   PRIOR_USAGES=$(jq -c '.usage_passes // (if .usage then [.usage + {phase:"plan"}] else [] end)' "$TMP/rec.json")
   PLAN_OLD=$(jq -c '.plan' "$TMP/rec.json")
+  # the write-capable pass must run as sandboxed as the plan was requested to be
+  if [ "$(jq -r '.sandbox // false' "$TMP/rec.json")" = true ] && [ "$SANDBOX" = 0 ]; then SANDBOX=1; echo "factory-run: the plan was made with --sandbox; the approved run is sandboxed too" >&2; fi
 fi
 
 case "$TOOL" in claude|codex|gemini|cursor) ;; '') die "--tool claude|codex|gemini|cursor is required";; *) die "unknown tool: $TOOL (claude, codex, gemini or cursor)";; esac
@@ -422,6 +427,19 @@ quote() { local a o=""; for a in "$@"; do o="$o$(printf '%q' "$a") "; done; prin
   fi
 } > "$TMP/prompt.txt"
 
+SBX=""
+if [ "$SANDBOX" = 1 ]; then   # opt-in: only the agent tool runs inside the sandbox; the runner, its record and the audit log stay on the host
+  SBX="$(cd "$(dirname "$0")" && pwd)/factory-sandbox.sh"
+  [ -f "$SBX" ] || die "--sandbox needs scripts/factory-sandbox.sh beside the runner ($SBX not found)"
+  if [ "$DRY" = 0 ] && ! have bwrap && ! have docker; then die "--sandbox: no sandbox engine found: install bubblewrap (bwrap) or Docker, or run without --sandbox. See docs/sandbox.md"; fi
+  SBXARGS=(bash "$SBX" --net default --project "$ROOT")   # the model API needs the network
+  case "$TOOL" in codex) KEYVAR=OPENAI_API_KEY;; gemini) KEYVAR=GEMINI_API_KEY;; cursor) KEYVAR=CURSOR_API_KEY;; *) KEYVAR=ANTHROPIC_API_KEY;; esac
+  [ -z "${!KEYVAR:-}" ] || SBXARGS+=(--env "$KEYVAR")   # name only; the value never reaches a command line
+  [ -z "$SBX_BIN" ] || SBXARGS+=(--bin "$SBX_BIN")
+  if [ "$TOOL" = claude ] && [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
+    echo "factory-run: warning: --sandbox hides your home directory, so claude's stored login is not available inside it and ANTHROPIC_API_KEY is not set. Set ANTHROPIC_API_KEY (or CLAUDE_CODE_OAUTH_TOKEN) or the tool will fail to authenticate. 'claude' must also be on the sandbox PATH (a native install in ~/.local/bin is hidden: use --sandbox-bin DIR). See docs/sandbox.md" >&2
+  fi
+fi
 if [ "$DRY" = 1 ]; then
   echo "factory-run dry run (nothing executed)"
   echo "run id:   $ID"
@@ -432,6 +450,10 @@ if [ "$DRY" = 1 ]; then
   else echo "stdin:    prompt file with the task as data (not shown, never in the command)"; fi
   echo "record:   .factory/runs/$ID.json"
   echo "command:  $(quote "${CMD[@]}")"
+  if [ "$SANDBOX" = 1 ]; then
+    echo "sandbox:  ON (opt-in, experimental, unverified against a live engine); the tool runs as: $(quote "${SBXARGS[@]}" -- "${CMD[@]}")"
+    { have bwrap || have docker; } || echo "          no engine (bwrap or docker) found: a real run would refuse"
+  fi
   if [ "$TOOL" = claude ]; then
     echo "allowed tools (claude --allowedTools):"
     printf '%s' "$tools" | tr ',' '\n' | sed 's/^/  /'
@@ -446,6 +468,7 @@ if [ "$TOOL" = cursor ]; then
   [ "$(wc -c < "$TMP/prompt.txt" | tr -d ' ')" -le 100000 ] || die "cursor takes the prompt as a command-line argument; this task is over 100000 bytes, shorten it or use another tool"
   RUNCMD[${#RUNCMD[@]}-1]=$(cat "$TMP/prompt.txt")
 fi
+[ "$SANDBOX" = 0 ] || RUNCMD=("${SBXARGS[@]}" -- "${RUNCMD[@]}")
 if [ "$TOOL" = cursor ]; then
   echo "factory-run: warning: cursor does not enforce the turn or spend caps and has no sandbox here: the run pass uses --force, which runs commands without asking; only the wall-clock timeout ($MIN min) applies. Use a container or VM" >&2
 elif [ "$ENFORCED" != true ]; then
@@ -576,8 +599,8 @@ emit_record() {
   rec=$(jq -n --arg goal "$GOAL" --arg status "$STATUS" --arg blocked "$BLOCKED" --arg outcome "$OUTCOME" --arg id "$ID" --arg tool "$TOOL" \
     --arg branch "$BRANCH" --arg head "$HEAD_SHA" --arg start "$START" --arg end "$END" --argjson rc "$RC" --argjson turns "$TURNS" --arg usd "$USD" --argjson min "$MIN" \
     --argjson secs "$SECS" --argjson usage "$USAGE" --argjson usages "$USAGES" --arg docs "$DOCS" --arg phase "$PHASE" --argjson plan "$PLAN_JSON" \
-    --argjson hp "$HARNESS" --argjson timed "$TIMED" --argjson enforced "$ENFORCED" --argjson main "$MAINJSON" --argjson pid "$$" \
-    '{id:$id, runner_pid:$pid, goal:$goal, status:$status, outcome:$outcome, phase:$phase, tool:$tool, branch:$branch, head_sha:$head, started:$start,
+    --argjson sbx "$SANDBOX" --argjson hp "$HARNESS" --argjson timed "$TIMED" --argjson enforced "$ENFORCED" --argjson main "$MAINJSON" --argjson pid "$$" \
+    '{id:$id, runner_pid:$pid, sandbox:($sbx==1), goal:$goal, status:$status, outcome:$outcome, phase:$phase, tool:$tool, branch:$branch, head_sha:$head, started:$start,
       ended:(if $end=="" then null else $end end), exit_code:$rc, timed_out:($timed==1),
       caps:{max_turns:$turns, max_budget_usd:($usd|tonumber), timeout_min:$min, timeout_seconds:$secs, enforced:$enforced, timeout_enforced:true},
       main_sha_unchanged:$main.unchanged, default_branch_moved:$main.default_branch_moved, main_check:$main,
@@ -778,7 +801,7 @@ emit_record
 
 echo "factory-run: $OUTCOME (exit $RC) tool=$TOOL branch=$BRANCH record=.factory/runs/$ID.json"
 if [ "$OUTCOME" = plan_ready ]; then
-  echo "factory-run: plan in .factory/runs/$ID.plan.md (sha256 $P_SHA); approve with: scripts/factory-run.sh --approve $ID"
+  echo "factory-run: plan in .factory/runs/$ID.plan.md (sha256 $P_SHA); approve with: scripts/factory-run.sh --approve $ID$([ "$SANDBOX" = 1 ] && echo " --sandbox")"
   echo "factory-run: if you edit the plan first, approve with: --approve $ID --plan-sha <sha256 of the edited file>"
 fi
 [ "$MAIN_UNCH" != false ] || echo "factory-run: WARNING: default branch moved during the run: $BLOCKED" >&2

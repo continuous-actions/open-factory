@@ -25,6 +25,7 @@ The task is literal text (a positional argument is always literal, even if it ha
 | `--approve ID [--plan-sha SHA]` | run the approved plan (task, tool and caps come from the plan record); `--plan-sha` is needed only if you edited the plan, and must be the sha256 of the edited file |
 | `--usage-total [--since YYYY-MM-DD]` | no task: print token, cost and turn totals from the run records (see Cost visibility) |
 | `--dry-run` | print the command, run nothing |
+| `--sandbox` (or env `OPEN_FACTORY_SANDBOX=1`) | opt-in: run only the agent tool inside `scripts/factory-sandbox.sh` (see Sandbox below) |
 | `--ignore-breaker` | run even though the last 3 runs all failed (see Kill switch and retry breaker) |
 | `--allow-high` | permit caps above the hard maxima (200 turns, 50 USD, 480 minutes) |
 
@@ -100,3 +101,13 @@ Still read [unattended.md](unattended.md) on sandboxes and prompt injection: run
 - The `gh` entry is the single exact `Bash(gh pr create --draft --fill)` (no `--repo`, `--body-file` or other flags). `--allow-cmd` refuses a comma, since commas separate allow-list entries.
 - The lock takeover compares pid, host and process start time of the renamed stale lock with what was judged stale and restores it if they differ. Process start time prefers `/proc` on Linux, else `LC_ALL=C TZ=UTC ps`. `.factory` and `.factory/runs` are re-checked for symlinks before every write.
 - Without `timeout(1)` (stock macOS) a background kill timer bounds the stack script and `git ls-remote`.
+
+## Sandbox (opt-in)
+
+`--sandbox`, or `OPEN_FACTORY_SANDBOX=1`, wraps the agent invocation as `scripts/factory-sandbox.sh --net default --project <repo> [--env ANTHROPIC_API_KEY] -- <tool command>`. `--dry-run --sandbox` prints the wrapped command. It is **off by default**: the sandbox is experimental and unverified against a live engine here (stub-engine and dry-run tests only), and it needs bubblewrap or Docker. With neither installed, a real run refuses (exit 2, before any run record or tool call); it never falls back to running unsandboxed.
+
+Only the tool runs inside it. The runner, the run record and the audit log stay on the host, so audit logging keeps working. The sandbox keeps `.factory/runs` writable (the runner creates it on the host first) and mounts the protective children of `.factory` and `.open-factory` read-only, as [sandbox.md](sandbox.md) describes. Network is `default` because the model API is a network call; there is no home inside, so a `claude` sign-in kept in `~` is not visible: export `ANTHROPIC_API_KEY` (passed by name, its value is never on a command line). On bwrap the host's tools are mounted read-only; on Docker the image (`OPEN_FACTORY_SANDBOX_IMAGE`) must contain the tool.
+
+## Sandbox notes
+
+`--sandbox` (or `OPEN_FACTORY_SANDBOX=1|on|true`; `0|off|false`/empty is off; other values are refused) records `sandbox: true|false` in the run record. `--plan-first --sandbox` followed by `--approve ID` runs the write pass sandboxed as well, and the approve hint includes `--sandbox`. With `--sandbox` the runner warns when `claude` has no `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN`, passes `OPENAI_API_KEY` (codex) or `GEMINI_API_KEY` (gemini) by name, and `--sandbox-bin DIR` makes a bin directory (for example a native `claude` install) available inside. See [`sandbox.md`](sandbox.md).

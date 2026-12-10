@@ -23,7 +23,7 @@ bash tests/demo/run.sh                  # asserts the key lines, and that a miss
 
 `bash scripts/factory-demo.sh --live [--tool claude] [--task TEXT] [--dir DIR]` builds the same throwaway repo as the default demo, installs the kit, and then runs the **real** headless runner (`scripts/factory-run.sh`, capped at 20 turns, 2 USD and 15 minutes) with a small task (fix the `add` bug, by default). Nothing is scripted or faked: it needs the `claude` CLI on PATH and signed in. If `claude` is missing, or a one-line test call fails (not signed in, no quota), it exits 3 with a message and runs nothing. On a run it prints the runner output, the run record's outcome, cost, turns and tokens (the fields `docs/run-evidence.md` describes, as far as `claude -p --output-format json` reports them), the agent's final report, the commits and diff on the run branch, the gate result after the run, and the audit report, then writes `LIVE-RUN.md` in the demo directory (kept; its path is printed). It exits 0 only when the runner completed and the gate is green.
 
-**Verification status.** CI and `tests/demo/run.sh` exercise live mode only with a stub `claude` executable that emits plausible JSON; they prove the wiring (preflight, runner call, record parsing, file output, failure paths), not how a real model behaves or what the real CLI prints. To try it on your PC: install Claude Code, run `claude` once to sign in, then `bash scripts/factory-demo.sh --live` and read `LIVE-RUN.md`. It spends real tokens (at most the 2 USD cap, usually far less). Only `--tool claude` is supported.
+**Verification status.** CI and `tests/demo/run.sh` exercise live mode only with a stub `claude` executable that emits plausible JSON; they prove the wiring (preflight, runner call, record parsing, file output, failure paths), not how a real model behaves or what the real CLI prints. To try it on your PC: install Claude Code, run `claude` once to sign in, then `bash scripts/factory-demo.sh --live` and read `LIVE-RUN.md`. It spends real tokens (at most the 2 USD cap, usually far less). Only `--tool claude` is supported. `--live` must be run from a checkout of the Open Factory repo (it needs `install.sh` and the kit sources); in an installed project use `--project`.
 
 ## Recorded transcript
 
@@ -131,3 +131,13 @@ This demo uses a scripted stub, not a model. It proves the guards, gate, tiers a
 audit; it does not measure agent quality.
 ======================================================================================
 ```
+
+## Running the headless runner inside the sandbox
+
+`scripts/factory-run.sh` takes `--sandbox` (or `OPEN_FACTORY_SANDBOX=1`), opt-in and off by default:
+
+```sh
+ANTHROPIC_API_KEY=... bash scripts/factory-run.sh "your task" --tool claude --sandbox   # add --dry-run to see the wrapped command
+```
+
+It runs only the agent tool inside `scripts/factory-sandbox.sh` (network on, because the model API needs it); the runner and the audit log stay on the host, and `.factory/runs` stays writable. The sandbox has no home directory, so a `claude` sign-in stored in `~` is not visible: pass `ANTHROPIC_API_KEY`. `claude` must be installed where the sandbox can run it (bwrap mounts the host's tools read-only; for Docker use an image that contains it). With no bwrap or Docker, the run refuses. The sandbox is experimental and UNVERIFIED against a live engine here. The `--live` and `--project` demo modes do not run in the sandbox. See [factory-run.md](factory-run.md#sandbox-opt-in) and [sandbox.md](sandbox.md).

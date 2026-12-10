@@ -190,6 +190,64 @@ out=$(cd "$tmp/empty" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap 
 chk "missing project directory" 2 "not found"
 out=$(cd "$tmp/empty" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --project "$tmp/p" --dry-run -- true 2>&1); rc=$?
 chk "--project selects the directory" 0 "--chdir $tmp/p"
+# secret masking
+mp="$tmp/mp"; mkdir -p "$mp/src" "$mp/sub/deep/er/est" "$mp/node_modules/x" "$mp/.git" "$mp/.aws" "$mp/cfg"
+for f in .env .env.local .env.example .env.sample .env.template sub/.env.production sub/key.pem sub/id_rsa sub/id_rsa.pub .npmrc .pypirc .netrc \
+         credentials.json credentials.db src/credentials.py src/credentials_store.go .aws/config node_modules/x/.env .git/.env sub/deep/er/est/.env sub/deep/er/.env cfg/token.txt README.md; do : > "$mp/$f"; done
+runm() { out=$(cd "$mp" && HOME="$fh" PATH="${SBPATH:-/usr/bin:/bin}" "$BASH_BIN" "$S" "$@" 2>&1); rc=$?; }
+runm --engine bwrap --dry-run -- true
+chk "mask bwrap: default masks secret files with /dev/null" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.env " "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.env.local" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/.env.production" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/key.pem" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/id_rsa " "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/id_rsa.pub" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.pypirc" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.netrc" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/credentials.json" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.aws/config" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/deep/er/.env" "# masked secret files"
+chk "mask bwrap: examples, node_modules, .git, depth 5, README untouched" 0 "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.example" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.sample" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.template" "!node_modules/x/.env" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.git" "!est/.env" "!README.md" "!token.txt"
+runm --engine docker --dry-run -- true
+chk "mask docker: -v /tmp/factory-sandbox-mask.DRYRUN:/work/PATH:ro" 0 "-v /tmp/factory-sandbox-mask.DRYRUN:/work/.env:ro" "-v /tmp/factory-sandbox-mask.DRYRUN:/work/sub/key.pem:ro" "-v /tmp/factory-sandbox-mask.DRYRUN:/work/.aws/config:ro" "!/work/.env.example" "!/work/node_modules"
+runm --engine bwrap --dry-run -- true
+chk "M6: source files named credentials* and .npmrc are not masked; exact credentials.json/.db are" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/credentials.db" "!/tmp/factory-sandbox-mask.DRYRUN $mp/src/credentials.py" "!/tmp/factory-sandbox-mask.DRYRUN $mp/src/credentials_store.go" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.npmrc"
+runm --engine bwrap --mask .npmrc --dry-run -- true
+chk "M6: --mask .npmrc masks it on request" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.npmrc"
+runm --engine bwrap --dry-run -- true
+chk "L1: no /dev/null bound over project secrets" 0 "!--ro-bind /dev/null $mp/"
+# L1 real run with the fake engine: the mask is an empty, regular, 444 file that is gone afterwards
+mkdir -p "$tmp/fe"; cat > "$tmp/fe/bwrap" <<FE
+#!/usr/bin/env bash
+while [ \$# -gt 0 ]; do if [ "\$1" = --ro-bind ] && [ "\$3" = "$mp/.env" ]; then f=\$2; [ -f "\$f" ] && [ ! -L "\$f" ] && [ ! -s "\$f" ] && [ ! -w "\$f" -o "\$(id -u)" = 0 ] && echo "$tmp/maskpath=\$f" > "$tmp/maskseen" && echo "\$f" > "$tmp/maskseen"; fi; shift; done
+FE
+chmod +x "$tmp/fe/bwrap"; rm -f "$tmp/maskseen"
+out=$(cd "$mp" && HOME="$fh" PATH="$tmp/fe:/usr/bin:/bin" "$BASH_BIN" "$S" --engine bwrap -- true 2>&1); rc=$?
+mf=$(cat "$tmp/maskseen" 2>/dev/null)
+if [ "$rc" = 0 ] && [ -n "$mf" ] && [ ! -e "$mf" ]; then ok "L1: mask is an empty regular read-only file, removed on exit"; else bad "L1 mask file" "rc=$rc mf=$mf $out"; fi
+runm --engine bwrap --bin "$tmp/p" --dry-run -- true
+chk "L6: --bin DIR is bound read-only and put on PATH" 0 "--ro-bind $tmp/p $tmp/p"
+runm --engine bwrap --bin relative --dry-run -- true
+chk "L6: --bin needs an existing absolute directory" 2 "--bin"
+runm --engine bwrap --no-mask-secrets --dry-run -- true
+chk "mask: --no-mask-secrets disables it" 0 "!--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.env" "secret masking off"
+runm --engine bwrap --mask 'token.*' --mask 'cfg/*.txt' --dry-run -- true
+chk "mask: --mask adds a name glob and a path glob" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/cfg/token.txt" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.env "
+runm --engine bwrap --no-mask-secrets --mask 'token.*' --dry-run -- true
+chk "mask: --mask works with --no-mask-secrets and only masks that" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/cfg/token.txt" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env "
+runm --engine bwrap --mask /etc/passwd --dry-run -- true
+chk "mask: absolute --mask refused" 2 "relative"
+runm --engine bwrap --mask '../x' --dry-run -- true
+chk "mask: --mask with .. refused" 2 "relative"
+run --engine bwrap --dry-run -- true
+chk "mask: project without secrets says none" 0 "masked secret files: none found"
+sp="$tmp/sp dir"; mkdir -p "$sp"; : > "$sp/.env"
+out=$(cd "$sp" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine docker --dry-run -- true 2>&1); rc=$?
+chk "mask docker: a project path with a space is refused (existing rule)" 2 "spaces"
+mkdir -p "$mp/a b"; : > "$mp/a b/.env"
+runm --engine docker --dry-run -- true
+chk "mask docker: a secret under a path with a space is refused, not silently skipped" 2 "cannot mask"
+rm -rf "$mp/a b"
+# default image
+for pair in "package.json:node:22-slim" "pyproject.toml:python:3.12-slim" "requirements.txt:python:3.12-slim" "go.mod:golang:1.23" "pom.xml:maven:3-eclipse-temurin-21" "none:ubuntu:24.04"; do
+  fn=${pair%%:*}; im=${pair#*:}; ip="$tmp/img-$fn"; mkdir -p "$ip"; [ "$fn" = none ] || : > "$ip/$fn"
+  out=$(cd "$ip" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine docker --dry-run -- true 2>&1); rc=$?
+  chk "docker default image for $fn is $im" 0 "$im true"
+done
+out=$(cd "$tmp/img-package.json" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine docker --image my/img:3 --dry-run -- true 2>&1); rc=$?
+chk "docker: --image overrides the project default" 0 "my/img:3 true" "!node:22-slim"
+out=$(cd "$tmp/img-package.json" && OPEN_FACTORY_SANDBOX_IMAGE=env/img:4 HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine docker --dry-run -- true 2>&1); rc=$?
+chk "docker: env image overrides the project default" 0 "env/img:4 true"
 # hygiene
 bash -n "$S" && ok "syntax" || bad "syntax" "bash -n failed"
 head -1 "$S" | grep -q '^#!/usr/bin/env bash' && ok "shebang" || bad "shebang" "expected env bash"

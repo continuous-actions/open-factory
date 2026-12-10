@@ -34,6 +34,7 @@ while [ $# -gt 0 ]; do
 done
 die() { echo "factory-demo: $*" >&2; exit 1; }
 for t in git jq; do command -v "$t" >/dev/null 2>&1 || die "$t is required but not installed"; done
+[ "$mode" != live ] || [ -f "$kit/install.sh" ] || die "run --live from a checkout of the Open Factory repo (it needs install.sh and the kit sources); --project works in an installed repo"
 [ "$mode" = project ] || { [ -f "$kit/install.sh" ] && [ -f "$kit/.claude/hooks/secret-guard.sh" ]; } || die "run this from a complete Open Factory checkout (install.sh and .claude/hooks missing under $kit)"
 unset OPEN_FACTORY_KIT_MAINTENANCE   # an inherited escape would turn the secret guard off and fake the deny
 

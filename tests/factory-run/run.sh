@@ -234,10 +234,10 @@ newrepo; mkdir -p "$T/repo/.factory/runs"; ln -s "$T/victim" "$T/repo/.factory/r
 run "x" --tool claude >/dev/null 2>&1; [ $? = 2 ] && [ "$(cat "$T/victim")" = precious ]; check $? ".gitignore symlink refused"
 newrepo; run "x" --tool claude >/dev/null 2>&1; [ "$(cat "$T/repo/.factory/runs/.gitignore")" = '*' ] && [ -z "$(git -C "$T/repo" status --porcelain)" ]; check $? ".factory/runs/.gitignore written, tree stays clean"
 
-# a positional that names a file is literal text; --task-file reads it
+# a positional that names a file is refused with a --task-file hint (its body is never read or sent)
 newrepo; echo "SECRET FILE BODY" > "$T/repo/../tfile.md"
-( cd "$T" && mkdir -p repo && cd repo && bash "$SCRIPT" ../tfile.md --tool claude >/dev/null 2>&1 )
-grep -q 'tfile.md' "$T/claude.stdin" && ! grep -q 'SECRET FILE BODY' "$T/claude.stdin"; check $? "positional naming an existing file stays literal text"
+out=$( cd "$T" && mkdir -p repo && cd repo && bash "$SCRIPT" ../tfile.md --tool claude 2>&1 ); rc=$?
+[ "$rc" != 0 ] && [ ! -e "$T/claude.stdin" ] && ! echo "$out" | grep -q 'SECRET FILE BODY'; check $? "positional naming an existing file is refused, body never read"
 newrepo; ( cd "$T/repo" && bash "$SCRIPT" --task-file ../tfile.md --tool claude >/dev/null 2>&1 )
 grep -q 'SECRET FILE BODY' "$T/claude.stdin"; check $? "--task-file resolved relative to the caller's cwd"
 run --task-file "$T/nope.md" --tool claude >/dev/null 2>&1; [ $? = 2 ]; check $? "--task-file missing refused"
@@ -654,6 +654,22 @@ out=$(run "x" --tool claude 2>&1); [ $? = 2 ] && echo "$out" | grep -q "retry br
 rm -f "$T/repo/.factory/runs/s8.json"
 echo 'not json' > "$T/repo/.factory/runs/z.json"; mk f 8 completed
 run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "garbage record is ignored, success resets"
+
+# a task argument that is an existing file is refused with a --task-file hint
+newrepo; echo "do it" > "$T/task.md"
+out=$(run "$T/task.md" --tool claude --dry-run 2>&1); rc=$?
+[ "$rc" != 0 ] && echo "$out" | grep -q -- "did you mean --task-file"; check $? "task argument that is an existing file is refused with a hint"
+out=$(run --task-file "$T/task.md" --tool claude --dry-run 2>&1); check $? "--task-file with that file still works"
+
+# mkdir that rejects -m (Git Bash for Windows): the runner must not depend on it
+mkdir -p "$T/nom"
+cat > "$T/nom/mkdir" <<'SHIM'
+#!/usr/bin/env bash
+for a in "$@"; do case $a in -m|-m*) echo "mkdir: cannot change permissions" >&2; exit 1;; esac; done
+exec /bin/mkdir "$@"
+SHIM
+chmod +x "$T/nom/mkdir"
+newrepo; ( cd "$T/repo" && PATH="$T/nom:$PATH" bash "$SCRIPT" "do it" --tool claude ) >/dev/null 2>&1; check $? "runner works when mkdir rejects -m"
 
 [ "$fail" = 0 ] && echo "factory-run tests passed" || echo "factory-run tests FAILED"
 exit "$fail"

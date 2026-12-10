@@ -1697,6 +1697,50 @@ printf '{"env":{"OPEN_FACTORY_STRICT_SHELL":"0"}}' > "$sp2/.claude/settings.json
 PROJ="$sp2" t "settings.json env 0 leaves strict mode off" $S "$(bj 'cat $(ls)')" 0
 rm -rf "$sp2"
 
+
+# ------------------------------------------------- recursive search over a present secret file
+sgd=$(mktemp -d "${TMPDIR:-/tmp}/sgsearch.XXXXXX"); mkdir -p "$sgd/src" "$sgd/app" "$sgd/clean/src" "$sgd/ex" "$sgd/node_modules/x" "$sgd/deep/a/b/c"
+: > "$sgd/.env"; : > "$sgd/app/.env.local"; : > "$sgd/ex/.env.example"; : > "$sgd/ex/.env.sample"; : > "$sgd/node_modules/x/.env"; : > "$sgd/deep/a/b/c/.env"
+echo 'x' > "$sgd/src/a.js"; echo 'x' > "$sgd/clean/src/b.js"
+sj() { jq -cn --arg c "$1" --arg d "${2:-$sgd}" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}'; }
+for cmd in 'grep -r foo .' 'grep -rn foo' 'grep -R foo' 'grep -rin foo .' 'grep --recursive foo' 'grep -r foo app' 'rg foo' 'rg foo .' 'rg --hidden foo' 'ag foo' 'ack foo' 'git grep foo' 'git grep -n foo .' \
+           'sudo grep -rn foo' 'timeout 5 grep -r foo .' 'FOO=1 grep -r foo .' 'egrep -r "a b" .' "grep -r 'a b' ." 'grep -r foo . > /tmp/o.txt' 'grep -r foo "$D"' 'grep -r -e foo -e bar' 'cd x && grep -r foo . | head' 'true; rg foo'; do
+  t "recursive search with a secret present denied: $cmd" $S "$(sj "$cmd")" 2 "recursive search.*\.env|\.env.*recursive search"
+done
+t "denial message tells how to exclude" $S "$(sj 'grep -r foo .')" 2 "Exclude it.*rg -g.*git grep.*sandbox"
+for cmd in "grep -r --exclude='.env*' foo ." "grep -rn --exclude=.env* foo" "grep -r --exclude='.env*' --exclude-dir=app foo ." "grep -r --exclude-dir=app --exclude=.env foo ." "grep -r --exclude '.env*' foo ." \
+           "grep -r --include='*.js' foo ." "grep -r --include=*.js foo" "rg -g '!.env*' foo" "rg --glob '!.env*' foo" "rg --glob='!.env*' foo" "rg --iglob '!.env*' foo" "rg -g '!*.env*' -g '!.env*' foo" "rg -g '*.js' foo" "rg -tjs foo" "rg -t js foo" \
+           "ag --ignore '.env*' foo" "ag --ignore=.env* foo" "ack --ignore-file=match:/^\.env/ foo" "git grep foo -- ':!.env*'" "git grep foo -- . ':(exclude).env*'" "git grep foo -- ':^.env*'" "git grep -n foo -- src"; do
+  t "excluded or filtered search allowed: $cmd" $S "$(sj "$cmd" "$sgd")" 0 ""
+done
+# the same exclusions with .env.local nested: app/.env.local needs its own exclusion
+t "exclude .env only leaves app/.env.local: denied" $S "$(sj "grep -r --exclude=.env foo .")" 2 "env.local"
+t "exclude-dir plus exclude cover every secret: allowed" $S "$(sj "grep -r --exclude-dir=app --exclude='.env' foo ." "$sgd")" 0 ""
+for cmd in 'grep -r foo src' 'grep -R foo ./src' 'grep -rn foo clean' 'rg foo clean' 'rg foo src' 'ag foo src' 'git grep foo src' 'grep -r foo ex' 'rg foo ex' 'grep -r foo node_modules/x/..' 'grep -r foo /nonexistent' 'grep foo README.md' 'grep -n foo src/a.js' 'grep foo *.js' 'grep -c foo' 'cat x | rg foo' 'cat x | grep -r foo' 'ls | ag foo' 'git status' 'git log --grep foo' 'echo grep -r foo .' 'rg --version' 'grep --version'; do
+  t "no secret in the searched tree, or not recursive: $cmd" $S "$(sj "$cmd" "$sgd")" 0 ""
+done
+t "no path searches the cwd: clean cwd allowed" $S "$(sj 'grep -r foo' "$sgd/clean")" 0 ""
+t "no path searches the cwd: rg in a clean cwd allowed" $S "$(sj 'rg foo' "$sgd/clean")" 0 ""
+t "depth > 3 secret is not looked for" $S "$(sj 'grep -r foo deep' "$sgd")" 0 ""
+t "node_modules secrets are skipped" $S "$(sj 'grep -r foo node_modules' "$sgd")" 0 ""
+t ".env.example only: allowed" $S "$(sj 'grep -r foo ex' "$sgd")" 0 ""
+t "wrapper with a number: nice -n 5 rg" $S "$(sj 'nice -n 5 rg foo' "$sgd")" 2 "recursive search"
+t "git -C dir grep is judged" $S "$(sj 'git -C . grep foo' "$sgd")" 2 "recursive search"
+t "rule is audited as recursive-search-secret" $S "$(sj 'grep -r foo .')" 2 "recursive search"
+# honest dynamic-name message, and the variable-indirection class stays documented as not covered
+t "dynamic-name denial is honest about its limits" $S "$(bj 'cat .e$x')" 2 "best-effort.*not proof.*sandbox"
+t 'split over ${f}nv is denied in default mode' $S "$(bj 'f=.e; cat ${f}nv')" 2 "built from an expansion"
+t 'split over ${f}nv is denied in strict mode too' $S "$(bj 'f=.e; cat ${f}nv')" 2 "built from an expansion|strict" OPEN_FACTORY_STRICT_SHELL=1
+t 'NOT covered: f=.e; g=nv; cat $f$g passes' $S "$(bj 'f=.e; g=nv; cat $f$g')" 0 ""
+t 'NOT covered: set -- .e nv; cat "$1$2" passes' $S "$(bj 'set -- .e nv; cat "$1$2"')" 0 ""
+t 'NOT covered: python -c chr() string-building passes' $S "$(bj 'python3 -c "print(open(chr(46)+chr(101)+chr(110)+chr(118)).read())"')" 0 ""
+t 'NOT covered: node -e String.fromCharCode passes' $S "$(bj "node -e 'console.log(require(\"fs\").readFileSync(String.fromCharCode(46,101,110,118)))'")" 0 ""
+# the exclusion operand of a search is not itself a secret operand, but a real operand still is
+t "search with .env as an explicit operand is still denied" $S "$(sj "grep -r --exclude='.env*' foo .env" "$sgd")" 2 "\.env"
+t "rg --glob .env (positive) still denied" $S "$(sj "rg --glob .env foo" "$sgd")" 2 "\.env"
+t "cat .env --exclude is still denied" $S "$(sj "cat .env --exclude=x" "$sgd")" 2 "\.env"
+rm -rf "$sgd"
+
 # ---------------------------------------------------------------------- hygiene
 for h in "$H"/*.sh "$W" "$FC" "$PG" "$FD"; do
   bash -n "$h" && ok "syntax $(basename "$h")" || bad "syntax $(basename "$h")" "bash -n failed"

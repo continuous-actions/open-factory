@@ -21,12 +21,12 @@ The installer detects your stack and prints a short summary, with a boxed "NEXT 
 
 - **Rust-only files.** With no `Cargo.toml` (searched three folders deep) and another stack detected, the Rust-only agents and rules are skipped and the summary names the manifest it found; `--with-rust` installs them anyway.
 - **`.factory/stack.conf`** is scaffolded for you to set your checks. It is a guard path: see [first run](first-run.md).
-- **`.gitignore`** gets `.env`, `.env.*`, `.factory/lanes/`, `.factory/runs/`, `.open-factory/audit/` and the build folders of your stack. If it already ignores the kit (a `.*` rule), the NEXT STEP uses `git add -f` for those paths and says why.
+- **`.gitignore`** gets `.env`, `.env.*`, `.factory/lanes/`, `.factory/runs/`, `.open-factory/audit/` and the build folders of your stack. If it already ignores the kit (a `.*` rule), the NEXT STEP uses `git add -f` for the exact kit files that rule hides (never whole folders) and says why. Both installers print this; the PowerShell one is untested here.
 - **Linters** that walk every tracked file are handled where a safe ignore file exists (`.eslintignore`, `.prettierignore`: recorded in the manifest and removed by `--uninstall`). For the rest it prints the exact exclude: Apache RAT in `pom.xml` (an `<excludes>` block; your `pom.xml` is never edited), eclint and editorconfig-checker, flake8, ruff, lint-staged, pre-commit.
 - **Lane folders:** add `exclude: ['.factory/**']` to vitest/jest and `"exclude": [".factory"]` to tsconfig while lanes exist (printed for Node projects).
 - `scripts/safe-merge.sh`, a guarded PR merge used by `land-pr`, is installed too.
 
-Warnings and any kept, updated or skipped files are always shown. Commit the kit on your **default branch** and push, because lanes, the headless runner and CI read `scripts/factory-allowlist.sh` from there. The printed `git add` names folders (`.claude .agents scripts ...`), so check `git status` first: `scripts` also covers any scripts of your own, and `.gitignore` is edited. Agent tool calls are secret-guarded (Claude Code natively; other tools via `.agents/hooks`, runtime unverified, see `adapters/README.md`); nothing blocks a human `git add -f .env && git commit`.
+Warnings and any kept, updated or skipped files are always shown. Commit the kit on your **default branch** and push, because lanes, the headless runner and CI read `scripts/factory-allowlist.sh` from there. The plain printed `git add` names folders (`.claude .agents scripts ...`) with `.env`, `settings.local.json`, audit and trust excluded, so check `git status` first: `scripts` also covers any scripts of your own, and `.gitignore` is edited. Agent tool calls are secret-guarded (Claude Code natively; other tools via `.agents/hooks`, runtime unverified, see `adapters/README.md`); nothing blocks a human `git add -f .env && git commit`.
 
 ### Example: Java (Maven)
 ```bash

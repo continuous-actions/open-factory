@@ -219,7 +219,7 @@ Pick **one** of the two options (using both makes the hooks fire twice), then co
    ./open-factory/install.sh --tool auto /path/to/your/project
    ```
 2. Read the short summary it prints. `--verbose` lists every file and shows the notes it hides by default (`.gitignore` lines added, linter and test-runner excludes, guard details).
-3. Run the commands in the boxed NEXT STEP at the end: commit the kit on your **default branch**, then push. If your `.gitignore` ignores dotfiles (`.*`), the box uses `git add -f` for the kit paths and says so.
+3. Run the commands in the boxed NEXT STEP at the end: commit the kit on your **default branch**, then push. If your `.gitignore` ignores dotfiles (`.*`), the box uses `git add -f` for the exact kit files that rule hides (never whole folders, so an ignored `.gemini/.env` or `.cursor/mcp.json` is not swept in) and says so. `install.sh` does this; `install.ps1` ports the exact-file force-add but is untested on PowerShell here.
 4. Follow [docs/first-run.md](docs/first-run.md) (first 5 minutes: check the gate, add your first test command).
 
 What to know:

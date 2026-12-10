@@ -11,13 +11,13 @@
 #   --max-allow N    fail if the project holds more than N `factory:allow-panic` markers
 #   --require-checks exit 1 when no check actually ran, stack checks were skipped, or stack detection was incomplete (cap, skipped dirs, symlinked manifests) (default: print NOTHING CHECKED / WARNING and exit 0)
 #   --bootstrap      first install the root Node project's dependencies when node_modules is missing (lockfile respected; runs the packages' install scripts, so use it only on code you trust)
-#   --baseline-ref REF  (default off) when checks fail, re-run ONLY the failed checks in a clean `git worktree` of REF (a mktemp dir, removed
-#                    afterwards; the worktree gets symlinks to the root node_modules/.venv/venv so missing dependencies do not fake a failure). If
-#                    every one of them fails there too, the run is reported as "pre-existing at REF": a loud WARNING, exit 0. If any of them passes at REF
-#                    (or REF cannot be checked out) the run fails as usual. Nothing the project or agent writes can switch this on: the verdict is computed
-#                    from the re-run, there is no flag file; the caller (CI) names REF, which must be a trusted base such as origin/main. Same scope flag
-#                    (--all/--changed/--staged) is used at REF, so a panic found only on changed lines passes at REF and still fails. Hidden checks that
-#                    are never excused: --require-checks failures and --max-allow.
+#   --baseline-ref REF  (default off) when ONLY formatting/lint-style checks fail (names containing fmt, format, lint, ruff, prettier, eslint),
+#                    re-run just those in a clean `git worktree` of REF (mktemp dir, hooks off, python/node env vars cleared, only node_modules linked,
+#                    removed afterwards, also on INT/TERM). If every one of them fails there too, the run is "pre-existing at REF": a loud WARNING
+#                    with the baseline's output and the resolved SHA, exit 0. Never excused: tests, panic-scan, max-allow, clippy/mypy/compile/type
+#                    checks, --require-checks, missing tools (rc 127), config/detection/stack-run errors; one non-excusable failure fails the run.
+#                    REF must resolve to one commit (an ambiguous tag/remote/branch name is rejected); the caller names it (trusted base such as
+#                    origin/main); nothing in the project can switch this on. --changed is re-run with the resolved base SHA.
 #   --install-hook   write .git/hooks/pre-commit that runs `--staged --quick` (never overwrites an existing hook)
 # --changed and --staged scope only the panic scan; fmt and clippy always cover the whole workspace (use --quick to skip clippy).
 #   In CI, --changed needs history back to the base (fetch-depth: 0); on pushes to main use --changed HEAD^.
@@ -25,11 +25,12 @@
 # --check`, `cargo clippy -D warnings` and `cargo test --workspace` (the workspace `[workspace.lints.clippy]` table is the real gate), printed only
 # when Rust files are in scope; for other stacks, the checks scripts/factory-stack.sh detects.
 set -u
-mode=all; quick=0; maxallow=""; base=""; reqchecks=0; bootstrap=0; baseref=""; only=""; fnfile=""
+mode=all; quick=0; maxallow=""; base=""; reqchecks=0; bootstrap=0; baseref=""; only=""; fnfile=""; nowalk=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --staged) mode=staged;; --all) mode=all;; --quick) quick=1;; --require-checks) reqchecks=1;; --bootstrap) bootstrap=1;;
     --baseline-ref) [ -n "${2:-}" ] || { echo "--baseline-ref needs a git ref" >&2; exit 1; }; baseref="$2"; shift;;
+    --no-walk) nowalk=1;;   # internal: do not re-root (the baseline run is already in place)
     --only) only="${2:-}"; shift;;   # internal: run only these check names (used by --baseline-ref)
     --failed-names-file) fnfile="${2:-}"; shift;;   # internal: write the failed check names here
     --changed) mode=changed; case "${2:-}" in ''|-*) ;; *) base="$2"; shift;; esac;;
@@ -56,7 +57,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # a Rust project, as in examples/*), that Cargo.toml's directory is the root so the Rust gate still runs.
 herep=$(cd "$here/.." && pwd -P)
 # gtop is normalised with pwd -P so it compares equal to the physical cwd (Git Bash returns C:/... from git but /c/... from pwd)
-if gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && gtop=$(cd "$gtop" 2>/dev/null && pwd -P) && [ -n "$gtop" ] && [ "$gtop" != "$(pwd -P)" ]; then
+if [ "$nowalk" = 0 ] && gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && gtop=$(cd "$gtop" 2>/dev/null && pwd -P) && [ -n "$gtop" ] && [ "$gtop" != "$(pwd -P)" ]; then
   stop=""; wd=$(pwd -P)
   # only walk when the physical cwd is inside the toplevel; otherwise (symlinks, odd mounts) leave the directory alone
   case "$wd/" in "$gtop"/*) walk=1;; *) walk=0;; esac
@@ -117,8 +118,13 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
 elif [ "$mode" != all ]; then echo "factory-check: --$mode needs a git repository" >&2; exit 1
 else files=$(find . \( -name node_modules -o -name vendor -o -name target -o -name dist -o -name .venv -o -name site-packages \) -prune -o -name '*.rs' -print | sed 's#^\./##'); fi
 # evals/tasks/*/hidden and */ref hold deliberately bad Rust (the eval reference answers and hidden tests): not production code
-# third-party and generated trees are not the project's code: node_modules, vendor, target, dist, .venv, site-packages (tracked or not)
-rs=$(printf '%s\n' "$files" | grep '\.rs$' | grep -Ev '^(.*/)?evals/tasks/[^/]+/(hidden|ref)/' | grep -Ev '(^|/)(node_modules|vendor|target|dist|\.venv|site-packages)/' || true)
+# third-party trees are never the project's code (node_modules, .venv, site-packages anywhere); untracked vendor/dist/target are generated output.
+# TRACKED .rs under vendor/dist/target are the project's own source and are scanned.
+rs=$(printf '%s\n' "$files" | grep '\.rs$' | grep -Ev '^(.*/)?evals/tasks/[^/]+/(hidden|ref)/' | grep -Ev '(^|/)(node_modules|\.venv|site-packages)/' || true)
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  untr=$(git -c core.quotePath=false ls-files --others --exclude-standard -- . 2>/dev/null | grep -E '(^|/)(vendor|dist|target)/' || true)
+  [ -z "$untr" ] || rs=$(printf '%s\n' "$rs" | grep -vxFf <(printf '%s\n' "$untr") || true)
+fi
 # Rust gate scope: Rust files, or a changed Cargo.toml / Cargo.lock (a dependency or [[test]] edit can break the build with no .rs change)
 rsgate=$rs
 if printf '%s\n' "$files" | grep -qE '(^|/)Cargo\.(toml|lock)$'; then rsgate=${rsgate:-Cargo manifest}; fi
@@ -201,7 +207,7 @@ if [ -f "$stk" ]; then
     # shellcheck disable=SC2086
     sfn=$(mktemp "${TMPDIR:-/tmp}/factory-check-fail.XXXXXX") || sfn=""
     if [ -n "$sfn" ]; then
-      bash "$stk" --run --no-root $stkargs ${only:+--only "$only"} --failed-file "$sfn" || { fail=1; while IFS= read -r sn; do [ -n "$sn" ] && mark "$sn"; done < "$sfn"; [ -n "$fnames" ] || mark stack-run; }
+      bash "$stk" --run --no-root $stkargs ${only:+--only "$only"} --failed-file "$sfn" || { fail=1; while IFS= read -r sn; do [ -n "$sn" ] && mark "$sn"; done < "$sfn"; [ -s "$sfn" ] || mark stack-run; }
       rm -f "$sfn"
     else bash "$stk" --run --no-root $stkargs ${only:+--only "$only"} || mark stack-run; fi
   fi
@@ -234,35 +240,59 @@ if [ "$ran" = 0 ]; then
 elif [ "$fail" = 0 ] && [ "$stkmissing" = 0 ]; then echo "factory-check: ok"; fi
 [ "$reqfail" != 0 ] && case ",$fnames," in *",require-checks,"*) ;; *) fnames="${fnames:+$fnames,}require-checks";; esac
 [ -z "$fnfile" ] || printf '%s\n' "$fnames" | tr ',' '\n' > "$fnfile" 2>/dev/null
-# --baseline-ref: re-run only the failed checks at REF; excused only when every one of them fails there too (never for --require-checks)
+# --baseline-ref: re-run only the failed checks at REF; excused only when every failed check is a formatting/lint-style check that also fails there
+excusable() { # whitelist: fmt/format/lint/ruff/prettier/eslint checks only; never tests, panic-scan, max-allow, compile/type checks, tool or config errors
+  case "$1" in
+    ''|*test*|*panic*|*max-allow*|*require*|*clippy*|*vet*|*mypy*|*typecheck*|*compile*|*missing*|*config*|*detection*|*stack-run*|*memory*|*docs*) return 1;;
+    *fmt*|*format*|*lint*|*ruff*|*prettier*|*eslint*) return 0;;
+  esac; return 1; }
 if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]; then
-  bl=""; bw=""; bwt=""; blok=0
-  if ! git rev-parse --git-dir >/dev/null 2>&1; then echo "factory-check: --baseline-ref needs a git repository; failing as usual" >&2
-  elif ! rev=$(git rev-parse --verify --quiet "$baseref^{commit}"); then echo "factory-check: --baseline-ref: cannot resolve $baseref; failing as usual" >&2
+  bl=""; bw=""; bwt=""; blok=0; allx=1
+  [ -n "$fnames" ] || allx=0
+  for nmf in $(printf '%s' "$fnames" | tr ',' ' '); do excusable "$nmf" || allx=0; done
+  if [ "$allx" = 0 ]; then echo "factory-check: --baseline-ref: not every failed check is a formatting/lint check ($(printf '%s' "$fnames" | sed 's/,/, /g')); only those can be pre-existing noise; failing as usual" >&2
+  elif ! git rev-parse --git-dir >/dev/null 2>&1; then echo "factory-check: --baseline-ref needs a git repository; failing as usual" >&2
   else
-    bw=$(mktemp -d "${TMPDIR:-/tmp}/factory-baseline.XXXXXX") && bwt="$bw/tree" && bl="$bw/names"
-    if [ -n "$bw" ] && git worktree add --detach -q "$bwt" "$rev" >/dev/null 2>&1; then
-      # untracked dependency dirs (not part of REF) are linked so a missing node_modules cannot make a check fail at REF for the wrong reason
-      for dd in node_modules .venv venv; do [ -d "$PWD/$dd" ] && [ ! -e "$bwt/$dd" ] && ln -s "$PWD/$dd" "$bwt/$dd"; done
-      subp=$(git rev-parse --show-prefix); bargs=""; case "$mode" in staged) bargs="--staged";; changed) bargs="--changed ${base:-}";; *) bargs="--all";; esac
-      [ "$quick" = 1 ] && bargs="$bargs --quick"
-      [ -n "$maxallow" ] && bargs="$bargs --max-allow $maxallow"
-      echo "== baseline: re-running the failed check(s) [$(printf '%s' "$fnames" | sed 's/,/, /g')] at $baseref ($(printf '%s' "$rev" | cut -c1-12))" >&2
-      # shellcheck disable=SC2086
-      (cd "$bwt/${subp:-.}" && bash "$here/factory-check.sh" $bargs --only "$fnames" --failed-names-file "$bl") >/dev/null 2>"$bw/err"; brc=$?
-      if [ -f "$bl" ]; then
-        blok=1
-        # every currently failed check must also be in the baseline's failed set
-        for nmf in $(printf '%s' "$fnames" | tr ',' ' '); do grep -qxF -- "$nmf" "$bl" || blok=0; done
-      fi
-      [ "$blok" = 1 ] || { echo "factory-check: baseline run at $baseref did not reproduce the failure (exit $brc); failing as usual" >&2; head -n 5 "$bw/err" >&2; }
-    else echo "factory-check: --baseline-ref: could not create a worktree for $baseref; failing as usual" >&2; fi
-    [ -z "$bwt" ] || git worktree remove --force "$bwt" >/dev/null 2>&1
-    git worktree prune >/dev/null 2>&1
-    [ -z "$bw" ] || rm -rf "$bw"
+    # resolve REF to one commit: ambiguous names (matching more than one of tag/remote/branch) are rejected, remotes preferred over local branches
+    rev=""; nm_=0
+    for pre in refs/tags refs/remotes refs/heads; do git rev-parse --verify -q "$pre/$baseref^{commit}" >/dev/null 2>&1 && nm_=$((nm_+1)); done
+    if [ "$nm_" -gt 1 ]; then echo "factory-check: --baseline-ref: $baseref is ambiguous (matches more than one of tag, remote, branch); pass a full ref or a SHA; failing as usual" >&2
+    else
+      for cand in "refs/remotes/$baseref" "refs/heads/$baseref" "$baseref"; do rev=$(git rev-parse --verify -q "$cand^{commit}" 2>/dev/null) && [ -n "$rev" ] && break; rev=""; done
+    fi
+    if [ -z "$rev" ]; then [ "$nm_" -gt 1 ] || echo "factory-check: --baseline-ref: cannot resolve $baseref; failing as usual" >&2
+    else
+      bw=$(mktemp -d "${TMPDIR:-/tmp}/factory-baseline.XXXXXX") && bwt="$bw/tree" && bl="$bw/names"
+      bcleanup() { [ -z "$bwt" ] || git worktree remove --force "$bwt" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1; [ -z "$bw" ] || rm -rf "$bw"; bw=""; bwt=""; }
+      trap 'bcleanup' EXIT; trap 'bcleanup; exit 130' INT; trap 'bcleanup; exit 143' TERM
+      if [ -n "$bw" ] && git -c core.hooksPath=/dev/null worktree add --detach -q "$bwt" "$rev" >/dev/null 2>&1; then
+        # only node_modules is linked (a missing install must not fake a failure); Python envs are never linked
+        [ -d "$PWD/node_modules" ] && [ ! -e "$bwt/node_modules" ] && ln -s "$PWD/node_modules" "$bwt/node_modules"
+        subp=$(git rev-parse --show-prefix); bargs=""
+        case "$mode" in
+          staged) bargs="--staged";;
+          changed) bsha=""; [ -n "$base" ] && bsha=$(git rev-parse --verify -q "$base^{commit}" 2>/dev/null); bargs="--changed ${bsha:-${mb:-}}";;
+          *) bargs="--all";;
+        esac
+        [ "$quick" = 1 ] && bargs="$bargs --quick"
+        [ -n "$maxallow" ] && bargs="$bargs --max-allow $maxallow"
+        echo "== baseline: re-running the failed check(s) [$(printf '%s' "$fnames" | sed 's/,/, /g')] at $baseref ($(printf '%s' "$rev" | cut -c1-12))" >&2
+        # shellcheck disable=SC2086
+        (cd "$bwt/${subp:-.}" && env -u PYTHONPATH -u NODE_PATH -u VIRTUAL_ENV -u PYTHONHOME UV_PROJECT_ENVIRONMENT="$bw/uv-env" bash "$here/factory-check.sh" $bargs --no-walk --only "$fnames" --failed-names-file "$bl") >"$bw/out" 2>"$bw/err"; brc=$?
+        if [ -f "$bl" ]; then
+          blok=1
+          # every currently failed check must also be in the baseline's failed set
+          for nmf in $(printf '%s' "$fnames" | tr ',' ' '); do grep -qxF -- "$nmf" "$bl" || blok=0; done
+        fi
+        if [ "$blok" = 1 ]; then
+          echo "factory-check: baseline output at $baseref (tail):" >&2; { tail -n 15 "$bw/err"; } >&2
+        else echo "factory-check: baseline run at $baseref did not reproduce every failure (exit $brc); failing as usual" >&2; tail -n 5 "$bw/err" >&2; fi
+      else echo "factory-check: --baseline-ref: could not create a worktree for $baseref; failing as usual" >&2; fi
+      bcleanup; trap - EXIT INT TERM
+    fi
   fi
   if [ "$blok" = 1 ]; then
-    echo "factory-check: WARNING PRE-EXISTING at $baseref: these checks already fail there, so this run is not failed for them: $(printf '%s' "$fnames" | sed 's/,/, /g')" >&2
+    echo "factory-check: WARNING PRE-EXISTING at $baseref ($(printf '%s' "$rev" | cut -c1-12)): these formatting/lint checks already fail there, so this run is not failed for them: $(printf '%s' "$fnames" | sed 's/,/, /g')" >&2
     echo "factory-check: WARNING the baseline does not hide these failures; fix them separately. Exiting 0 only because of --baseline-ref." >&2
     exit 0
   fi

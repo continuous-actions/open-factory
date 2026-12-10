@@ -904,12 +904,34 @@ if ($inGit) {
   }
   $q = { param($x) "'" + ($x -replace "'", "''") + "'" }
   $kitPaths = @($top | Sort-Object -Unique -CaseSensitive | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) } | ForEach-Object { & $q $_ })
-  $kitPaths += (& $q ':(exclude)*.factory-new'); $kitPaths += (& $q ':(exclude)*.factory-backup')
+  $exclP = @((& $q ':(exclude)*.factory-new'), (& $q ':(exclude)*.factory-backup'), (& $q ':(exclude,glob)**/.env'), (& $q ':(exclude,glob)**/.env.*'), (& $q ':(exclude).claude/settings.local.json'), (& $q ':(exclude).open-factory/audit'), (& $q ':(exclude).open-factory/trust'))
+  # Exact kit FILES that .gitignore hides get 'git add -f' (never whole folders, which could also hold an ignored secret such as .gemini/.env).
+  $forceFiles = @()
+  $chkList = @()
+  if (Test-Path -LiteralPath $mfPath -PathType Leaf) {
+    foreach ($ln in (Get-Content -LiteralPath $mfPath)) {
+      $e2 = $null
+      if ($ln -match '^    "([^"]+)": "[0-9a-f]+",?\s*$') { $e2 = $Matches[1] }
+      if ($e2 -and (Test-ValidRel $e2) -and (Test-Path -LiteralPath (Join-Path $dst $e2) -PathType Leaf)) { $chkList += $e2 }
+    }
+  }
+  if ($chkList.Count -gt 0) {
+    $ignOut = @($chkList | & git --no-pager -c core.fsmonitor=false -C $dst check-ignore --no-index --stdin 2>$null)
+    foreach ($ig in $ignOut) { if ($ig -and ($chkList -ccontains "$ig")) { $forceFiles += (& $q "$ig") } }
+  }
   Write-Host ''
   Write-Host '+----------------------------------------------------------------------+'
   Write-Host '| NEXT STEP: commit the kit on your DEFAULT branch (then push)         |'
   Write-Host '+----------------------------------------------------------------------+'
-  Write-Host "  cd $(& $q $dst) && git add -- $($kitPaths -join ' ') && git commit -m 'Add Open Factory'"
+  if ($forceFiles.Count -gt 0) {
+    Write-Host 'WARNING: your .gitignore hides kit files, so a plain git add skips or refuses them; the commands below use git add -f for those exact files only (never whole folders).'
+    Write-Host "  cd $(& $q $dst)"
+    Write-Host "  git add -f -- $($forceFiles -join ' ') $($exclP -join ' ')"
+    Write-Host "  git add -- $($kitPaths -join ' ') $($exclP -join ' ')"
+    Write-Host "  git commit -m 'Add Open Factory'"
+  } else {
+    Write-Host "  cd $(& $q $dst) && git add -- $($kitPaths -join ' ') $($exclP -join ' ') && git commit -m 'Add Open Factory'"
+  }
   Write-Host '  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there.'
   if (Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) { Write-Host '  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review).' }
   Write-Host '  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md in the kit). The secret guard is a regex guardrail, not a security boundary or sandbox.'

@@ -1375,7 +1375,8 @@ grep -rn 'mkdir -m' "$L" "$PWD/scripts/factory-run.sh" | grep -v '^[^:]*:[0-9]*:
 
 # init: absolute Windows-style FILE is not prefixed with PWD; default path is outside the repo and next: prints it
 R=$(newrepo wi1)
-(cd "$R" && bash "$L" init 'E:/nowhere/x.lanes') >"$T/out" 2>&1; grep -q "$R/E:" "$T/out" && bad "init prefixed PWD to E:/ path" "$(cat "$T/out")" || ok "init does not prefix PWD to a Windows absolute path"
+case $(uname -s) in MINGW*|MSYS*|CYGWIN*) (cd "$R" && bash "$L" init 'E:/nowhere/x.lanes') >"$T/out" 2>&1; grep -q "$R/E:" "$T/out" && bad "init prefixed PWD to E:/ path" "$(cat "$T/out")" || ok "init does not prefix PWD to a Windows absolute path" ;;
+  *) (cd "$R" && bash "$L" init 'E:/nowhere/x.lanes') >"$T/out" 2>&1; grep -q "$R/E:" "$T/out" && ok "init on Linux treats E:/x as a relative path" || bad "init E:/ relative on Linux" "$(cat "$T/out")" ;; esac
 lc "$R" init >"$T/out" 2>&1; grep -q "^next: .*$(dirname "$R")/wi1.lanes" "$T/out" && [ ! -e "$R/lanes.md" ] && ok "init default path outside repo, next: hint names it" || bad "init next hint" "$(cat "$T/out")"
 
 # init: flat project gets an example manifest hint
@@ -1421,6 +1422,21 @@ lc "$R" start "$(m wb1 $'alpha: a/\nbeta: b/')" >/dev/null 2>&1
 echo 2 >> "$R/.factory/lanes/alpha/a/x.txt"; git -C "$R/.factory/lanes/alpha" commit -qam c
 (cd "$R" && STUB_CHECK_LOG="$T/wb1.log" bash "$L" merge --no-derive alpha) >"$T/out" 2>&1
 grep -q 'baseline-ref' "$T/wb1.log" && grep -q 'PRE-EXISTING' "$T/out" && ! grep -q '^refuse alpha' "$T/out" && ok "baseline-aware gate: pre-existing failure warns and does not refuse" || bad "baseline gate" "$(tr '\n' '|' <"$T/out")"
+
+CHK() { if [ "$1" = 0 ]; then ok "$2"; else bad "$2"; fi; }
+# priv_mkdir: atomic, umask 077, keeps the dir and warns once when the filesystem shows a wider mode, fails distinctly on a held path
+PM=$(mktemp -d "$T/pm.XXXXXX"); mkdir "$PM/bin"
+{ echo 'PRIV_RC=0; PRIV_WARNED=0'; sed -n '/^priv_mkdir() {/,/^}/p' "$L"; } > "$PM/fn.sh"
+printf '#!/bin/sh\necho 755\n' > "$PM/bin/stat"; chmod +x "$PM/bin/stat"
+( . "$PM/fn.sh"; umask 000; priv_mkdir "$PM/d1" 2>/dev/null; rc=$?; [ $rc = 0 ] && [ "$(stat -c %a "$PM/d1" 2>/dev/null || stat -f %Lp "$PM/d1")" = 700 ] && ! priv_mkdir "$PM/d1" 2>/dev/null && [ "$PRIV_RC" = 1 ] ); CHK $? "priv_mkdir: mode 700 even under umask 000; an existing dir fails with rc 1 (lock held)"
+( . "$PM/fn.sh"; ln -s "$PM/d1" "$PM/lnk"; ! priv_mkdir "$PM/lnk" 2>/dev/null && [ "$PRIV_RC" = 1 ] ); CHK $? "priv_mkdir: an existing symlink counts as exists, never followed"
+wout=$( ( . "$PM/fn.sh"; PATH="$PM/bin:$PATH"; priv_mkdir "$PM/d2"; a=$?; priv_mkdir "$PM/d3"; b=$?; [ $a = 0 ] && [ $b = 0 ] && [ -d "$PM/d2" ] && [ -d "$PM/d3" ] && echo DONE ) 2>&1)
+[ "$(printf '%s\n' "$wout" | grep -c 'does not support private modes')" = 1 ] && printf '%s' "$wout" | grep -q DONE; CHK $? "priv_mkdir: a filesystem showing a wider mode warns once and keeps the dir"
+
+echo x > "$T/pyp.chk"
+! grep -n 'PYTHONPATH:+' "$L" | grep -v '^[0-9]*:#' | grep -q . && grep -q 'pp=("PYTHONPATH=\$gt/src")' "$L"; CHK $? "lane gate sets PYTHONPATH to the lane src only (no inherited value)"
+R=$(newrepo initrel); mkdir -p "$R/a"; echo 1 > "$R/a/x"; git -C "$R" add -A; git -C "$R" commit -qm a; mkdir -p "$T/initcwd"
+(cd "$R" && bash "$L" init "a:b.lanes" >"$T/out" 2>&1); grep -q 'inside the repo' "$T/out" && [ ! -e "$R/a:b.lanes" ]; CHK $? "init: a:b.lanes is a relative name on Linux (resolved against cwd, not taken as absolute)"
 
 [ "$fail" -eq 0 ] && echo "all lanes tests passed"
 exit "$fail"

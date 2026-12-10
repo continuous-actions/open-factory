@@ -45,16 +45,24 @@ die() { echo "factory-lanes: $*" >&2; exit 1; }
 # All git goes through g: lanes can plant hooks or core.fsmonitor in the shared .git.
 g() { git -c core.hooksPath=/dev/null -c core.fsmonitor= "$@"; }
 
-# priv_mkdir DIR: create ONE new directory (parent must exist; fails when DIR exists, so it can still be a lock), mode 700.
-# `mkdir -m 700` fails on Git Bash for Windows ("cannot change permissions"), so: mkdir, then chmod. Off Windows the mode is
-# verified; on Windows (MINGW/MSYS/CYGWIN) there are no POSIX modes and a failed chmod is tolerated. A dir that cannot be made safe is removed.
+# priv_mkdir DIR: create ONE new directory (parent must exist), mode 700. Atomic: it fails (rc 1) only when mkdir fails, e.g. DIR exists, so it
+# can still be a lock. `mkdir -m 700` fails on Git Bash for Windows, so: (umask 077 && mkdir), then a best-effort chmod 700. The new dir must
+# be ours and not a symlink (else rc 2, a distinct error from "exists"; PRIV_RC holds the code). A filesystem that ignores chmod and shows a
+# wider mode only gets one warning: the dir is kept (never deleted, a lock must stay a lock) and the caller continues.
+PRIV_RC=0; PRIV_WARNED=0
 priv_mkdir() {
   local d=$1 mode
-  mkdir "$d" 2>/dev/null || return 1
-  chmod 700 "$d" 2>/dev/null || true
+  PRIV_RC=1
+  (umask 077 && mkdir -- "$d") 2>/dev/null || return 1
+  chmod 700 -- "$d" 2>/dev/null || true
+  if [ -L "$d" ] || [ ! -d "$d" ] || [ ! -O "$d" ]; then PRIV_RC=2; return 2; fi
+  PRIV_RC=0
   case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac
   mode=$(stat -c %a "$d" 2>/dev/null || stat -f %Lp "$d" 2>/dev/null) || mode=""
-  [ "$mode" = 700 ] || { rmdir "$d" 2>/dev/null; return 1; }
+  if [ "$mode" != 700 ] && [ "$PRIV_WARNED" = 0 ]; then
+    PRIV_WARNED=1; echo "warning: filesystem does not support private modes ($d is mode ${mode:-unknown}, not 700); continuing" >&2
+  fi
+  return 0
 }
 
 TMPF=$(mktemp "${TMPDIR:-/tmp}/factory-lanes.XXXXXX") || exit 1
@@ -251,8 +259,8 @@ priv_state_dir() {
 ps_create() { # a fresh, empty private state dir for a new run
   [ ! -L "$PS" ] || die "$PS is a symlink; remove it first"
   rm -rf "${PS:?}"
-  mkdir -p "$(dirname "$PS")" || die "cannot create $(dirname "$PS")"
-  priv_mkdir "$PS" || die "cannot create $PS (mode 700)"
+  (umask 077 && mkdir -p "$(dirname "$PS")") || die "cannot create $(dirname "$PS")"
+  priv_mkdir "$PS" || die "cannot create $PS (mode 700; exit $PRIV_RC: 1 = exists or mkdir failed, 2 = not owned by you or a symlink)"
   printf '%s\n' "$GC" > "$PS/repo" || die "cannot write $PS/repo"
 }
 ps_ok() { [ -d "$PS" ] && [ ! -L "$PS" ] && [ -O "$PS" ] && [ -f "$PS/run" ]; }
@@ -614,7 +622,7 @@ cmd_start() {
   done
   # State first, so an interrupted start can still be cleaned; roll back on failure.
   [ ! -L "$SD" ] || die "$SD is a symlink; remove it first"
-  mkdir -p "$SD" "$LDIR" || die "cannot create state directories"
+  (umask 077 && mkdir -p "$SD" "$LDIR") || die "cannot create state directories"
   ps_create
   for i in "${!LANES[@]}"; do printf '%s\n' "${LANES[$i]}"; done | ps_write order
   for i in "${!LANES[@]}"; do
@@ -906,7 +914,7 @@ python_gate_hint() {
 gate_exec() {
   local name=$1 sha=$2 cbase=$3 log=$4 gt rc
   GATE_NOTREE=0
-  mkdir -p "$PRIV/gate" || die "cannot create $PRIV/gate"
+  (umask 077 && mkdir -p "$PRIV/gate") || die "cannot create $PRIV/gate"
   gt="$PRIV/gate/$name"
   if ! g worktree add -q --detach "$gt" "$sha" > "$log" 2>&1; then GATE_NOTREE=1; return 1; fi
   GATEWT=$gt
@@ -926,7 +934,7 @@ gate_exec() {
     # (the pinned lane tree being tested, nothing from the agent's environment)
     pp=()
     if [ -d "$gt/src" ] && { [ -f "$gt/pyproject.toml" ] || [ -f "$gt/setup.py" ] || [ -f "$gt/setup.cfg" ]; }; then
-      pp=("PYTHONPATH=$gt/src${PYTHONPATH:+:$PYTHONPATH}")
+      pp=("PYTHONPATH=$gt/src")
     fi
     hard_env ${pp[@]+"${pp[@]}"} bash "$GSNAP/scripts/factory-check.sh" --require-checks --changed "$cbase" ${GATE_BASEARG[@]+"${GATE_BASEARG[@]}"}
   ) < /dev/null >> "$log" 2>&1 &
@@ -990,7 +998,7 @@ gate_checks() { # lane base sha -> GATE_CHECK pass|fail|skipped|missing|moved|no
     # exit status 0 with --baseline-ref means every failing check also fails at the base: say so loudly
     GATE_WARN=$(grep -i 'pre-existing' "$GATE_LOG" 2>/dev/null | head -n 5 | clean_text | sed 's/^/    | /')
     if [ -n "$GATE_WARN" ]; then
-      GATE_WARN="  WARNING pre-existing failures (they also fail at the lane's base ${base:0:12}); the lane is NOT refused for them. Fix them on main:"$'\n'"$GATE_WARN"
+      GATE_WARN="  WARNING pre-existing failures (informational, read from the check log: it never affects the merge decision, which is the check's exit status; they also fail at the lane's base ${base:0:12}). Fix them on main:"$'\n'"$GATE_WARN"
       GATE_REPORT=$GATE_WARN
     fi
   fi
@@ -1313,7 +1321,7 @@ origin_repo() {
 }
 
 cmd_publish() {
-  local dry=0 basebr="" args=() run base plan ptip lane br chk body title out ghok=0 failed=0 i sha hostarg=() checks=() logs=() reports=()
+  local dry=0 basebr="" args=() run base plan ptip lane br chk body title out ghok=0 failed=0 i sha hostarg=() checks=() logs=() reports=() warns=()
   NOCHECKS=0
   while [ $# -gt 0 ]; do
     case $1 in
@@ -1369,18 +1377,19 @@ cmd_publish() {
   gate_derive_setup
   # checks for every lane, then one verification of the main checkout, then push the gated commits
   for i in "${!SEL[@]}"; do
-    checks[$i]=""; logs[$i]=""
+    checks[$i]=""; logs[$i]=""; warns[$i]=""; reports[$i]=""
     [ "${TIPS[$i]}" != "$base" ] || continue
     ! is_ancestor "${TIPS[$i]}" "$ptip" || continue   # already contained in the target: nothing to publish
+    GATE_WARN=""; GATE_REPORT=""
     if [ "$dry" -eq 1 ]; then GATE_CHECK="not run (dry run)"; else gate_checks "${SEL[$i]}" "${LBASES[$i]}" "${TIPS[$i]}" || true; fi
-    checks[$i]=$GATE_CHECK; logs[$i]=$GATE_LOG; reports[$i]=$GATE_REPORT
+    checks[$i]=$GATE_CHECK; logs[$i]=$GATE_LOG; reports[$i]=$GATE_REPORT; warns[$i]=${GATE_WARN:-}
   done
   if [ "$dry" -eq 0 ]; then gate_verify_after publish; fi
   for i in "${!SEL[@]}"; do
     lane=${SEL[$i]}; sha=${TIPS[$i]}; br="factory/$run/$lane"
     if [ "$sha" = "$base" ]; then echo "skip $lane (no commits beyond the base)"; continue; fi
     if is_ancestor "$sha" "$ptip"; then echo "skip $lane (already contained in $basebr)"; continue; fi
-    GATE_CHECK=${checks[$i]}; GATE_TIER=${TIERS[$i]}; GATE_REVIEW=${REVIEWS[$i]}
+    GATE_CHECK=${checks[$i]}; GATE_WARN=${warns[$i]}; GATE_TIER=${TIERS[$i]}; GATE_REVIEW=${REVIEWS[$i]}
     title=$(lane_title "$lane")
     body="Lane \`$lane\` of factory-lanes run $run (plan \`${plan:-?}\`), opened as a draft by scripts/factory-lanes.sh publish.
 
@@ -1390,6 +1399,7 @@ cmd_publish() {
 - Base: \`$basebr\` at ${base:0:12}
 
 Review before merging. A T3 lane needs a human reviewer."
+    [ -z "${reports[$i]}" ] || [ "$GATE_CHECK" != pass ] || body="$body"$'\n\n'"Pre-existing check failures (informational, taken from the check log; the check itself decides the merge):"$'\n'"${reports[$i]}"
     echo "lane $lane: checks $(gate_check_desc), tier $GATE_TIER (review: $GATE_REVIEW)"
     [ "$GATE_TIER" != T3 ] || [ -z "${T3WHY[$i]}" ] || echo "  T3 because of: ${T3WHY[$i]} (a guard-path change must land on the default branch first)"
     [ -z "${logs[$i]}" ] || [ "$GATE_CHECK" = pass ] || echo "  check log: ${logs[$i]}"
@@ -1816,7 +1826,13 @@ cmd_init() {
   TOP=$(g rev-parse --show-toplevel) || die "cannot find repo root"
   cwd0=$PWD; cd "$TOP" || die "cannot enter $TOP"
   if [ -z "$out" ]; then out="$(dirname "$TOP")/$(basename "$TOP").lanes"; fi
-  case $out in /*|-|[A-Za-z]:*) ;; *) out="$cwd0/$out" ;; esac   # an absolute POSIX or Windows (E:/...) path is never prefixed
+  case $out in /*|-) ;; *)
+    # a Windows drive path (E:/..., E:\...) is absolute only under Git Bash/MSYS/Cygwin; on Linux "a:b.lanes" is a relative file name
+    case $(uname -s 2>/dev/null) in
+      MINGW*|MSYS*|CYGWIN*) case $out in [A-Za-z]:[/\\]*) ;; *) out="$cwd0/$out" ;; esac ;;
+      *) out="$cwd0/$out" ;;
+    esac ;;
+  esac
   case $out in "$TOP"/*) g check-ignore -q -- "$out" 2>/dev/null || die "$out is inside the repo; start needs a clean main checkout and would refuse it. Omit FILE (default $(dirname "$TOP")/$(basename "$TOP").lanes), pass a path outside the repo, or '-' to print it" ;; esac
   if [ "$out" != - ] && { [ -e "$out" ] || [ -L "$out" ]; }; then die "$out already exists; init never overwrites (pass another FILE)"; fi
   # unit keys: top-level dirs, and members one level down (top/sub) for every dir that has 2+ of them

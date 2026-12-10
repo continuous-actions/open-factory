@@ -493,6 +493,8 @@ while [ "$i" -lt "${#nm[@]}" ]; do
       esac
       failed=$((failed+1))
       [ -z "$failfile" ] || printf '%s\n' "${nm[$i]}" >> "$failfile"
+      # a missing tool (rc 127) is never a pre-existing lint/format failure: factory-check --baseline-ref must not excuse it
+      [ -z "$failfile" ] || [ "$rc" != 127 ] || printf '%s\n' tool-missing >> "$failfile"
     fi
     [ -z "$clog" ] || rm -f "$clog"
   fi

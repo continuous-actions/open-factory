@@ -673,25 +673,28 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
     printf '%s\n' "$top"
   done < "$inst_log.paths" > "$inst_log.top"
   { cat "$inst_log.top"; echo .open-factory; [ "$gi_edited" = 1 ] && echo .gitignore; [ "$el_edited" = 1 ] && echo .eslintignore; [ "$pr_edited" = 1 ] && echo .prettierignore; [ -e "$dst/.factory/stack.conf" ] && echo .factory/stack.conf; true; } | grep . | LC_ALL=C sort -u > "$inst_log.top2" || true
-  # Which kit paths does your .gitignore hide (for example a '.*' rule)? A plain `git add` refuses them, so those get `git add -f`.
-  { cat "$inst_log.top2"; grep -E '^[^ ]+$' "$inst_log.paths"; } | while IFS= read -r p; do [ -e "$dst/$p" ] && printf '%s\n' "$p"; done > "$inst_log.chk"
-  git --no-pager -c core.fsmonitor=false -C "$dst" check-ignore -v --no-index --stdin < "$inst_log.chk" > "$inst_log.ign" 2>/dev/null || true
-  force_list=""; plain_list=""; first_rule=""
-  while IFS= read -r p; do
-    [ -e "$dst/$p" ] || continue
-    hit=0
-    while IFS=$'\t' read -r rule ipath; do
-      case "${rule#*:*:}" in '!'*) continue;; esac   # a negating rule (!pattern) means the path is NOT ignored
-      [ -n "$first_rule" ] || first_rule="${rule#*:*:} in ${rule%%:*}"
-      if [ "$ipath" = "$p" ] || case "$ipath" in "$p"/*) true;; *) false;; esac; then hit=1; break; fi
-    done < "$inst_log.ign"
-    if [ "$hit" = 1 ]; then force_list="$force_list $(printf '%q' "$p")"; else plain_list="$plain_list $(printf '%q' "$p")"; fi
+  # Which kit paths does your .gitignore hide (for example a '.*' rule)? A plain `git add` refuses them. Only EXACT kit files that are
+  # ignored get `git add -f`, never whole folders: a folder could also hold an ignored secret (.gemini/.env, .cursor/mcp.json).
+  { cat "$inst_log.top2"; grep -E '^[^ ]+$' "$inst_log.paths"
+    if [ -d "$dst/.open-factory" ]; then ( cd "$dst" && find .open-factory -type f ! -path '.open-factory/audit/*' ! -path '.open-factory/trust/*' 2>/dev/null ) || true; fi
+  } | LC_ALL=C sort -u | while IFS= read -r p; do
+    if [ -e "$dst/$p" ] || [ -L "$dst/$p" ]; then printf '%s\n' "$p"; fi
+  done > "$inst_log.chk"
+  git --no-pager -c core.fsmonitor=false -C "$dst" check-ignore --no-index --stdin < "$inst_log.chk" > "$inst_log.ign" 2>/dev/null || true
+  force_list=""; plain_list=""
+  while IFS= read -r p; do   # exact files (not directories) that are ignored
+    [ -d "$dst/$p" ] && [ ! -L "$dst/$p" ] && continue
+    if grep -qxF -- "$p" "$inst_log.ign" 2>/dev/null; then force_list="$force_list $(printf '%q' "$p")"; fi
+  done < "$inst_log.chk"
+  while IFS= read -r p; do   # top-level entries that are not ignored themselves
+    if [ -e "$dst/$p" ] || [ -L "$dst/$p" ]; then
+      if ! grep -qxF -- "$p" "$inst_log.ign" 2>/dev/null; then plain_list="$plain_list $(printf '%q' "$p")"; fi
+    fi
   done < "$inst_log.top2"
   rm -f "$inst_log.paths" "$inst_log.top" "$inst_log.top2" "$inst_log.chk" "$inst_log.ign"
   set +f
-  excl="$(printf '%q' ':(exclude)*.factory-new') $(printf '%q' ':(exclude)*.factory-backup')"
-  fexcl="$excl $(printf '%q' ':(exclude).claude/settings.local.json') $(printf '%q' ':(exclude).open-factory/audit') $(printf '%q' ':(exclude).open-factory/trust')"
-  if [ -n "$force_list" ]; then echo "WARNING: your .gitignore hides kit files (rule: ${first_rule:-unknown}), so a plain 'git add' skips or refuses them; the commands below use 'git add -f' for those paths."; fi
+  excl="$(printf '%q' ':(exclude)*.factory-new') $(printf '%q' ':(exclude)*.factory-backup') $(printf '%q' ':(exclude,glob)**/.env') $(printf '%q' ':(exclude,glob)**/.env.*') $(printf '%q' ':(exclude).claude/settings.local.json') $(printf '%q' ':(exclude).open-factory/audit') $(printf '%q' ':(exclude).open-factory/trust')"
+  if [ -n "$force_list" ]; then echo "WARNING: your .gitignore hides kit files, so a plain 'git add' skips or refuses them; the commands below use 'git add -f' for those exact files only (never whole folders)."; fi
   echo ""
   echo "+----------------------------------------------------------------------+"
   echo "| NEXT STEP: commit the kit on your DEFAULT branch (then push)         |"
@@ -700,8 +703,8 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
     echo "  cd $(printf '%q' "$dst") && git add --$plain_list $excl && git commit -m 'Add Open Factory'"
   else
     echo "  cd $(printf '%q' "$dst")"
-    echo "  git add -f --$force_list $fexcl"
-    [ -n "$plain_list" ] && echo "  git add --$plain_list $excl"
+    echo "  git add -f --$force_list $excl"
+    if [ -n "$plain_list" ]; then echo "  git add --$plain_list $excl"; fi
     echo "  git commit -m 'Add Open Factory'"
     echo "  git show --stat --format=%s HEAD   # check AGENTS.md and the kit folders are in the commit"
   fi

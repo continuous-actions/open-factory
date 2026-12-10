@@ -315,6 +315,15 @@ grep -q 'git add -f --' "$T/out" && grep -q '^WARNING: your .gitignore hides kit
 n=$(git -C "$T/dotig" ls-files .claude/settings.json AGENTS.md scripts/factory-check.sh .open-factory/manifest.json | wc -l | tr -d ' ')
 [ "$n" = 4 ] && ok "dotfile gitignore: printed commands commit the kit" || { bad "dotfile gitignore: printed commands commit the kit ($n/4; $(tail -2 "$T/dotig.log"))"; }
 [ -z "$(git -C "$T/dotig" ls-files .claude/settings.local.json .open-factory/audit)" ] && ok "dotfile gitignore: local-only files not force-added" || bad "dotfile gitignore: local-only files not force-added"
+# secrets inside kit folders must never be force-added: .gemini/.env and .cursor/mcp.json stay out of the commit
+mk dotsec; echo '{"scripts":{"lint":"x"}}' > "$T/dotsec/package.json"; printf '.*\n' > "$T/dotsec/.gitignore"
+mkdir -p "$T/dotsec/.gemini" "$T/dotsec/.cursor"; echo 'KEY=sk-secret' > "$T/dotsec/.gemini/.env"; echo '{"k":"secret"}' > "$T/dotsec/.cursor/mcp.json"
+instq --tool claude,gemini "$T/dotsec"
+( cd "$T/dotsec" && git config user.email t@t && git config user.name t && grep -E '^  (git add|git commit)' "$T/out" | sed 's/^  //' | while IFS= read -r c; do eval "$c" || exit 1; done ) >"$T/dotsec.log" 2>&1
+[ -z "$(git -C "$T/dotsec" ls-files .gemini/.env .cursor/mcp.json)" ] && ok "dotfile gitignore: ignored secrets in kit folders not force-added" || bad "dotfile gitignore: ignored secrets in kit folders not force-added"
+n=$(git -C "$T/dotsec" ls-files .claude/settings.json AGENTS.md .open-factory/manifest.json | wc -l | tr -d ' ')
+[ "$n" = 3 ] && ok "dotfile gitignore: kit committed alongside untouched secrets ($n/3)" || bad "dotfile gitignore: kit committed ($n/3; $(tail -2 "$T/dotsec.log"))"
+! grep -q 'git add -f -- .*\.gemini [^/]' "$T/out" && ok "dotfile gitignore: force-add names files, not folders" || bad "dotfile gitignore: force-add names files, not folders"
 mk plainig; echo '{"scripts":{"lint":"x"}}' > "$T/plainig/package.json"; instq --tool claude "$T/plainig"
 { grep -q 'git add --' "$T/out" && ! grep -q 'git add -f --' "$T/out" && ! grep -q 'hides kit files' "$T/out"; } && ok "normal gitignore: plain git add, no warning" || bad "normal gitignore: plain git add, no warning"
 

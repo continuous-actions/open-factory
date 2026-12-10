@@ -574,6 +574,47 @@ push_guard_args() {
     rule=git-force-push; echo "Blocked: git push with '$(san "$bad")' rewrites or deletes remote history. Push normally (git push -u origin <branch>); if a force or delete is truly needed, the user must run it themselves. If the command only mentions it in text (a commit message or PR body), write the text to a file and use git commit -F or gh pr create --body-file." >&2; exit 2
   fi
 }
+# strict_shell <command>: opt-in (OPEN_FACTORY_STRICT_SHELL=1 in the environment, or a file .open-factory/strict-shell in the project)
+# stricter Bash mode. It denies commands that build or hide their target at run time, WHEN the command also holds a reading/exfil
+# verb (cat less more head tail cp mv tar zip base64 xxd od strings grep sed awk curl wget scp nc) as a word anywhere in the text:
+#   $(...) or `...` command substitution, eval, sh/bash/zsh/dash/ksh -c, xargs, process substitution <( or >(, ${...} other than a bare
+#   ${NAME}, and arithmetic other than plain $(( 1 + 2 )). base64 -d / xxd -r piped into a shell is denied even without a verb.
+# Allowed forms (removed before judging): $(pwd) $(date ...) $(whoami) $(hostname) $(nproc) $(uname [-x]) $(id -u|-un) $(git rev-parse ...)
+# $(git describe ...) $(git symbolic-ref ...) $(git branch --show-current) $(git log -1 ...) with arguments made only of letters, digits and
+# _ . @ : + = % / , - (and quotes for date); the same in backticks; $(( arithmetic )); and, in a git commit or gh pr/issue command, the
+# quoted-delimiter heredoc message $(cat <<'EOF' ... EOF) (an unquoted delimiter expands its body, so it is judged). Text inside quotes
+# is not parsed: a verb word in a commit message with a $(...) is a false positive, by design (fail closed).
+strict_shell() {
+  local pd c on=0 q="'" safe verbs
+  [ "${OPEN_FACTORY_STRICT_SHELL:-}" = 1 ] && on=1
+  if [ "$on" = 0 ]; then
+    for pd in "${CLAUDE_PROJECT_DIR:-}" "$(printf '%s' "$in" | jq -r '.cwd // empty' 2>/dev/null)" "$PWD"; do
+      [ -n "$pd" ] && [ -f "$pd/.open-factory/strict-shell" ] && { on=1; break; }
+    done
+  fi
+  [ "$on" = 1 ] || return 0
+  c=$1
+  verbs='(cat|less|more|head|tail|cp|mv|tar|zip|base64|xxd|od|strings|grep|sed|awk|curl|wget|scp|nc)'
+  # a quoted-delimiter heredoc message of git commit / gh pr / gh issue is plain text, not code
+  if printf '%s\n' "$c" | grep -Eq '(^|[^A-Za-z0-9_./-])(git[^;&|]*[[:space:]]commit|gh[[:space:]]+(pr|issue))([^A-Za-z0-9_-]|$)'; then
+    c=$(printf '%s\n' "$c" | awk -v q="$q" '
+      BEGIN { re = "\\$\\(cat[ \t]*<<-?[ \t]*[\"" q "][A-Za-z_][A-Za-z0-9_]*[\"" q "]" }
+      skip == 1 { if ($0 ~ ("^[ \t]*" tag "[ \t]*$")) skip = 2; next }
+      skip == 2 { i = index($0, ")"); if (i > 0) { print pend substr($0, i + 1) } else { print pend }; skip = 0; pend = ""; next }
+      { if (match($0, re)) { tag = substr($0, RSTART, RLENGTH); gsub(/^.*<<-?[ \t]*["'"'"']|["'"'"']$/, "", tag); pend = substr($0, 1, RSTART - 1) "X"; skip = 1; next } print }
+      END { if (skip) print pend }')
+  fi
+  safe='(pwd|date([ ][-+%A-Za-z0-9_:./ "'"'"']*)?|whoami|hostname|nproc|uname([ ]-[a-z]+)?|id[ ]-un?|git[ ](rev-parse|describe|symbolic-ref|branch[ ]--show-current|log[ ]-1)([ ][ A-Za-z0-9_.@:+=%/,-]*)?)'
+  c=$(printf '%s\n' "$c" | sed -E -e 's/\$\(\([-0-9A-Za-z_ +*\/%()]*\)\)/X/g' -e 's/\$\('"$safe"'\)/X/g' -e 's/`'"$safe"'`/X/g' -e 's/\$\{[A-Za-z_][A-Za-z0-9_]*\}/X/g')
+  printf '%s\n' "$c" | grep -Eq '(^|[^A-Za-z0-9_./-])'"$verbs"'([^A-Za-z0-9_-]|$)' || {
+    printf '%s\n' "$c" | grep -Eiq '(base64[[:space:]]+(-d|-D|--decode)|xxd[[:space:]]+-r[a-z]*)[^;&]*\|[[:space:]]*(sudo[[:space:]]+)?(/[a-z/]*/)?(ba|z|da|k)?sh([^A-Za-z0-9_-]|$)' || return 0
+    rule=strict-shell; echo "Blocked (strict shell mode): a decoded payload is piped into a shell. See docs/security.md (Strict shell mode)." >&2; exit 2
+  }
+  if printf '%s\n' "$c" | grep -Eq '\$\(|`|\$\{|[<>]\(|(^|[^A-Za-z0-9_./-])eval([^A-Za-z0-9_-]|$)|(^|[^A-Za-z0-9_./-])(ba|z|da|k)?sh[[:space:]]+(-[A-Za-z]+[[:space:]]+)*-[A-Za-z]*c([[:space:]]|$)|(^|[^A-Za-z0-9_./-])xargs([^A-Za-z0-9_-]|$)' ||
+     printf '%s\n' "$c" | grep -Eiq '(base64[[:space:]]+(-d|-D|--decode)|xxd[[:space:]]+-r[a-z]*)[^;&]*\|[[:space:]]*(sudo[[:space:]]+)?(/[a-z/]*/)?(ba|z|da|k)?sh([^A-Za-z0-9_-]|$)'; then
+    rule=strict-shell; echo "Blocked (strict shell mode, OPEN_FACTORY_STRICT_SHELL=1 or .open-factory/strict-shell): this command reads or copies files and also builds its target at run time (command substitution, backticks, eval, sh -c, xargs, process substitution, \${...} indirection or a decoded payload), which hides what it touches from the secret guard. Name the file literally, or split it: compute the value in one command and read the literal path in the next. Allowed: \$(pwd), \$(date), \$(git rev-parse HEAD) and similar fixed forms, \$(( 1 + 2 )), and the git commit -m \"\$(cat <<'EOF' ...)\" heredoc. See docs/security.md (Strict shell mode)." >&2; exit 2
+  fi
+}
 # Bash: best-effort scan of the command's words for secret files (cat .env, echo > .env, source .env,
 # grep K path/.env, cp ~/.ssh/id_rsa x, anything under ~/.config/gcloud even when @ splits the word). Not a sandbox: variables, globs and scripts can still reach files.
 cmd=$(printf '%s' "$in" | jq -r '.tool_input.command // empty')
@@ -596,6 +637,7 @@ if [ -n "$cmd" ]; then
   done
   set +f
   glob_guard "$cmd"
+  strict_shell "$cmd"
   env_dump "$cmd"
   push_guard "$cmd"
   commit_guard "$cmd"

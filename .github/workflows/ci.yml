@@ -49,6 +49,7 @@ jobs:
       - run: bash tests/lanes/run.sh
       - run: bash tests/factory-run/run.sh
       - run: bash tests/install-stacks.sh
+      - run: bash tests/ps1-syntax.sh
       - run: bash tests/risk-tier/run.sh
       - run: bash tests/reviewer-trust/run.sh
       - run: bash evals/redteam/selftest.sh

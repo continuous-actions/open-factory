@@ -608,5 +608,45 @@ out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --quick 2>&1); h
 p=$(newproj rs-esc); printf '[package]\nname="x"\nautotests = false\n\n[[test]]\nname = "a"\npath = "../a.rs"\n' > "$p/Cargo.toml"; mkdir "$p/tests"; : > "$p/tests/lost.rs"; : > "$tmp/a.rs"
 out=$(cd "$p" && stack --check-rust-tests 2>&1); eq rs-escape-rc $? 1; has rs-escape-msg "$out" "tests/lost.rs"
 
+# R1 #1: pytest detected from tox.ini, a singular test/ dir, *_test.py; a bare tests/ in a Cargo.toml repo still does not count
+p=$(newproj py-tox); printf '[project]\nname="x"\n' > "$p/pyproject.toml"; printf '[tox]\nenvlist=py\n[testenv]\ncommands = pytest\n' > "$p/tox.ini"
+eq py-tox "$(cd "$p" && stack --list | cut -f2)" "python-pytest"
+p=$(newproj py-test-dir); printf '[project]\nname="x"\n' > "$p/pyproject.toml"; mkdir "$p/test"; : > "$p/test/test_a.py"
+eq py-test-singular "$(cd "$p" && stack --list | cut -f2)" "python-pytest"
+p=$(newproj py-suffix); printf '[project]\nname="x"\n' > "$p/pyproject.toml"; mkdir "$p/tests"; : > "$p/tests/a_test.py"
+eq py-suffix "$(cd "$p" && stack --list | cut -f2)" "python-pytest"
+p=$(newproj py-notests); printf '[project]\nname="x"\n' > "$p/pyproject.toml"; printf '[testenv]\ncommands = make\n' > "$p/tox.ini"; mkdir "$p/test"; : > "$p/test/helper.py"
+eq py-no-evidence "$(cd "$p" && stack --list | cut -f2)" ""
+p=$(newproj py-cargo); printf '[project]\nname="x"\n' > "$p/pyproject.toml"; printf '[package]\nname="x"\n' > "$p/Cargo.toml"; mkdir "$p/tests"; : > "$p/tests/test_a.py"
+eq py-cargo-tests "$(cd "$p" && stack --list --no-rust | cut -f2)" ""
+
+# R1 #4: no awk warnings from stack detection (mypy config parsing)
+p=$(newproj awkwarn); printf '[tool.mypy]\nfiles = ["src"]\n' > "$p/pyproject.toml"
+out=$(cd "$p" && stack --list 2>&1 >/dev/null); eq awk-warning "$out" ""
+
+# R1 #2/#3: the panic scan skips untracked node_modules; a failing check is named in the summary
+kit "nodepanic"; git -C "$p" init -q; echo '{"scripts":{"test":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+mkdir -p "$p/node_modules/dep/src"; printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/node_modules/dep/src/lib.rs"
+mkdir -p "$p/.venv/lib/site-packages/x" "$p/vendor"; cp "$p/node_modules/dep/src/lib.rs" "$p/vendor/v.rs"; cp "$p/vendor/v.rs" "$p/.venv/lib/site-packages/x/y.rs"
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash scripts/factory-check.sh 2>&1); eq node-rs-skip-rc $? 0
+case "$out" in *"panic scan"*) bad "panic scan ran on third-party Rust: $out";; *) ok;; esac
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh 2>&1); eq named-fail-rc $? 1; has named-fail "$out" "FAILED: node-test"
+mkdir -p "$p/src"; printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/src/a.rs"
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh 2>&1); has named-two "$out" "FAILED: panic-scan, node-test"
+
+# R1 #6: --baseline-ref: a failure that already exists at REF is excused loudly; one that does not exist there still fails
+kit "baseline"; git -C "$p" init -q; echo '{"scripts":{"test":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+git -C "$p" add -A; git -C "$p" -c user.email=a@b -c user.name=n commit -qm base
+echo 'x' > "$p/new.txt"; git -C "$p" add -A; git -C "$p" -c user.email=a@b -c user.name=n commit -qm next
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-same-rc $? 0; has baseline-warn "$out" "PRE-EXISTING at HEAD~1"
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh 2>&1); eq baseline-off-rc $? 1
+# the check passes at REF (the failing check did not exist there): the run fails
+kit "baseline2"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+git -C "$p" add -A; git -C "$p" -c user.email=a@b -c user.name=n commit -qm base
+mkdir -p "$p/.factory"; echo 'boom=exit 1' > "$p/.factory/stack.conf"; git -C "$p" add -A; git -C "$p" -c user.email=a@b -c user.name=n commit -qm next
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-passes-rc $? 1; has baseline-passes "$out" "FAILED: boom"
+[ "$(git -C "$p" worktree list | wc -l | tr -d ' ')" = 1 ] && ok || bad "baseline worktree not removed"
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref nosuchref 2>&1); eq baseline-badref-rc $? 1
+
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

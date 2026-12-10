@@ -953,7 +953,7 @@ if ($inGit) {
   if (Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) { Write-Host '  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review).' }
   Write-Host '  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md in the kit). The secret guard is a regex guardrail, not a security boundary or sandbox.'
   Write-Host "  Secret guard: agent tool calls are guarded (Claude Code natively; other tools via .agents/hooks, runtime UNVERIFIED, see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'; --install-hook runs panic/fmt/stack checks only, not a secret check."
-  if ($prEdited) { Write-Host '  .prettierignore was edited (the kit's files under .claude/, .agents/, .open-factory/, .factory/ and scripts/factory-* were added; other kit folders for your tools are not covered).' }
+  if ($prEdited) { Write-Host '  .prettierignore was edited (the kit''s files under .claude/, .agents/, .open-factory/, .factory/ and scripts/factory-* were added; other kit folders for your tools are not covered).' }
   if ($elEdited) { Write-Host "  .eslintignore was edited (kit paths added so 'npm run lint' skips them)." }
   if ($giEdited) { Write-Host '  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them.' }
 } else {

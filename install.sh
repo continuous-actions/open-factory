@@ -44,7 +44,13 @@ if [ "$do_commit" = 1 ]; then
       if [ -e "$dst/$_f" ] && [ -n "$(git -C "$dst" status --porcelain -- "$_f" 2>/dev/null)" ]; then pre_dirty="$pre_dirty $_f"; fi
     done
   else
-    echo "--commit: $dst is not a git repository; installing without committing." >&2; do_commit=0
+    _gerr=$(git -C "$dst" rev-parse --git-dir 2>&1 >/dev/null | head -3) || _gerr=${_gerr:-}
+    case "$_gerr" in
+      *"not a git repository"*) echo "--commit: $dst is not a git repository; installing without committing." >&2;;
+      *) echo "--commit: git could not read the repository in $dst; installing without committing. git said: ${_gerr:-no output}" >&2
+         case "$_gerr" in *dubious*|*safe.directory*) echo "  If this is a dubious-ownership error and you trust the directory, run: git config --global --add safe.directory $dst" >&2;; esac;;
+    esac
+    do_commit=0
   fi
 fi
 

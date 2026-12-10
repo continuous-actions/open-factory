@@ -2,6 +2,8 @@
 
 `scripts/risk-tier.sh` sorts a change into a tier from its changed paths (and, in git mode, a few diff lines). The tier decides who reviews it. Review runs at agent speed; humans are kept for the top tier.
 
+Tiers are path-based (plus a few diff-line triggers): a new source file that spawns processes at init time is not detected, so read the diff of new code. `.envrc`, `.tool-versions` and `mise.toml` at the repo root are T2 ("auto-run on cd"): they run on the host when someone enters the directory.
+
 ```
 scripts/risk-tier.sh [--base REF] [--head REF] [--files-from FILE|-] [--json] [--explain] [--allow-empty]
 ```

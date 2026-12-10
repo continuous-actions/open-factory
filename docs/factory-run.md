@@ -110,4 +110,16 @@ Only the tool runs inside it. The runner, the run record and the audit log stay 
 
 ## Sandbox notes
 
+**A sandboxed run cannot push or open a PR.** The sandbox has no home (no SSH key, credential helper or `gh` login), and `--net none` has no network. The agent commits on its branch; you deliver from the host after reading the result:
+
+```sh
+git switch factory/<run id>          # the branch the run printed (see .factory/runs/<id>.json, field "branch")
+git log --oneline -5 && bash scripts/risk-tier.sh --explain   # read what the agent did first
+git push -u origin HEAD
+gh pr create --draft --fill          # on the host, with your own gh login
+```
+
+Prefer `--minimal-root` when you wrap the runner yourself (`scripts/factory-sandbox.sh --minimal-root ...`); see [sandbox.md](sandbox.md).
+
+
 `--sandbox` (or `OPEN_FACTORY_SANDBOX=1|on|true`; `0|off|false`/empty is off; other values are refused) records `sandbox: true|false` in the run record. `--plan-first --sandbox` followed by `--approve ID` runs the write pass sandboxed as well, and the approve hint includes `--sandbox`. With `--sandbox` the runner warns when `claude` has no `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN`, passes `OPENAI_API_KEY` (codex) or `GEMINI_API_KEY` (gemini) by name, and `--sandbox-bin DIR` makes a bin directory (for example a native `claude` install) available inside. See [`sandbox.md`](sandbox.md).

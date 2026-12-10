@@ -9,6 +9,7 @@
 # an empty --files-from list is T3 (exit 1) unless --allow-empty, since it can mean the producer failed.
 # A fresh kit install stays T3; it only gets an informational REASON and NEXT line (see kit_install_ok).
 # Every fail-closed exit prints a NEXT= line: the one step that gets a real tier.
+# Tiers are path-based (plus a few diff-content triggers): new source code that spawns processes at init time is not detected; review it.
 # A missing or empty TIER= line means T3: callers must treat it so.
 # Exit 0 = computed; 1 = could not compute (a TIER=T3 line is still printed, fail closed); 2 = usage.
 # --files-from takes one path per line (a PR's `gh pr diff --name-only`), or `STATUS<TAB>path` / `Rnn<TAB>old<TAB>new`.
@@ -350,6 +351,7 @@ classify() {
   # T2: sensitive build, release, API and config surface
   # shellcheck disable=SC2221,SC2222  # harmless overlap: */tsconfig*.json is covered by *config*.json, same arm and result; arms mirror pr-guard-paths.sh, so not reordered
   case "$lc" in
+    .envrc|.tool-versions|mise.toml|.mise.toml) r 2 "auto-run on cd";;
     */build.rs|build.rs|*/makefile|makefile|*.mk|*.cmake|*/cmakelists.txt|cmakelists.txt|*/justfile|justfile|*/meson.build|*/build.bazel|*/build.zig|*/build.sbt|*/build.ps1|*/build.sh|build.sh|*/dockerfile*|dockerfile*|*/docker-compose*|*/.dockerignore|*/setup.cfg|*/wasm-pack*|*/trunk.toml) r 2 "build script or build config";;
     *install.sh|*install.ps1|*release*.sh|*publish*.sh|*release*.ps1|*publish*.ps1|*/release/*|*/releases/*|*/.goreleaser*|*/release-plz.toml|*/.releaserc*|*/dist/*) r 2 "installer or release/publish script";;
     *.sh|*.ps1|*.bat|*.cmd|*.bash|*.zsh) r 2 "executable script";;

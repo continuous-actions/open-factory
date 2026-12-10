@@ -1387,6 +1387,7 @@ lc "$R" init >"$T/out" 2>&1; grep -q "^next: .*$(dirname "$R")/wi1.lanes" "$T/ou
 # init: flat project gets an example manifest hint
 R="$T/flat1"; mkdir -p "$R"; git -C "$R" init -q; echo 'package main' > "$R/main.go"; echo 'module x' > "$R/go.mod"; git -C "$R" add -A; git -C "$R" commit -qm i
 expect_fail "init flat project explains itself" 'flat project.*\n?.*|example' lc "$R" init -
+grep -q 'docs/parallel-lanes.md' "$T/out" && ok "init flat project exits non-zero with a docs hint" || bad "flat docs hint" "$(cat "$T/out")"
 grep -q 'api: api/' "$T/out" && ok "init flat project shows an example manifest" || bad "flat hint" "$(cat "$T/out")"
 # init: Maven layout proposes main/test, no root lane
 R="$T/mvn1"; mkdir -p "$R/src/main/java" "$R/src/test/java"; git -C "$R" init -q; echo a > "$R/src/main/java/A.java"; echo b > "$R/src/test/java/B.java"; echo '<p/>' > "$R/pom.xml"; git -C "$R" add -A; git -C "$R" commit -qm i

@@ -1985,7 +1985,7 @@ cmd_init() {
     die "no lane-able directories found (tracked, not protected, safe names). This looks like a flat project (for example one Go package at the root): lanes need disjoint paths, so there is nothing to split automatically. Write a manifest by hand if you can name disjoint file groups, for example:
   api: api/ handlers.go
   docs: docs/ README.md
-(one 'lane-name: glob glob' per line, see 'factory-lanes.sh plan'), or skip lanes for this repo"
+(one 'lane-name: glob glob' per line, see 'factory-lanes.sh plan'), or skip lanes for this repo. Details and a manifest example: docs/parallel-lanes.md"
   fi
   # at most MAXLANES lanes: the biggest units, the rest together in "misc" (listed literally, no overlap)
   LN=(); LG=(); lane=""

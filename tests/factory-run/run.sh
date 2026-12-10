@@ -234,10 +234,10 @@ newrepo; mkdir -p "$T/repo/.factory/runs"; ln -s "$T/victim" "$T/repo/.factory/r
 run "x" --tool claude >/dev/null 2>&1; [ $? = 2 ] && [ "$(cat "$T/victim")" = precious ]; check $? ".gitignore symlink refused"
 newrepo; run "x" --tool claude >/dev/null 2>&1; [ "$(cat "$T/repo/.factory/runs/.gitignore")" = '*' ] && [ -z "$(git -C "$T/repo" status --porcelain)" ]; check $? ".factory/runs/.gitignore written, tree stays clean"
 
-# a positional that names a file is literal text; --task-file reads it
+# a positional that names a file is refused with a --task-file hint (its body is never read or sent)
 newrepo; echo "SECRET FILE BODY" > "$T/repo/../tfile.md"
-( cd "$T" && mkdir -p repo && cd repo && bash "$SCRIPT" ../tfile.md --tool claude >/dev/null 2>&1 )
-grep -q 'tfile.md' "$T/claude.stdin" && ! grep -q 'SECRET FILE BODY' "$T/claude.stdin"; check $? "positional naming an existing file stays literal text"
+out=$( cd "$T" && mkdir -p repo && cd repo && bash "$SCRIPT" ../tfile.md --tool claude 2>&1 ); rc=$?
+[ "$rc" != 0 ] && [ ! -e "$T/claude.stdin" ] && ! echo "$out" | grep -q 'SECRET FILE BODY'; check $? "positional naming an existing file is refused, body never read"
 newrepo; ( cd "$T/repo" && bash "$SCRIPT" --task-file ../tfile.md --tool claude >/dev/null 2>&1 )
 grep -q 'SECRET FILE BODY' "$T/claude.stdin"; check $? "--task-file resolved relative to the caller's cwd"
 run --task-file "$T/nope.md" --tool claude >/dev/null 2>&1; [ $? = 2 ]; check $? "--task-file missing refused"
@@ -654,6 +654,35 @@ out=$(run "x" --tool claude 2>&1); [ $? = 2 ] && echo "$out" | grep -q "retry br
 rm -f "$T/repo/.factory/runs/s8.json"
 echo 'not json' > "$T/repo/.factory/runs/z.json"; mk f 8 completed
 run "x" --tool claude --dry-run >/dev/null 2>&1; check $? "garbage record is ignored, success resets"
+
+# a task argument that is an existing file is refused with a --task-file hint
+newrepo; echo "do it" > "$T/task.md"
+out=$(run "$T/task.md" --tool claude --dry-run 2>&1); rc=$?
+[ "$rc" != 0 ] && echo "$out" | grep -q -- "did you mean --task-file"; check $? "task argument that is an existing file is refused with a hint"
+out=$(run --task-file "$T/task.md" --tool claude --dry-run 2>&1); check $? "--task-file with that file still works"
+
+# mkdir that rejects -m (Git Bash for Windows): the runner must not depend on it
+mkdir -p "$T/nom"
+cat > "$T/nom/mkdir" <<'SHIM'
+#!/usr/bin/env bash
+for a in "$@"; do case $a in -m|-m*) echo "mkdir: cannot change permissions" >&2; exit 1;; esac; done
+exec /bin/mkdir "$@"
+SHIM
+chmod +x "$T/nom/mkdir"
+newrepo; ( cd "$T/repo" && PATH="$T/nom:$PATH" bash "$SCRIPT" "do it" --tool claude ) >/dev/null 2>&1; check $? "runner works when mkdir rejects -m"
+
+
+# priv_mkdir: atomic, umask 077, keeps the dir and warns once when the filesystem shows a wider mode, fails distinctly on a held path
+PM=$(mktemp -d "$T/pm.XXXXXX"); mkdir "$PM/bin"
+{ echo 'PRIV_RC=0; PRIV_WARNED=0'; sed -n '/^priv_mkdir() {/,/^}/p' "$SCRIPT"; } > "$PM/fn.sh"
+printf '#!/bin/sh\necho 755\n' > "$PM/bin/stat"; chmod +x "$PM/bin/stat"
+( . "$PM/fn.sh"; umask 000; priv_mkdir "$PM/d1" 2>/dev/null; rc=$?; [ $rc = 0 ] && [ "$(stat -c %a "$PM/d1" 2>/dev/null || stat -f %Lp "$PM/d1")" = 700 ] && ! priv_mkdir "$PM/d1" 2>/dev/null && [ "$PRIV_RC" = 1 ] ); check $? "priv_mkdir: mode 700 even under umask 000; an existing dir fails with rc 1 (lock held)"
+( . "$PM/fn.sh"; ln -s "$PM/d1" "$PM/lnk"; ! priv_mkdir "$PM/lnk" 2>/dev/null && [ "$PRIV_RC" = 1 ] ); check $? "priv_mkdir: an existing symlink counts as exists, never followed"
+wout=$( ( . "$PM/fn.sh"; PATH="$PM/bin:$PATH"; priv_mkdir "$PM/d2"; a=$?; priv_mkdir "$PM/d3"; b=$?; [ $a = 0 ] && [ $b = 0 ] && [ -d "$PM/d2" ] && [ -d "$PM/d3" ] && echo DONE ) 2>&1)
+[ "$(printf '%s\n' "$wout" | grep -c 'does not support private modes')" = 1 ] && printf '%s' "$wout" | grep -q DONE; check $? "priv_mkdir: a filesystem showing a wider mode warns once and keeps the dir"
+newrepo; echo "FILE BODY" > "$T/tfile2.md"
+( cd "$T/repo" && bash "$SCRIPT" --dry-run --tool claude -- ../tfile2.md >/dev/null 2>&1 ); rc=$?; [ $rc = 0 ]; check $? "a task after -- that names a file is accepted as text"
+out=$( cd "$T/repo" && bash "$SCRIPT" --tool claude ../tfile2.md 2>&1 ); [ $? != 0 ] && echo "$out" | grep -q 'existing file'; check $? "the file-argument refusal still applies without --"
 
 [ "$fail" = 0 ] && echo "factory-run tests passed" || echo "factory-run tests FAILED"
 exit "$fail"

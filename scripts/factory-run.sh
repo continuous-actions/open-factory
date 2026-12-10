@@ -19,9 +19,28 @@ usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; }
 sha() { if have sha256sum; then sha256sum | cut -d' ' -f1; elif have shasum; then shasum -a 256 | cut -d' ' -f1; else echo unavailable; fi; }
 isint() { case "$1" in ''|*[!0-9]*) return 1;; *) [ "$1" -gt 0 ] 2>/dev/null;; esac; }
 isnum() { case "$1" in ''|.|*[!0-9.]*|*.*.*) return 1;; esac; awk -v n="$1" 'BEGIN{exit !(n+0>0)}'; }
+# priv_mkdir DIR: create ONE new directory (parent must exist), mode 700. Atomic: it fails (rc 1) only when mkdir fails, e.g. DIR exists, so it
+# can still be a lock. `mkdir -m 700` fails on Git Bash for Windows, so: (umask 077 && mkdir), then a best-effort chmod 700. The new dir must
+# be ours and not a symlink (else rc 2, a distinct error from "exists"; PRIV_RC holds the code). A filesystem that ignores chmod and shows a
+# wider mode only gets one warning: the dir is kept (never deleted, a lock must stay a lock) and the caller continues.
+PRIV_RC=0; PRIV_WARNED=0
+priv_mkdir() {
+  local d=$1 mode
+  PRIV_RC=1
+  (umask 077 && mkdir -- "$d") 2>/dev/null || return 1
+  chmod 700 -- "$d" 2>/dev/null || true
+  if [ -L "$d" ] || [ ! -d "$d" ] || { [ ! -O "$d" ] && case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) false;; *) true;; esac; }; then PRIV_RC=2; return 2; fi
+  PRIV_RC=0
+  case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac
+  mode=$(stat -c %a "$d" 2>/dev/null || stat -f %Lp "$d" 2>/dev/null) || mode=""
+  if [ "$mode" != 700 ] && [ "$PRIV_WARNED" = 0 ]; then
+    PRIV_WARNED=1; echo "warning: filesystem does not support private modes ($d is mode ${mode:-unknown}, not 700); continuing" >&2
+  fi
+  return 0
+}
 num_gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>b+0)}'; }
 
-TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""; ALLOW_CMDS=(); USAGE_TOTAL=0; SINCE=""; IGNORE_BREAKER=0
+DASHDASH=0; TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""; ALLOW_CMDS=(); USAGE_TOTAL=0; SINCE=""; IGNORE_BREAKER=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0;;
@@ -41,12 +60,16 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY=1; shift;;
     --allow-high) HIGH=1; shift;;
     --ignore-breaker) IGNORE_BREAKER=1; shift;;
-    --) shift; if [ $# -gt 0 ] && [ "$HAVE_TASK" = 0 ]; then TASK_ARG=$1; HAVE_TASK=1; shift; fi; [ $# -eq 0 ] || die "unexpected extra arguments";;
+    --) DASHDASH=1; shift; if [ $# -gt 0 ] && [ "$HAVE_TASK" = 0 ]; then TASK_ARG=$1; HAVE_TASK=1; shift; fi; [ $# -eq 0 ] || die "unexpected extra arguments";;
     -) [ "$HAVE_TASK" = 0 ] || die "more than one task given"; TASK_ARG=-; HAVE_TASK=1; shift;;
     -*) die "unknown option: $1 (see --help)";;
     *) [ "$HAVE_TASK" = 0 ] || die "more than one task given"; TASK_ARG=$1; HAVE_TASK=1; shift;;
   esac
 done
+
+if [ "$DASHDASH" = 0 ] && [ -n "$TASK_ARG" ] && [ "$TASK_ARG" != - ] && [ -f "$TASK_ARG" ]; then
+  die "the task argument '$TASK_ARG' is an existing file; the task would be that path as text. This looks like a file: did you mean --task-file $TASK_ARG ?"
+fi
 
 have git || die "git not found"
 have jq || die "jq not found"
@@ -320,7 +343,7 @@ if [ "$TOOL" = claude ] && [ "$PHASE" = run ]; then
     STACK_NOTE="no scripts/factory-allowlist.sh on the default branch (${DEF_NAME:-$DEF_SHA}): no stack commands are allowed (HEAD's copy is never used; merge the kit update first)"
   else
     : > "$TMP/stack.list"
-    mkdir -m 700 "$TMP/stk" && git archive --format=tar "$STACKREF" 2>/dev/null | tar -x -C "$TMP/stk" 2>/dev/null
+    priv_mkdir "$TMP/stk" && git archive --format=tar "$STACKREF" 2>/dev/null | tar -x -C "$TMP/stk" 2>/dev/null
     if [ ! -s "$TMP/stk/scripts/factory-stack.sh" ]; then
       STACK_NOTE="no scripts/factory-stack.sh on the default branch (${DEF_NAME:-$DEF_SHA}): no stack commands are allowed (HEAD's copy is never used)"
     elif ! { cd "$TMP/stk" && with_timeout "$STK_SECS" env -i PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C bash scripts/factory-stack.sh --list --no-rust < /dev/null > "$TMP/stack.list" 2>/dev/null; rc_s=$?; cd "$ROOT"; [ "$rc_s" = 0 ]; }; then
@@ -432,7 +455,7 @@ fi
 # ---- audit: opt-in decided HERE, and the hook is a private copy of the committed one, taken before the tool starts
 AUDIT_ON=0; AHOOK=""
 if [ "${OPEN_FACTORY_AUDIT:-}" = 1 ] || [ -e "$ROOT/.open-factory/audit.enabled" ]; then
-  mkdir -m 700 "$TMP/audit" || die "cannot create private audit dir"
+  priv_mkdir "$TMP/audit" || die "cannot create private audit dir"
   if git show "HEAD:.claude/hooks/audit-log.sh" > "$TMP/audit/audit-log.sh" 2>/dev/null && [ -s "$TMP/audit/audit-log.sh" ]; then
     chmod 500 "$TMP/audit/audit-log.sh"; AHOOK="$TMP/audit/audit-log.sh"; AUDIT_ON=1
   else
@@ -479,7 +502,8 @@ proc_start() { # best effort, same function for writer and checker: /proc start 
 }
 lock_field() { [ -f "$LOCKD/$1" ] && [ ! -L "$LOCKD/$1" ] && head -n1 "$LOCKD/$1" 2>/dev/null; return 0; }
 LOCKD="$RUNS/.tree.lock"; HOSTN=$(hostname 2>/dev/null || echo unknown); _try=0; _loops=0
-while ! mkdir -m 700 "$LOCKD" 2>/dev/null; do
+while ! priv_mkdir "$LOCKD"; do
+  [ "$PRIV_RC" = 1 ] || { [ "$PRIV_RC" != 2 ] || [ -L "$LOCKD" ] || rmdir "$LOCKD" 2>/dev/null; die "cannot create the working-tree lock $LOCKD safely (not owned by you, or a symlink); this is not a held lock"; }
   _loops=$((_loops + 1)); [ "$_loops" -le 12 ] || die "cannot take the working-tree lock $LOCKD"
   [ ! -L "$LOCKD" ] || die "$LOCKD is a symlink; refusing"
   lp=$(lock_field pid); lh=$(lock_field host); lst=$(lock_field proc_start); stale=0

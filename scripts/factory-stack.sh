@@ -10,6 +10,8 @@
 #   --require-complete  exit 3 when detection was incomplete (projects over the cap, skipped directories or symlinked manifests)
 #   --full-output  with --run: print a failing check's whole output (default: first 10 + last 15 lines and a saved log; in CI the full log in a group, nothing saved)
 #   --no-root   stay in the current directory (the project root) instead of jumping to the git toplevel (the Stop hook and the installer pass it)
+#   --only A,B  with --list/--run: only the checks with these exact names (used by factory-check.sh --baseline-ref)
+#   --failed-file PATH  with --run: append the name of each failing check to PATH, one per line (used by factory-check.sh for its summary)
 #   --config PATH  read overrides from PATH instead of .factory/stack.conf (which is then ignored); PATH must be a regular file
 # Detection looks at the root and manifests up to 2 directories deep, at most 12 projects (see docs/stacks.md). `.factory/stack.conf` (`name=command` lines) overrides or extends the
 # built-in checks. In CI that file must come from the default branch, never from the PR under test: its commands run through `bash -c`.
@@ -19,12 +21,14 @@ set -u
 # installer's source, serves the directory it was started in) and never with --no-root. A project that carries its own copy of the kit
 # (this script's parent directory is the current directory) is its own root.
 sdir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P); origpwd=$PWD; noroot=0
-mode=""; fullout=0; norust=0; quick=0; reqcomplete=0; incomplete=0; conf=.factory/stack.conf; confset=0
+mode=""; only=""; failfile=""; fullout=0; norust=0; quick=0; reqcomplete=0; incomplete=0; conf=.factory/stack.conf; confset=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --check-rust-tests) mode=rustreg;; --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;; --no-root) noroot=1;; --full-output) fullout=1;;
+    --only) [ $# -ge 2 ] || { echo "factory-stack: --only needs a comma-separated list of check names" >&2; exit 2; }; only=$2; shift;;
+    --failed-file) [ $# -ge 2 ] && [ -n "$2" ] || { echo "factory-stack: --failed-file needs a path" >&2; exit 2; }; failfile=$2; shift;;
     --config) [ $# -ge 2 ] && [ -n "$2" ] || { echo "factory-stack: --config needs a file path" >&2; exit 2; }; conf=$2; confset=1; shift;;
-    -h|--help) sed -n 2,15p "$0"; exit 0;;
+    -h|--help) sed -n 2,17p "$0"; exit 0;;
     *) echo "factory-stack: unknown option: $1" >&2; exit 2;;
   esac; shift
 done
@@ -222,7 +226,7 @@ mypy_files_set() {
   local f hdr
   for f in mypy.ini .mypy.ini pyproject.toml setup.cfg; do
     [ -f "$f" ] && [ ! -L "$f" ] || continue
-    case "$f" in pyproject.toml) hdr='^\[tool\.mypy\][[:space:]]*(#.*)?$';; *) hdr='^\[mypy\][[:space:]]*(#.*)?$';; esac
+    case "$f" in pyproject.toml) hdr='^[[]tool[.]mypy[]][[:space:]]*(#.*)?$';; *) hdr='^[[]mypy[]][[:space:]]*(#.*)?$';; esac   # bracket classes, not \[ : awk -v would process the escape (warning on gawk)
     grep -qE "$hdr" "$f" 2>/dev/null || continue
     awk -v h="$hdr" '/^\[/ { p = ($0 ~ h) } p && /^[[:space:]]*files[[:space:]]*=/ { f = 1 } END { exit !f }' "$f"; return
   done
@@ -286,7 +290,10 @@ if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; the
   elif inreq mypy; then
     [ "$mode" != run ] || echo "NOTE: python-mypy skipped in $cur: mypy is listed in requirements but not configured ([tool.mypy], mypy.ini or setup.cfg [mypy]); add a config to enable it." >&2
   fi
-  if [ -f pytest.ini ] || [ -f conftest.py ] || { [ -d tests ] && [ ! -f Cargo.toml ]; } || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest "${uvr}pytest" 1; fi
+  # pytest evidence: its own config, tox running it, listed requirements, or test_*.py / *_test.py files in tests/ or test/ (not in a Cargo.toml repo)
+  pytest_tests() { local td; [ ! -f Cargo.toml ] || return 1; for td in tests test; do [ -d "$td" ] && [ ! -L "$td" ] && [ -n "$(find "$td" -maxdepth 3 -type f \( -name 'test_*.py' -o -name '*_test.py' \) -print 2>/dev/null | head -n 1)" ] && return 0; done; return 1; }
+  pytest_tox() { mfok tox.ini && awk '/^[[]/ { t = ($0 ~ /^[[]testenv/) } t && /pytest/ { f = 1 } END { exit !f }' tox.ini; }
+  if [ -f pytest.ini ] || [ -f conftest.py ] || pytest_tests || pytest_tox || has pyproject.toml '^\[tool\.pytest' || has setup.cfg '^\[tool:pytest' || inreq pytest; then add python python-pytest "${uvr}pytest" 1; fi
 fi
 
 # Go
@@ -416,6 +423,7 @@ while [ "$i" -lt "${#nm[@]}" ]; do
   # sl: 0 always, 1 slow (left out by --quick), 2 quick-only (left out without --quick: the slow check covers it)
   if [ "$quick" = 1 ] && [ "${sl[$i]}" = 1 ]; then i=$((i+1)); continue; fi
   if [ "$quick" = 0 ] && [ "${sl[$i]}" = 2 ]; then i=$((i+1)); continue; fi
+  if [ -n "$only" ]; then case ",$only," in *",${nm[$i]},"*) ;; *) i=$((i+1)); continue;; esac; fi
   total=$((total+1))
   if [ "$mode" = list ]; then printf '%s\t%s\t%s\n' "${st[$i]}" "${nm[$i]}" "${cm[$i]}"
   else
@@ -484,6 +492,9 @@ while [ "$i" -lt "${#nm[@]}" ]; do
         *) echo "HINT: ${nm[$i]}: see the output above (full output: ${keep:-not saved})." >&2;;
       esac
       failed=$((failed+1))
+      [ -z "$failfile" ] || printf '%s\n' "${nm[$i]}" >> "$failfile"
+      # a missing tool (rc 127) is never a pre-existing lint/format failure: factory-check --baseline-ref must not excuse it
+      [ -z "$failfile" ] || [ "$rc" != 127 ] || printf '%s\n' tool-missing >> "$failfile"
     fi
     [ -z "$clog" ] || rm -f "$clog"
   fi

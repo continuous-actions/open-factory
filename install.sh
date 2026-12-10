@@ -35,7 +35,7 @@ old_gitignore="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed
 # ignore lines the installer added, one per line; older manifests that say "created" (it made the whole file) own all five
 manifest_ignored() {
   [ -f "$old_manifest" ] || return 0
-  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split(".claude/settings.local.json|.open-factory/audit/|.open-factory/trust/|.factory/lanes/|.factory/runs/|__pycache__/|*.pyc|.gradle/|.env|.env.*|!.env.example|node_modules/|*.egg-info/|.venv/|/build/|/dist/|build/|dist/|/target/|target/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
+  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split(".claude/settings.local.json|.open-factory/audit/|.open-factory/trust/|.open-factory/scan/|.factory/lanes/|.factory/runs/|__pycache__/|*.pyc|.gradle/|.env|.env.*|!.env.example|node_modules/|*.egg-info/|.venv/|/build/|/dist/|build/|dist/|/target/|target/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
     /^  "ignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); if (l in k) print l}'
   if [ "$old_gitignore" = created ] && ! grep -q '"ignored"' "$old_manifest"; then printf '%s\n' .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/; fi
 }
@@ -215,10 +215,10 @@ has_glob() { local f; for f in "$@"; do [ -e "$f" ] || [ -L "$f" ] && return 0; 
 refuse() { warn "$1 is a symlink, or sits inside a symlink that points outside the target or under a .git folder, so the installer did not write it"; echo "skipped $1 (symlink, or under .git)"; }
 has() { local t; for t in "${tool_list[@]}"; do [ "$t" = "$1" ] && return 0; done; return 1; }
 
-gi_added="$(mktemp)"; el_added="$(mktemp)"; el_state=""; sorted_eignored="$(mktemp)"; pr_added="$(mktemp)"; pr_state=""; sorted_pignored="$(mktemp)"; new_entries="$(mktemp)"; new_links="$(mktemp)"; sorted_entries="$(mktemp)"; sorted_links="$(mktemp)"
+gi_added="$(mktemp)"; el_added="$(mktemp)"; el_state=""; sorted_eignored="$(mktemp)"; pr_added="$(mktemp)"; pr_state=""; sorted_pignored="$(mktemp)"; sorted_ignored="$(mktemp)"; notes_f="$(mktemp)"; new_entries="$(mktemp)"; new_links="$(mktemp)"; sorted_entries="$(mktemp)"; sorted_links="$(mktemp)"
 gi_state=""   # created: the installer made .gitignore; appended: it added a line to yours
 inst_log="$(mktemp)"; unch=0
-trap 'rm -f "$inst_log" "$gi_added" "$el_added" "$sorted_eignored" "$pr_added" "$sorted_pignored" "$sorted_ignored" "$new_entries" "$new_links" "$sorted_entries" "$sorted_links"' EXIT
+trap 'rm -f "$inst_log" "$gi_added" "$el_added" "$sorted_eignored" "$pr_added" "$sorted_pignored" "$sorted_ignored" "$notes_f" "$new_entries" "$new_links" "$sorted_entries" "$sorted_links"' EXIT
 category() { # target-relative path -> summary category
   case "$1" in
     */hooks/*) echo hooks;; */skills/*) echo skills;; */agents/*) echo agents;; */rules/*|rules-src/*|*/instructions/*) echo rules;;
@@ -252,10 +252,17 @@ if [ "$with_rust" = 0 ] && [ -f "$src/scripts/factory-stack.sh" ] && ! has_cargo
   # same detection as `factory-stack.sh --list` (read-only: it only looks at root files); custom rows come from stack.conf, not detection
   other_stacks="$(stack_run --list --no-rust 2>/dev/null | awk -F'\t' '$1!="" && $1!="custom" && $1!="rust" && $1!="docs"{print $1}' | LC_ALL=C sort -u | tr '\n' ' ')" || other_stacks=""
   [ -n "${other_stacks// /}" ] && skip_rust=1
-  if [ -z "${other_stacks// /}" ]; then   # a manifest with no configured tools (a bare pyproject.toml, a package.json without scripts) is still not a Rust repo
-    pm=$(find "$dst" -maxdepth 3 \( -name node_modules -o -name target -o -name .git -o -name .venv \) -prune -o \( -name pyproject.toml -o -name 'requirements*.txt' -o -name setup.py -o -name setup.cfg -o -name package.json -o -name go.mod -o -name pom.xml -o -name 'build.gradle*' \) -print 2>/dev/null | head -1)
-    [ -n "$pm" ] && { other_stacks="${pm##*/}"; skip_rust=1; }
+  # name the real manifest: root files first, in a fixed order, then the first one found up to 3 levels down (shown by relative path)
+  pm=""
+  for m in pyproject.toml setup.py setup.cfg package.json go.mod pom.xml build.gradle build.gradle.kts; do [ -f "$dst/$m" ] && { pm="$m"; break; }; done
+  if [ -z "$pm" ]; then for f in "$dst"/requirements*.txt; do [ -f "$f" ] && { pm="${f##*/}"; break; }; done; fi
+  if [ -z "$pm" ]; then
+    pm=$(find "$dst" -maxdepth 3 \( -name node_modules -o -name target -o -name .git -o -name .venv \) -prune -o \( -name pyproject.toml -o -name 'requirements*.txt' -o -name setup.py -o -name setup.cfg -o -name package.json -o -name go.mod -o -name pom.xml -o -name 'build.gradle*' \) -print 2>/dev/null | LC_ALL=C sort | head -1)
+    pm="${pm#"$dst"/}"
   fi
+  if [ -z "${other_stacks// /}" ]; then   # a manifest with no configured tools (a bare pyproject.toml, a package.json without scripts) is still not a Rust repo
+    [ -n "$pm" ] && { other_stacks="$pm"; skip_rust=1; }
+  elif [ -n "$pm" ] && [ "$(printf '%s' "${other_stacks% }" | wc -w | tr -d ' ')" = 1 ]; then other_stacks="${other_stacks% } ($pm)"; fi
 fi
 copy() { # kit-relative source path, target-relative path
   local rel="$1" out="$dst/$2" want old have
@@ -284,6 +291,7 @@ copy_tree() { # kit-relative dir, target-relative prefix ("" for same)
 
 warnings=(); conflicts=()
 warn() { warnings+=("$1"); }
+note() { printf '%s\n' "$1" >> "$notes_f"; }   # long advice: printed with --verbose, one pointer line otherwise
 has_line() { [ -f "$1" ] && awk -v l="$2" '{sub(/\r$/,"")} $0==l{f=1} END{exit !f}' "$1"; }   # exact line, CR-insensitive
 append_line() { # file, line: append the line unless the file already has it, never gluing onto the last line; keeps CRLF files CRLF
   local f="$1" line="$2" eol='\n'
@@ -396,7 +404,12 @@ merge_settings() { # merge the kit's .claude/settings.json into an existing one
   rm -f "$tmp"
 }
 
-if has claude && ! command -v jq >/dev/null; then echo "error: jq is required by the Claude Code hooks; install it and re-run." >&2; exit 1; fi
+if has claude && ! command -v jq >/dev/null; then
+  echo "error: jq is required (the Claude Code hooks and the settings merge use it) and was not found on PATH." >&2
+  echo "  install it, then re-run:  macOS: brew install jq   Debian/Ubuntu: sudo apt install jq   Windows: winget install jqlang.jq  or  choco install jq" >&2
+  echo "  (Git Bash: open a new terminal after installing so PATH is refreshed)" >&2
+  exit 1
+fi
 
 # One source per thing: Claude Code reads .claude/skills and .claude/rules, so a Claude-only install does not also
 # get .agents/skills or rules-src. Other tools read .agents/skills; Codex and Gemini read rules-src.
@@ -418,7 +431,6 @@ for s in risk-tier audit-report audit-seal audit-export factory-scan reviewer-tr
 done
 
 if [ "$skip_rust" = 1 ]; then
-  echo "detected non-Rust stack (${other_stacks% }) and no Cargo.toml nearby: skipping the Rust-only agents (rust-specialist, wasm-specialist) and rules (rust, wasm-core); pass --with-rust to install them"
   # scaffold .factory/stack.conf once, only if the stack script offers --init and you have none
   if [ ! -e "$dst/.factory/stack.conf" ] && [ ! -L "$dst/.factory/stack.conf" ] && safe_write .factory/stack.conf && grep -q -- '--init' "$src/scripts/factory-stack.sh"; then
     if stack_run --init >/dev/null 2>&1; then echo "scaffolded .factory/stack.conf (edit it to set your checks)"; fi
@@ -446,19 +458,19 @@ else
   if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/setup.py" ] || [ -f "$dst/setup.cfg" ] || has_glob "$dst"/requirements*.txt; then
     stack_ign+=('*.egg-info/' .venv/)
     for d in build dist; do   # anchored to the root; skipped when the folder holds tracked files (it is not build output then) or the user already ignores it
-      if [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- "$d" 2>/dev/null | head -1)" ]; then echo "not ignoring /$d/ in .gitignore: git tracks files under $d/"
+      if [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- "$d" 2>/dev/null | head -1)" ]; then note "not ignoring /$d/ in .gitignore: git tracks files under $d/"
       elif has_line "$dst/.gitignore" "$d/" || has_line "$dst/.gitignore" "/$d/"; then :
       else stack_ign+=("/$d/"); fi
     done
   fi
   if has_cargo; then   # Rust build output: only for a Cargo.toml at the root (an unanchored target/ could hide source folders named target)
-    if [ ! -f "$dst/Cargo.toml" ]; then echo "note: Cargo.toml is not at the repo root, so target/ was not added to .gitignore; add /<crate dir>/target/ for your crates"
-    elif [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- target 2>/dev/null | head -1)" ]; then echo "not ignoring target/ in .gitignore: git tracks files under target/"
+    if [ ! -f "$dst/Cargo.toml" ]; then note "Cargo.toml is not at the repo root, so target/ was not added to .gitignore; add /<crate dir>/target/ for your crates"
+    elif [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- target 2>/dev/null | head -1)" ]; then note "not ignoring target/ in .gitignore: git tracks files under target/"
     elif has_line "$dst/.gitignore" "target/" || has_line "$dst/.gitignore" "/target/" || has_line "$dst/.gitignore" "/target" || has_line "$dst/.gitignore" "target"; then :
     else stack_ign+=(/target/); fi
   fi
   # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
-  for g in ${claude_ign[@]+"${claude_ign[@]}"} .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' ${stack_ign[@]+"${stack_ign[@]}"}; do
+  for g in ${claude_ign[@]+"${claude_ign[@]}"} .open-factory/audit/ .open-factory/trust/ .open-factory/scan/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' ${stack_ign[@]+"${stack_ign[@]}"}; do
     case "$g" in *$'\n'*|*$'\r'*) continue;; esac
     if ! has_line "$dst/.gitignore" "$g"; then
       if append_line "$dst/.gitignore" "$g"; then
@@ -467,7 +479,7 @@ else
       else warn ".gitignore: could not add $g"; fi
     fi
   done
-  if [ -s "$gi_added" ]; then echo "added to .gitignore: $(paste -sd' ' "$gi_added")"; fi
+  if [ -s "$gi_added" ]; then note "added to .gitignore: $(paste -sd' ' "$gi_added")"; fi
   # the kit's ignore lines do nothing for files git already tracks: suggest untracking them (no action taken)
   if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
     tracked_ign=()   # fixed pathspecs only: names of files in the repo are never printed (the line is meant to be pasted)
@@ -479,7 +491,7 @@ else
       && [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- target 2>/dev/null | head -1)" ]; then tracked_ign+=("'target'"); fi
     [ -n "$(git -c core.fsmonitor=false -C "$dst" ls-files -- ':(glob)**/*.pyc' ':(glob)**/__pycache__/**' 2>/dev/null | head -1)" ] && tracked_ign+=("':(glob)**/__pycache__'" "':(glob)**/*.pyc'")
     if [ ${#tracked_ign[@]} -gt 0 ]; then
-      echo "note: git already tracks files the kit ignores (.gitignore does not apply to tracked files); to untrack them: git rm -r --cached --ignore-unmatch -- ${tracked_ign[*]}"
+      note "git already tracks files the kit ignores (.gitignore does not apply to tracked files); to untrack them: git rm -r --cached --ignore-unmatch -- ${tracked_ign[*]}"
     fi
   fi
 fi
@@ -505,7 +517,7 @@ elif [ "$has_legacy" = 1 ]; then
     [ -s "$el_added" ] && lint_note="added to .eslintignore so 'npm run lint' skips the kit: $(paste -sd' ' "$el_added") (a flat eslint config needs ignores: [...] instead)."
   else refuse .eslintignore; fi
 fi
-[ -n "$lint_note" ] && echo "note: $lint_note"
+[ -n "$lint_note" ] && note "$lint_note"
 # Other tracked-file linters (eclint, prettier, lint-staged, pre-commit) also walk the kit's files (hooks, skills, scripts):
 # list the kit paths to exclude, with a per-tool hint. .prettierignore is appended idempotently (and undone by --uninstall)
 # when it exists or prettier is a dependency; nothing here fails the install.
@@ -526,16 +538,29 @@ if [ "$has_prettier" = 1 ]; then
         echo "$g" >> "$pr_added"; [ -n "$pr_state" ] || { if [ "$pr_existed" = 1 ]; then pr_state=appended; else pr_state=created; fi; }
       else warn ".prettierignore: could not add $g"; fi
     done
-    [ -s "$pr_added" ] && echo "note: added the kit's files under these paths to .prettierignore: $(paste -sd' ' "$pr_added")"
+    [ -s "$pr_added" ] && note "added the kit's files under these paths to .prettierignore: $(paste -sd' ' "$pr_added")"
   else refuse .prettierignore; fi
 fi
+kit_excl='.claude/ .agents/ .open-factory/ .factory/ scripts/factory-*'
 if [ -n "$lint_tools" ]; then
-  echo "note: found$(echo $lint_tools | sed 's/ /, /g; s/^/ /'): these may check every tracked file, and the kit's files (hooks, skills, scripts) are not your code, so exclude: .claude/ .agents/ .open-factory/ scripts/factory-* .factory/"
-  echo "      hints: eclint: add the paths to your eclint glob (for example a '!.claude/**' pattern in the script) or an .eclintignore if your wrapper reads one; prettier: .prettierignore (done above); lint-staged: narrow the globs in its config; pre-commit: add them to 'exclude:' in .pre-commit-config.yaml. The install does not fail either way."
+  note "found$(echo $lint_tools | sed 's/ /, /g; s/^/ /'): these may check every tracked file, and the kit's files (hooks, skills, scripts) are not your code, so exclude: $kit_excl"
+  note "  hints: eclint: add '!.claude/**' style patterns to your eclint glob (or an .eclintignore if your wrapper reads one); editorconfig-checker: add the paths to \"Exclude\" in .ecrc; prettier: .prettierignore (done above); lint-staged: narrow the globs in its config; pre-commit: add them to 'exclude:' in .pre-commit-config.yaml. The install does not fail either way."
 fi
-if [ -f "$dst/package.json" ]; then echo "note: lane worktrees live in .factory/lanes/ while lanes exist: add '.factory/**' to the exclude of vitest/jest (exclude: ['.factory/**']) and to tsconfig \"exclude\", or they run and compile the lane copies."; fi
-if [ -f "$dst/pyproject.toml" ] && [ ! -d "$dst/.venv" ] && [ ! -d "$dst/venv" ] && ! grep -qs '^python-venv=' "$dst/.factory/stack.conf" && [ "${OPEN_FACTORY_VENV:-}" != 1 ]; then echo "note: Python checks run the tools on PATH; to run them from a project virtualenv instead, set python-venv=1 in .factory/stack.conf or OPEN_FACTORY_VENV=1 (docs/stacks.md in the kit)."; fi
-if [ -f "$dst/pyproject.toml" ] || [ -f "$dst/.flake8" ] || [ -f "$dst/.golangci.yml" ]; then echo "note: if ruff, flake8 or golangci-lint run over the whole repo, exclude scripts/factory-*, .claude/, .agents/, .open-factory/ and .factory/lanes/ so the kit does not fail your lint."; fi
+# License-header checks (Apache RAT) fail on the kit's markdown, json and shell files: show the exact exclude block. pom.xml is never edited.
+if [ -f "$dst/pom.xml" ] && grep -Eq 'apache-rat-plugin|org\.apache\.rat' "$dst/pom.xml" 2>/dev/null; then
+  note "Apache RAT found in pom.xml: its license check will flag the kit's files (AGENTS.md, CLAUDE.md, .claude/, scripts/factory-*, ...). The installer does not edit your pom.xml; add inside the apache-rat-plugin <configuration>:"
+  note "      <excludes><exclude>.claude/**</exclude><exclude>.agents/**</exclude><exclude>.open-factory/**</exclude><exclude>.factory/**</exclude><exclude>scripts/factory-*</exclude><exclude>scripts/pr-guard-paths.sh</exclude><exclude>scripts/risk-tier.sh</exclude><exclude>scripts/audit-*.sh</exclude><exclude>scripts/safe-merge.sh</exclude><exclude>AGENTS.md</exclude><exclude>CLAUDE.md</exclude><exclude>GEMINI.md</exclude></excludes>"
+  note "      (merge with your existing <excludes>; do not use -Drat.skip=true, it turns the check off for your own files too). The factory gate runs 'mvn -q verify' from .factory/stack.conf; once the excludes are committed it needs no override."
+fi
+if [ -f "$dst/.flake8" ] || { [ -f "$dst/setup.cfg" ] && grep -q '^\[flake8\]' "$dst/setup.cfg" 2>/dev/null; } || { [ -f "$dst/tox.ini" ] && grep -q '^\[flake8\]' "$dst/tox.ini" 2>/dev/null; }; then
+  note "flake8 config found: add to its [flake8] section:  extend-exclude = .claude,.agents,.open-factory,.factory,scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py"
+fi
+if [ -f "$dst/ruff.toml" ] || [ -f "$dst/.ruff.toml" ] || { [ -f "$dst/pyproject.toml" ] && grep -q '^\[tool\.ruff' "$dst/pyproject.toml" 2>/dev/null; }; then
+  note "ruff config found: add to [tool.ruff] (pyproject.toml) or the top of ruff.toml:  extend-exclude = [\".claude\", \".agents\", \".open-factory\", \".factory\", \"scripts/factory-memory.py\", \"scripts/factory-insights.py\", \"scripts/factory-skills.py\", \"scripts/factory-trace-eval.py\"]"
+fi
+if [ -f "$dst/package.json" ]; then note "lane worktrees live in .factory/lanes/ while lanes exist: add '.factory/**' to the exclude of vitest/jest (exclude: ['.factory/**']) and to tsconfig \"exclude\", or they run and compile the lane copies."; fi
+if [ -f "$dst/pyproject.toml" ] && [ ! -d "$dst/.venv" ] && [ ! -d "$dst/venv" ] && ! grep -qs '^python-venv=' "$dst/.factory/stack.conf" && [ "${OPEN_FACTORY_VENV:-}" != 1 ]; then note "Python checks run the tools on PATH; to run them from a project virtualenv instead, set python-venv=1 in .factory/stack.conf or OPEN_FACTORY_VENV=1 (docs/stacks.md in the kit)."; fi
+if [ -f "$dst/.golangci.yml" ]; then note "golangci-lint config found: exclude scripts/factory-*, .claude/, .agents/, .open-factory/ and .factory/lanes/ (run.skip-dirs / issues.exclude-dirs) so the kit does not fail your lint."; fi
 has codex   && copy_tree dist/codex/.codex ".codex/"
 has cursor  && copy_tree dist/cursor/.cursor ".cursor/"
 has gemini  && { copy dist/gemini/GEMINI.md GEMINI.md; link_contract GEMINI.md import; copy_tree dist/gemini/.gemini ".gemini/"; }
@@ -575,7 +600,7 @@ done; all_tools="${all_tools#,}"
 { cat "$new_entries"; manifest_files; } | LC_ALL=C sort -k1,1 -s | awk '!seen[$1]++' > "$sorted_entries"
 { cat "$new_links"; manifest_links; } | LC_ALL=C sort -u > "$sorted_links"
 # recorded ignore lines: what this run added plus what earlier runs recorded (a pre-per-line manifest that says "created" owns all five)
-sorted_ignored="$(mktemp)"; { cat "$gi_added"; manifest_ignored; } | LC_ALL=C sort -u > "$sorted_ignored"
+{ cat "$gi_added"; manifest_ignored; } | LC_ALL=C sort -u > "$sorted_ignored"
 { cat "$el_added"; manifest_eslintignored; } | LC_ALL=C sort -u > "$sorted_eignored"
 { cat "$pr_added"; manifest_prettierignored; } | LC_ALL=C sort -u > "$sorted_pignored"
 if [ -z "$pr_state" ]; then case "$old_prettierignore" in created|appended) pr_state="$old_prettierignore";; esac; fi
@@ -611,47 +636,81 @@ if [ ${#warnings[@]} -gt 0 ]; then
   echo "" >&2; echo "WARNING: the install is incomplete:" >&2
   for w in "${warnings[@]}"; do echo "  - $w" >&2; done
 fi
-[ "$skipped_rust" -gt 0 ] && echo "Skipped $skipped_rust Rust-only file(s) (no Cargo.toml within 3 levels; stack: ${other_stacks% })."
+# ---- summary: short facts first, notes behind --verbose, the NEXT STEP box last ----
+[ "$skipped_rust" -gt 0 ] && echo "Stack: ${other_stacks% }, no Cargo.toml within 3 levels: skipped $skipped_rust Rust-only agent/rule file(s) (rust-specialist, wasm-specialist, rust and wasm-core rules); --with-rust installs them."
 n_inst=$(wc -l < "$inst_log" | tr -d ' ')
 if [ "$n_inst" -gt 0 ] || [ "$unch" -gt 0 ]; then
   cats="$(LC_ALL=C sort "$inst_log" | uniq -c | awk '{printf "%s%s %s", (NR>1?", ":""), $2, $1}')"
   echo "installed $n_inst files${cats:+: $cats}${unch:+; $unch unchanged}$([ "$verbose" = 1 ] || echo ' (--verbose lists every file)')" | sed 's/; 0 unchanged//'
 fi
-echo "Also installed scripts/safe-merge.sh: a guarded PR merge (head contains base, CI green on that exact head, merge pinned to the SHA)."
-echo "Done ($tools). Hook guards installed for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)} (see adapters/README.md for what each enforces)."
-has claude || echo "NOTE: the secret guard covers agent tool calls only (with $tools via .agents/hooks, runtime UNVERIFIED; see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'."
+echo "Done ($tools). Hook guards for:$(has claude && echo -n " claude")${hook_tools:- (no other tools)}. Also installed scripts/safe-merge.sh (guarded PR merge)."
+if has claude; then echo "Secret guard: agent tool calls only; nothing blocks a human 'git add -f .env && git commit'."
+else echo "NOTE: the secret guard covers agent tool calls only (with $tools via .agents/hooks, runtime UNVERIFIED; see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'."; fi
+if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
+  gi_edited=0; if [ -s "$gi_added" ] || [ -n "$(manifest_ignored)" ]; then gi_edited=1; fi
+  el_edited=0; if [ -s "$el_added" ] || [ -n "$(manifest_eslintignored)" ]; then el_edited=1; fi
+  pr_edited=0; if [ -s "$pr_added" ] || [ -n "$(manifest_prettierignored)" ]; then pr_edited=1; fi
+  note "Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md in the kit). The secret guard is a regex guardrail, not a security boundary or sandbox."
+  note "Secret guard: agent tool calls are guarded (Claude Code natively; other tools via .agents/hooks, runtime UNVERIFIED, see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'; --install-hook runs panic/fmt/stack checks only, not a secret check."
+  if [ "$pr_edited" = 1 ]; then note ".prettierignore was edited (the kit's files under .claude/, .agents/, .open-factory/, .factory/ and scripts/factory-* were added; other kit folders for your tools are not covered)."; fi
+  if [ "$el_edited" = 1 ]; then note ".eslintignore was edited (kit paths added so 'npm run lint' skips them)."; fi
+  if [ "$gi_edited" = 1 ]; then note ".gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them."; fi
+fi
+nnotes=$(wc -l < "$notes_f" | tr -d ' ')
+if [ "$nnotes" -gt 0 ]; then
+  if [ "$verbose" = 1 ]; then echo ""; echo "Notes:"; sed 's/^/  /' "$notes_f"
+  else echo "$nnotes line(s) of notes (.gitignore edits, linter and test-runner excludes, guard details) are hidden: re-run with --verbose to read them (safe to repeat)."; fi
+fi
 if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   # pathspecs derived from the manifest (files and link entries; each validated, since an old manifest is untrusted): top-level kit folders,
   # the workflow file by itself, top-level files; scripts/ is named as a folder, so the commit may also pick up scripts of your own
   # (check `git status` first). .factory/ is limited to stack.conf; *.factory-new and *.factory-backup are excluded.
   set -f
-  kit_list=""
   { manifest_files | cut -d' ' -f1; manifest_links | sed 's/:[a-z]*$//'; } > "$inst_log.paths" 2>/dev/null || true
   while IFS= read -r p; do
     [ -n "$p" ] && valid_rel "$p" || continue
     case "$p" in .github/workflows/*) top="$p";; .github/*/*) top="$(printf '%s' "$p" | cut -d/ -f1-2)";; */*) top="${p%%/*}";; *) top="$p";; esac
     printf '%s\n' "$top"
   done < "$inst_log.paths" > "$inst_log.top"
-  gi_edited=0; if [ -s "$gi_added" ] || [ -n "$(manifest_ignored)" ]; then gi_edited=1; fi
-  el_edited=0; if [ -s "$el_added" ] || [ -n "$(manifest_eslintignored)" ]; then el_edited=1; fi
-  pr_edited=0; if [ -s "$pr_added" ] || [ -n "$(manifest_prettierignored)" ]; then pr_edited=1; fi
   { cat "$inst_log.top"; echo .open-factory; [ "$gi_edited" = 1 ] && echo .gitignore; [ "$el_edited" = 1 ] && echo .eslintignore; [ "$pr_edited" = 1 ] && echo .prettierignore; [ -e "$dst/.factory/stack.conf" ] && echo .factory/stack.conf; true; } | grep . | LC_ALL=C sort -u > "$inst_log.top2" || true
-  while IFS= read -r p; do if [ -e "$dst/$p" ]; then kit_list="$kit_list $(printf '%q' "$p")"; fi; done < "$inst_log.top2"
-  rm -f "$inst_log.paths" "$inst_log.top" "$inst_log.top2"
+  # Which kit paths does your .gitignore hide (for example a '.*' rule)? A plain `git add` refuses them. Only EXACT kit files that are
+  # ignored get `git add -f`, never whole folders: a folder could also hold an ignored secret (.gemini/.env, .cursor/mcp.json).
+  { cat "$inst_log.top2"
+    grep -E '^[^ ]+$' "$inst_log.paths" | while IFS= read -r vp; do valid_rel "$vp" && printf '%s\n' "$vp"; done
+    echo .open-factory/manifest.json; echo .open-factory/risk-tiers.conf
+  } | LC_ALL=C sort -u | while IFS= read -r p; do
+    if [ -e "$dst/$p" ] || [ -L "$dst/$p" ]; then printf '%s\n' "$p"; fi
+  done > "$inst_log.chk"
+  git --no-pager -c core.fsmonitor=false -C "$dst" check-ignore --no-index --stdin < "$inst_log.chk" > "$inst_log.ign" 2>/dev/null || true
+  force_list=""; plain_list=""
+  while IFS= read -r p; do   # exact files (not directories) that are ignored
+    [ -d "$dst/$p" ] && [ ! -L "$dst/$p" ] && continue
+    if grep -qxF -- "$p" "$inst_log.ign" 2>/dev/null; then force_list="$force_list $(printf '%q' "$p")"; fi
+  done < "$inst_log.chk"
+  while IFS= read -r p; do   # top-level entries that are not ignored themselves
+    if [ -e "$dst/$p" ] || [ -L "$dst/$p" ]; then
+      if ! grep -qxF -- "$p" "$inst_log.ign" 2>/dev/null; then plain_list="$plain_list $(printf '%q' "$p")"; fi
+    fi
+  done < "$inst_log.top2"
+  rm -f "$inst_log.paths" "$inst_log.top" "$inst_log.top2" "$inst_log.chk" "$inst_log.ign"
   set +f
-  kit_list="$kit_list $(printf '%q' ':(exclude)*.factory-new') $(printf '%q' ':(exclude)*.factory-backup')"
+  excl="$(printf '%q' ':(exclude)*.factory-new') $(printf '%q' ':(exclude)*.factory-backup') $(printf '%q' ':(exclude,glob)**/.env') $(printf '%q' ':(exclude,glob)**/.env.*') $(printf '%q' ':(exclude).claude/settings.local.json') $(printf '%q' ':(exclude).open-factory/audit') $(printf '%q' ':(exclude).open-factory/trust') $(printf '%q' ':(exclude).open-factory/scan') $(printf '%q' ':(exclude).open-factory/audit.enabled')"
+  if [ -n "$force_list" ]; then echo "WARNING: your .gitignore hides kit files, so a plain 'git add' skips or refuses them; the commands below use 'git add -f' for those exact files only (never whole folders)."; fi
   echo ""
   echo "+----------------------------------------------------------------------+"
   echo "| NEXT STEP: commit the kit on your DEFAULT branch (then push)         |"
   echo "+----------------------------------------------------------------------+"
-  echo "  cd $(printf '%q' "$dst") && git add --$kit_list && git commit -m 'Add Open Factory'"
+  if [ -z "$force_list" ]; then
+    echo "  cd $(printf '%q' "$dst") && git add --$plain_list $excl && git commit -m 'Add Open Factory'"
+  else
+    echo "  cd $(printf '%q' "$dst")"
+    echo "  git add -f --$force_list $excl"
+    if [ -n "$plain_list" ]; then echo "  git add --$plain_list $excl"; fi
+    echo "  git commit -m 'Add Open Factory'"
+    echo "  git show --stat --format=%s HEAD   # check AGENTS.md and the kit folders are in the commit"
+  fi
   echo "  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there."
-  if [ -e "$dst/.factory/stack.conf" ]; then echo "  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review)."; fi
-  echo "  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md in the kit). The secret guard is a regex guardrail, not a security boundary or sandbox."
-  echo "  Secret guard: agent tool calls are guarded (Claude Code natively; other tools via .agents/hooks, runtime UNVERIFIED, see adapters/README.md). Nothing blocks a human 'git add -f .env && git commit'; --install-hook runs panic/fmt/stack checks only, not a secret check."
-  if [ "$pr_edited" = 1 ]; then echo "  .prettierignore was edited (the kit's files under .claude/, .agents/, .open-factory/, .factory/ and scripts/factory-* were added; other kit folders for your tools are not covered)."; fi
-  if [ "$el_edited" = 1 ]; then echo "  .eslintignore was edited (kit paths added so 'npm run lint' skips them)."; fi
-  if [ "$gi_edited" = 1 ]; then echo "  .gitignore was edited; also stage your own lockfiles (package-lock.json etc.) if the install created or changed them."; fi
+  if [ -e "$dst/.factory/stack.conf" ]; then echo "  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review). First 5 minutes: docs/first-run.md in the kit."; fi
 else
   echo "Next: start your tool in $dst and describe an outcome."
 fi

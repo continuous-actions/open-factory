@@ -70,7 +70,7 @@ expect_fail "bad name upper"    'invalid lane name' lc "$R" plan "$(m bn 'Alpha:
 expect_fail "bad name under"    'invalid lane name' lc "$R" plan "$(m bn2 'a_b: a/')"
 expect_fail "duplicate name"    'duplicate' lc "$R" plan "$(m dn $'a1: a/\na1: b/')"
 expect_fail "name starting with -" 'invalid lane name' lc "$R" plan "$(m dash $'-x: a/')"
-expect_fail "task name starting with -" 'invalid lane name' lc "$R" plan "$(m dash2 $'x: a/\n-x.task: t.md')"
+expect_fail "task name starting with -" 'invalid (or reserved )?lane name' lc "$R" plan "$(m dash2 $'x: a/\n-x.task: t.md')"
 expect_fail "reserved .git"     'reserved' lc "$R" plan "$(m rg 'a1: .git/config')"
 expect_fail "protected .claude" 'reserved' lc "$R" plan "$(m pc 'a1: .claude/settings.json')"
 expect_fail "protected AGENTS"  'reserved' lc "$R" plan "$(m pa 'a1: AGENTS.md')"
@@ -1359,6 +1359,84 @@ lc "$R" init - >"$T/out" 2>&1
 R=$(newrepo ck1); lc "$R" start "$(m ck1 $'alpha: a/\nbeta: b/')" >/dev/null 2>&1
 lc "$R" check >"$T/out" 2>&1
 grep -q '^check OK (light check' "$T/out" && grep -q 'merge and publish run the full gate' "$T/out" && ok "check says it is the light check" || bad "check light note" "$(tr '\n' '|' <"$T/out")"
+
+# ---- round 1 fixes: Windows mkdir, init paths/layouts, run FILE, manifest keys, gate hints, baseline ----
+# mkdir shim that rejects -m (Git Bash for Windows): start must still work, and leave no stray private dir
+mkdir -p "$T/nom/bin"
+cat > "$T/nom/bin/mkdir" <<'SHIM'
+#!/usr/bin/env bash
+for a in "$@"; do case $a in -m|-m*) echo "mkdir: cannot change permissions of '${*: -1}'" >&2; exit 1 ;; esac; done
+exec /bin/mkdir "$@"
+SHIM
+chmod +x "$T/nom/bin/mkdir"
+R=$(newrepo wm1)
+(cd "$R" && PATH="$T/nom/bin:$PATH" bash "$L" start "$(m wm1 $'alpha: a/\nbeta: b/')") >"$T/out" 2>&1 && ok "start works when mkdir rejects -m" || bad "start with mkdir shim" "$(tr '\n' '|' <"$T/out")"
+grep -rn 'mkdir -m' "$L" "$PWD/scripts/factory-run.sh" | grep -v '^[^:]*:[0-9]*:#' | grep -q . && bad "mkdir -m still used" || ok "no mkdir -m left in the scripts"
+
+# init: absolute Windows-style FILE is not prefixed with PWD; default path is outside the repo and next: prints it
+R=$(newrepo wi1)
+case $(uname -s) in MINGW*|MSYS*|CYGWIN*) (cd "$R" && bash "$L" init 'E:/nowhere/x.lanes') >"$T/out" 2>&1; grep -q "$R/E:" "$T/out" && bad "init prefixed PWD to E:/ path" "$(cat "$T/out")" || ok "init does not prefix PWD to a Windows absolute path" ;;
+  *) (cd "$R" && bash "$L" init 'E:/nowhere/x.lanes') >"$T/out" 2>&1; grep -q "$R/E:" "$T/out" && ok "init on Linux treats E:/x as a relative path" || bad "init E:/ relative on Linux" "$(cat "$T/out")" ;; esac
+lc "$R" init >"$T/out" 2>&1; grep -q "^next: .*$(dirname "$R")/wi1.lanes" "$T/out" && [ ! -e "$R/lanes.md" ] && ok "init default path outside repo, next: hint names it" || bad "init next hint" "$(cat "$T/out")"
+
+# init: flat project gets an example manifest hint
+R="$T/flat1"; mkdir -p "$R"; git -C "$R" init -q; echo 'package main' > "$R/main.go"; echo 'module x' > "$R/go.mod"; git -C "$R" add -A; git -C "$R" commit -qm i
+expect_fail "init flat project explains itself" 'flat project.*\n?.*|example' lc "$R" init -
+grep -q 'api: api/' "$T/out" && ok "init flat project shows an example manifest" || bad "flat hint" "$(cat "$T/out")"
+# init: Maven layout proposes main/test, no root lane
+R="$T/mvn1"; mkdir -p "$R/src/main/java" "$R/src/test/java"; git -C "$R" init -q; echo a > "$R/src/main/java/A.java"; echo b > "$R/src/test/java/B.java"; echo '<p/>' > "$R/pom.xml"; git -C "$R" add -A; git -C "$R" commit -qm i
+lc "$R" init - >"$T/out" 2>&1
+grep -qE '^main: src/main/$' "$T/out" && grep -qE '^test: src/test/$' "$T/out" && ! grep -qE '^(src|root):' "$T/out" && ok "init proposes main/test lanes for Maven/Gradle" || bad "maven init" "$(cat "$T/out")"
+
+# run takes no FILE: a clear message
+R=$(newrepo wr1)
+expect_fail "run with a FILE argument names the right usage" 'takes no manifest FILE' lc "$R" run "$T/x.lanes" --tool claude
+
+# manifest typos carry a line number
+R=$(newrepo wk1)
+expect_fail "unknown manifest key is refused with its line" 'wk1.*:2: unknown key' lc "$R" plan "$(m wk1 $'alpha: a/\nalpha.tsak: t.md')"
+expect_fail "missing task file names its manifest line" ':2: task for lane .alpha. is not a readable file' lc "$R" plan "$(m wk2 $'alpha: a/\nalpha.task: nope.md')"
+expect_fail "task line for an unknown lane names its line" ':2: task line for unknown lane' lc "$R" plan "$(m wk3 $'alpha: a/\ngamma.task: t.md')"
+
+# python gate hint and baseline-ref passing
+R=$(newrepo wp1); echo '[project]' > "$R/pyproject.toml"; git -C "$R" add -A; git -C "$R" commit -qm py
+lc "$R" start "$(m wp1 $'alpha: a/\nbeta: b/')" >/dev/null 2>&1
+echo 2 >> "$R/.factory/lanes/alpha/a/x.txt"; git -C "$R/.factory/lanes/alpha" commit -qam c
+cat > "$T/py-script.sh" <<'PYS'
+echo "bash: pytest: command not found"; exit 1
+PYS
+(cd "$R" && STUB_CHECK_SCRIPT="$T/py-script.sh" bash "$L" merge --no-derive alpha) >"$T/out" 2>&1
+grep -q "lanes-setup.sh" "$T/out" && grep -q "PYTHONPATH" "$T/out" && ok "python lane gate failure prints the --setup recipe" || bad "python hint" "$(tr '\n' '|' <"$T/out")"
+
+# baseline-aware gate: a factory-check.sh that knows --baseline-ref gets it, and its pre-existing report is shown loudly
+R=$(newrepo wb1)
+cat > "$R/scripts/factory-check.sh" <<'BSTUB'
+#!/usr/bin/env bash
+[ "${1:-}" = --help ] && { echo "usage: factory-check.sh [--baseline-ref REF]"; exit 0; }
+printf '%s\n' "$*" >> "${STUB_CHECK_LOG:-/dev/null}"
+case " $* " in *" --baseline-ref "*) echo "factory-check: WARNING PRE-EXISTING at base (abc): lint also fails at base"; echo "note: this is not pre-existing noise, just text"; exit 0 ;; esac
+exit 1
+BSTUB
+git -C "$R" add -A; git -C "$R" commit -qm stub
+lc "$R" start "$(m wb1 $'alpha: a/\nbeta: b/')" >/dev/null 2>&1
+echo 2 >> "$R/.factory/lanes/alpha/a/x.txt"; git -C "$R/.factory/lanes/alpha" commit -qam c
+(cd "$R" && STUB_CHECK_LOG="$T/wb1.log" bash "$L" merge --no-derive alpha) >"$T/out" 2>&1
+grep -q 'baseline-ref' "$T/wb1.log" && grep -q 'PRE-EXISTING' "$T/out" && ! grep -q '^refuse alpha' "$T/out" && ok "baseline-aware gate: pre-existing failure warns and does not refuse" || bad "baseline gate" "$(tr '\n' '|' <"$T/out")"
+
+CHK() { if [ "$1" = 0 ]; then ok "$2"; else bad "$2"; fi; }
+# priv_mkdir: atomic, umask 077, keeps the dir and warns once when the filesystem shows a wider mode, fails distinctly on a held path
+PM=$(mktemp -d "$T/pm.XXXXXX"); mkdir "$PM/bin"
+{ echo 'PRIV_RC=0; PRIV_WARNED=0'; sed -n '/^priv_mkdir() {/,/^}/p' "$L"; } > "$PM/fn.sh"
+printf '#!/bin/sh\necho 755\n' > "$PM/bin/stat"; chmod +x "$PM/bin/stat"
+( . "$PM/fn.sh"; umask 000; priv_mkdir "$PM/d1" 2>/dev/null; rc=$?; [ $rc = 0 ] && [ "$(stat -c %a "$PM/d1" 2>/dev/null || stat -f %Lp "$PM/d1")" = 700 ] && ! priv_mkdir "$PM/d1" 2>/dev/null && [ "$PRIV_RC" = 1 ] ); CHK $? "priv_mkdir: mode 700 even under umask 000; an existing dir fails with rc 1 (lock held)"
+( . "$PM/fn.sh"; ln -s "$PM/d1" "$PM/lnk"; ! priv_mkdir "$PM/lnk" 2>/dev/null && [ "$PRIV_RC" = 1 ] ); CHK $? "priv_mkdir: an existing symlink counts as exists, never followed"
+wout=$( ( . "$PM/fn.sh"; PATH="$PM/bin:$PATH"; priv_mkdir "$PM/d2"; a=$?; priv_mkdir "$PM/d3"; b=$?; [ $a = 0 ] && [ $b = 0 ] && [ -d "$PM/d2" ] && [ -d "$PM/d3" ] && echo DONE ) 2>&1)
+[ "$(printf '%s\n' "$wout" | grep -c 'does not support private modes')" = 1 ] && printf '%s' "$wout" | grep -q DONE; CHK $? "priv_mkdir: a filesystem showing a wider mode warns once and keeps the dir"
+
+echo x > "$T/pyp.chk"
+! grep -n 'PYTHONPATH:+' "$L" | grep -v '^[0-9]*:#' | grep -q . && grep -q 'pp=("PYTHONPATH=\$gt/src")' "$L"; CHK $? "lane gate sets PYTHONPATH to the lane src only (no inherited value)"
+R=$(newrepo initrel); mkdir -p "$R/a"; echo 1 > "$R/a/x"; git -C "$R" add -A; git -C "$R" commit -qm a; mkdir -p "$T/initcwd"
+(cd "$R" && bash "$L" init "a:b.lanes" >"$T/out" 2>&1); grep -q 'inside the repo' "$T/out" && [ ! -e "$R/a:b.lanes" ]; CHK $? "init: a:b.lanes is a relative name on Linux (resolved against cwd, not taken as absolute)"
 
 [ "$fail" -eq 0 ] && echo "all lanes tests passed"
 exit "$fail"

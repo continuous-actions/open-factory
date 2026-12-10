@@ -2,13 +2,14 @@
 
 ## Prerequisites
 - An AI coding tool: Claude Code, Codex, Cursor, Gemini CLI or Copilot.
-- `jq`: the hook guards on every tool and `scripts/factory-check.sh` need it. The installer stops without it for Claude Code and warns for the others (on Copilot, without `jq` every tool call is blocked).
+- `jq`: the hook guards on every tool and `scripts/factory-check.sh` need it. The installer stops without it for Claude Code (with install hints) and warns for the others (on Copilot, without `jq` every tool call is blocked). Install: `brew install jq`, `sudo apt install jq`, `winget install jqlang.jq` or `choco install jq`.
 - A git repository with a project in it. Any stack works; the toolchain for your stack must be on your PATH because the gate runs your own checks:
   - Rust: `cargo` (plus the `wasm32-unknown-unknown` target if you build for WASM: `rustup target add wasm32-unknown-unknown`).
   - Node / TypeScript: `node` and your package manager (npm, pnpm, yarn or bun); the gate runs the `lint`, `typecheck`, `test` and `format:check` scripts your `package.json` defines.
   - Python: `python3`, plus whichever of `ruff`, `mypy` and `pytest` your project configures.
-  - Go (`go`) and Java (`mvn` or Gradle) are detected too; see [stacks](stacks.md).
-- `bash` for the scripts (Git Bash on Windows). `gh` for the pull-request steps.
+  - Java: a JDK (not just a JRE) and `mvn` or Gradle. The `java` on your PATH may be older than the one your build needs: set `JAVA_HOME` to the right JDK first (`export JAVA_HOME=/path/to/jdk-21`; check with `mvn -v`).
+  - Go (`go`) is detected too; see [stacks](stacks.md).
+- `bash` for the scripts (Git Bash on Windows; see the Windows notes below). `gh` for the pull-request steps.
 
 ## Install
 ```bash
@@ -16,9 +17,25 @@ git clone https://github.com/continuous-actions/open-factory
 ./open-factory/install.sh --tool auto /path/to/your/project
 ```
 
-The installer detects your stack. In a project with no `Cargo.toml` (searched up to three folders deep, so a Tauri `src-tauri/Cargo.toml` counts) and another stack detected, it skips the Rust-only agents (`rust-specialist`, `wasm-specialist`) and rules (`rust`, `wasm-core`) and says so; `--with-rust` installs them anyway. It also creates `.factory/stack.conf` when the kit supports that, and adds `.env`, `.env.*`, `.factory/lanes/`, `.factory/runs/` and `.open-factory/audit/` to `.gitignore` for every tool (plus `node_modules/`, `/target/` for a Rust `Cargo.toml` at the repo root, anchored `/build/` and `/dist/`, `*.egg-info/` and `.venv/` for the detected stack, and it prints which lines it added; if git already tracks files it ignores, it suggests `git rm -r --cached` and changes nothing). Because lane worktrees live in `.factory/lanes/`, add `exclude: ['.factory/**']` to vitest/jest and `"exclude": [".factory"]` to tsconfig while lanes exist (the installer prints this for Node projects). In a legacy eslintrc project it appends the kit paths (and `.factory/lanes/`, `.factory/runs/`) to `.eslintignore` too (a flat `eslint.config.*` project gets a note to add the ignores there). Both are recorded in the manifest and removed by `--uninstall`. If it finds other linters that check every tracked file (eclint/editorconfig-checker, prettier, lint-staged, pre-commit), it prints one note listing the kit paths to exclude (`.claude/`, `.agents/`, `.open-factory/`, `scripts/factory-*`, `.factory/`) with a per-tool hint, and appends the kit's files under those paths to `.prettierignore` when that file exists or prettier is a dependency (recorded in the manifest and undone by `--uninstall`, like `.eslintignore`); this never fails the install. A Python project with no `.venv` gets a one-line note about the optional `python-venv=1` / `OPEN_FACTORY_VENV=1` virtualenv opt-in. `scripts/safe-merge.sh`, a guarded PR merge used by `land-pr`, is installed too.
+The installer detects your stack and prints a short summary, with a boxed "NEXT STEP" last. Pass `--verbose` to list every file and to read the notes it otherwise hides (`.gitignore` lines it added, linter and test-runner excludes, guard details).
 
-The installer prints a one-line summary by category (for example `installed 50 files: agents 8, hooks 7, ...`); pass `--verbose` to list every file. Warnings and any kept, updated or skipped files are always shown. It ends with a boxed "NEXT STEP": commit the kit on your **default branch** and push, because lanes, the headless runner and CI read `scripts/factory-allowlist.sh` from there. The printed `git add` uses folder pathspecs (`.claude .agents scripts ...`), so check `git status` first: `scripts` also covers any scripts of your own, and `.gitignore` is edited. Lockfiles or other files the install did not write are yours to stage. The box also says agent tool calls are secret-guarded (Claude Code natively; other tools via `.agents/hooks`, runtime unverified, see `adapters/README.md`); nothing blocks a human `git add -f .env && git commit`, and `--install-hook` runs panic/fmt/stack checks only, not a secret check. An install without the `claude` tool says so in its summary too.
+- **Rust-only files.** With no `Cargo.toml` (searched three folders deep) and another stack detected, the Rust-only agents and rules are skipped and the summary names the manifest it found; `--with-rust` installs them anyway.
+- **`.factory/stack.conf`** is scaffolded for you to set your checks. It is a guard path: see [first run](first-run.md).
+- **`.gitignore`** gets `.env`, `.env.*`, `.factory/lanes/`, `.factory/runs/`, `.open-factory/audit/` and the build folders of your stack. If it already ignores the kit (a `.*` rule), the NEXT STEP uses `git add -f` for the exact kit files that rule hides (never whole folders) and says why. Both installers print this; the PowerShell one is untested here.
+- **Linters** that walk every tracked file are handled where a safe ignore file exists (`.eslintignore`, `.prettierignore`: recorded in the manifest and removed by `--uninstall`). For the rest it prints the exact exclude: Apache RAT in `pom.xml` (an `<excludes>` block; your `pom.xml` is never edited), eclint and editorconfig-checker, flake8, ruff, lint-staged, pre-commit.
+- **Lane folders:** add `exclude: ['.factory/**']` to vitest/jest and `"exclude": [".factory"]` to tsconfig while lanes exist (printed for Node projects).
+- `scripts/safe-merge.sh`, a guarded PR merge used by `land-pr`, is installed too.
+
+Warnings and any kept, updated or skipped files are always shown. Commit the kit on your **default branch** and push, because lanes, the headless runner and CI read `scripts/factory-allowlist.sh` from there. The plain printed `git add` names folders (`.claude .agents scripts ...`) with `.env`, `settings.local.json`, audit and trust excluded, so check `git status` first: `scripts` also covers any scripts of your own, and `.gitignore` is edited. Agent tool calls are secret-guarded (Claude Code natively; other tools via `.agents/hooks`, runtime unverified, see `adapters/README.md`); nothing blocks a human `git add -f .env && git commit`.
+
+### Example: Java (Maven)
+```bash
+export JAVA_HOME=/path/to/jdk-21                         # a JDK, not a JRE; check: mvn -v
+./open-factory/install.sh --tool claude ~/code/my-lib    # has pom.xml
+cd ~/code/my-lib && bash scripts/factory-stack.sh --list # shows: java  java-maven  mvn -q verify ...
+claude   # "Add a null check to Parser.parse and a unit test for it"
+```
+If your build runs Apache RAT or another license-header check, add the `<excludes>` block the installer prints (see `--verbose`) before the first gate run.
 
 ### Example: Node
 ```bash
@@ -53,7 +70,9 @@ Hook guards: enforced on Claude Code; hook configs for Codex, Cursor and Gemini 
 
 **CI for your pull requests:** `--workflow` installs only the issue-to-PR job. To gate every pull request (agent or human) with the same checks, copy [docs/templates/factory-gate.yml](templates/factory-gate.yml) to `.github/workflows/factory-gate.yml`, add your toolchain and install steps, and commit it. It runs `scripts/factory-check.sh --require-checks` and prints the risk tier.
 
-**Windows (PowerShell):** `git clone https://github.com/continuous-actions/open-factory`, then `powershell -ExecutionPolicy Bypass -File .\open-factory\install.ps1 C:\path\to\your\project [-Tool claude,codex,cursor,gemini,copilot|all|auto]`. It does everything `install.sh` does (same files, contract linking, settings merge, per-tool hook guards, `scripts/factory-check.sh`, and the warning summary), and a parity test in CI diffs the two installers' results. The hooks run through Git Bash and use `jq`, so install Git for Windows and `winget install jqlang.jq` (needed for the Claude tool and for the Codex, Cursor, Gemini and Copilot hook guards).
+**Windows (PowerShell):** `git clone https://github.com/continuous-actions/open-factory`, then `powershell -ExecutionPolicy Bypass -File .\open-factory\install.ps1 C:\path\to\your\project [-Tool claude,codex,cursor,gemini,copilot|all|auto]`. It does everything `install.sh` does (same files, contract linking, settings merge, per-tool hook guards, `scripts/factory-check.sh`, and the warning summary), and a parity test in CI diffs the two installers' results. The hooks run through Git Bash and use `jq`, so install Git for Windows and `winget install jqlang.jq` or `choco install jq` (needed for the Claude tool and for the Codex, Cursor, Gemini and Copilot hook guards). Git Bash notes: `LF will be replaced by CRLF` warnings from git are normal; silence them with `git config core.autocrlf false` (or `git -c core.safecrlf=false ...` for one command). File modes set with `mkdir -m` may be ignored on Windows file systems.
+
+After installing, follow [first run](first-run.md).
 
 ## First run
 ```bash

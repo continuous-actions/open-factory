@@ -608,5 +608,102 @@ out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --quick 2>&1); h
 p=$(newproj rs-esc); printf '[package]\nname="x"\nautotests = false\n\n[[test]]\nname = "a"\npath = "../a.rs"\n' > "$p/Cargo.toml"; mkdir "$p/tests"; : > "$p/tests/lost.rs"; : > "$tmp/a.rs"
 out=$(cd "$p" && stack --check-rust-tests 2>&1); eq rs-escape-rc $? 1; has rs-escape-msg "$out" "tests/lost.rs"
 
+# R1 #1: pytest detected from tox.ini, a singular test/ dir, *_test.py; a bare tests/ in a Cargo.toml repo still does not count
+p=$(newproj py-tox); printf '[project]\nname="x"\n' > "$p/pyproject.toml"; printf '[tox]\nenvlist=py\n[testenv]\ncommands = pytest\n' > "$p/tox.ini"
+eq py-tox "$(cd "$p" && stack --list | cut -f2)" "python-pytest"
+p=$(newproj py-test-dir); printf '[project]\nname="x"\n' > "$p/pyproject.toml"; mkdir "$p/test"; : > "$p/test/test_a.py"
+eq py-test-singular "$(cd "$p" && stack --list | cut -f2)" "python-pytest"
+p=$(newproj py-suffix); printf '[project]\nname="x"\n' > "$p/pyproject.toml"; mkdir "$p/tests"; : > "$p/tests/a_test.py"
+eq py-suffix "$(cd "$p" && stack --list | cut -f2)" "python-pytest"
+p=$(newproj py-notests); printf '[project]\nname="x"\n' > "$p/pyproject.toml"; printf '[testenv]\ncommands = make\n' > "$p/tox.ini"; mkdir "$p/test"; : > "$p/test/helper.py"
+eq py-no-evidence "$(cd "$p" && stack --list | cut -f2)" ""
+p=$(newproj py-cargo); printf '[project]\nname="x"\n' > "$p/pyproject.toml"; printf '[package]\nname="x"\n' > "$p/Cargo.toml"; mkdir "$p/tests"; : > "$p/tests/test_a.py"
+eq py-cargo-tests "$(cd "$p" && stack --list --no-rust | cut -f2)" ""
+
+# R1 #4: no awk warnings from stack detection (mypy config parsing)
+p=$(newproj awkwarn); printf '[tool.mypy]\nfiles = ["src"]\n' > "$p/pyproject.toml"
+out=$(cd "$p" && stack --list 2>&1 >/dev/null); eq awk-warning "$out" ""
+
+# R1 #2/#3: the panic scan skips untracked node_modules; a failing check is named in the summary
+kit "nodepanic"; git -C "$p" init -q; echo '{"scripts":{"test":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+mkdir -p "$p/node_modules/dep/src"; printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/node_modules/dep/src/lib.rs"
+mkdir -p "$p/.venv/lib/site-packages/x" "$p/vendor"; cp "$p/node_modules/dep/src/lib.rs" "$p/vendor/v.rs"; cp "$p/vendor/v.rs" "$p/.venv/lib/site-packages/x/y.rs"
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" bash scripts/factory-check.sh 2>&1); eq node-rs-skip-rc $? 0
+case "$out" in *"panic scan"*) bad "panic scan ran on third-party Rust: $out";; *) ok;; esac
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh 2>&1); eq named-fail-rc $? 1; has named-fail "$out" "FAILED: node-test"
+mkdir -p "$p/src"; printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/src/a.rs"
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh 2>&1); has named-two "$out" "FAILED: panic-scan, node-test"
+
+# R1 #6: --baseline-ref: a lint failure that already exists at REF is excused loudly; one that does not exist there still fails
+cm() { git -C "$p" add -A; git -C "$p" -c user.email=a@b -c user.name=n commit -qm "${1:-c}"; }
+chk() { (cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" "$@" 2>&1); }
+kit "baseline"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+cm base; echo 'x' > "$p/new.txt"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-same-rc $? 0; has baseline-warn "$out" "PRE-EXISTING at HEAD~1"
+has baseline-sha "$out" "($(git -C "$p" rev-parse HEAD~1 | cut -c1-12))"; has baseline-tail "$out" "baseline output at HEAD~1"
+eq baseline-wt-clean "$(git -C "$p" worktree list | wc -l | tr -d ' ')" 1
+eq baseline-tmp-clean "$(ls -d "$tmp"/factory-baseline.* 2>/dev/null | wc -l | tr -d ' ')" 0
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh 2>&1); eq baseline-off-rc $? 1
+# tests are never excused, even when they fail at REF too
+kit "baseline-t"; git -C "$p" init -q; echo '{"scripts":{"test":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+cm base; echo x > "$p/n.txt"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-test-rc $? 1; has baseline-test "$out" "FAILED: node-test"
+# partial reproduction: lint+format both fail now, only lint failed at REF (format script added later) -> fails
+kit "baseline-p"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+cm base; echo '{"scripts":{"lint":"x","format:check":"f"}}' > "$p/package.json"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-partial-rc $? 1
+eq baseline-partial-wt "$(git -C "$p" worktree list | wc -l | tr -d ' ')" 1
+# the check passes at REF (the failing check did not exist there): the run fails
+kit "baseline2"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+cm base; mkdir -p "$p/.factory"; echo 'boom=exit 1' > "$p/.factory/stack.conf"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-passes-rc $? 1; has baseline-passes "$out" "FAILED: boom"
+[ "$(git -C "$p" worktree list | wc -l | tr -d ' ')" = 1 ] && ok || bad "baseline worktree not removed"
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref nosuchref 2>&1); eq baseline-badref-rc $? 1
+# panic-scan red at REF and a new panic now: never excused
+kit "baseline-ps"; git -C "$p" init -q; mkdir -p "$p/src"; printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/src/a.rs"
+cm base; printf 'fn g() { None::<u8>.unwrap(); }\n' >> "$p/src/a.rs"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-panic-rc $? 1; has baseline-panic "$out" "panic-scan"
+# max-allow is never excused
+kit "baseline-ma"; git -C "$p" init -q; mkdir -p "$p/src"; printf '// factory:allow-panic reason\nfn f() {}\n' > "$p/src/a.rs"
+cm base; echo x > "$p/n.txt"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --max-allow 0 --baseline-ref HEAD~1 2>&1); eq baseline-maxallow-rc $? 1; has baseline-maxallow "$out" "max-allow"
+# R2 #3: a TRACKED .rs under dist/ is project source and is scanned in --changed mode; an untracked one is not
+kit "tracked-dist"; git -C "$p" init -q; mkdir -p "$p/src/dist"; echo 'fn ok() {}' > "$p/src/dist/x.rs"; cm base
+git -C "$p" branch -M main; printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/src/dist/x.rs"
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --changed main 2>&1); eq tracked-dist-rc $? 1; has tracked-dist "$out" "FAILED: panic-scan"
+cm next; mkdir -p "$p/dist"; printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/dist/u.rs"
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --changed HEAD 2>&1); eq untracked-dist-rc $? 0
+# R2 #4: factory-stack exiting non-zero without naming a check is marked stack-run
+kit "stackrun"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+printf '#!/bin/bash\nexit 1\n' > "$p/scripts/factory-stack.sh.new"; cat "$repo/scripts/factory-stack.sh" > "$p/scripts/real-stack.sh"
+cat > "$p/scripts/factory-stack.sh" <<'WRAP'
+#!/bin/bash
+case " $* " in *" --run "*) exit 1;; esac
+exec bash "$(dirname "$0")/real-stack.sh" "$@"
+WRAP
+rm -f "$p/scripts/factory-stack.sh.new"
+printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/a.rs"
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh 2>&1); eq stackrun-rc $? 1; has stackrun "$out" "stack-run"
+# missing tool (rc 127) is a non-excusable tool-missing failure
+kit "toolmiss"; git -C "$p" init -q; echo 'lintx=nosuchtool-xyz' > /dev/null; mkdir -p "$p/.factory"; echo 'lint=nosuchtool-xyz --check' > "$p/.factory/stack.conf"
+cm base; echo x > "$p/n.txt"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq toolmissing-rc $? 1; has toolmissing "$out" "tool-missing"
+
+# baseline hardening: custom names never excused; a full SHA resolves only as an object; a ref named like a SHA is refused
+kit "baseline-c"; git -C "$p" init -q; mkdir -p "$p/.factory"; echo 'my-lint=exit 1' > "$p/.factory/stack.conf"
+cm base; echo x > "$p/n.txt"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-custom-rc $? 1
+kit "baseline-sha"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+cm base; echo x > "$p/n.txt"; cm next
+sha=$(git -C "$p" rev-parse HEAD~1)
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref "$sha" 2>&1); eq baseline-sha-rc $? 0
+git -C "$p" tag "$(git -C "$p" rev-parse HEAD)" HEAD~1 2>/dev/null
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref "$(git -C "$p" rev-parse HEAD)" 2>&1); eq baseline-shaname-rc $? 1; has baseline-shaname "$out" "a ref has that name"
+# tracked .rs under node_modules is scanned; untracked is skipped
+kit "nm-rs"; git -C "$p" init -q; mkdir -p "$p/node_modules/x" "$p/node_modules/y"
+printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/node_modules/x/a.rs"; git -C "$p" add -f node_modules/x/a.rs; cm base
+printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/node_modules/y/b.rs"
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh 2>&1); has nm-tracked "$out" "node_modules/x/a.rs"; case "$out" in *node_modules/y/b.rs*) bad "untracked node_modules .rs scanned";; *) ok;; esac
+
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

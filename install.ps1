@@ -102,7 +102,7 @@ if ($oldManifestText) {
   }
 }
 # the manifest is untrusted: only lines the installer can itself add are ever removed
-$knownIgnored = @('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example', 'node_modules/', '*.egg-info/', '.venv/', '/build/', '/dist/', 'build/', 'dist/', '/target/', 'target/')
+$knownIgnored = @('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.open-factory/scan/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example', 'node_modules/', '*.egg-info/', '.venv/', '/build/', '/dist/', 'build/', 'dist/', '/target/', 'target/')
 $knownEslintIgnored = @('scripts/factory-*', '.claude/', '.agents/', '.open-factory/', '.factory/lanes/', '.factory/runs/')
 $knownPrettierIgnored = @('scripts/factory-*', '.claude/', '.agents/', '.open-factory/', '.factory/')
 $oldPrettierIgnored = New-Object System.Collections.Generic.List[string](, [string[]]@($oldPrettierIgnored | Where-Object { $knownPrettierIgnored -ccontains $_ }))
@@ -381,19 +381,23 @@ if (-not $WithRust -and -not (Test-AnyCargo $dst) -and (Test-Path -LiteralPath $
   # a manifest with no configured tools (a bare pyproject.toml, a package.json without scripts) is still not a Rust repo (same as install.sh)
   if (-not $skipRust) {
     $manifestNames = @('pyproject.toml', 'setup.py', 'setup.cfg', 'package.json', 'go.mod', 'pom.xml')
-    function Find-AnyManifest([string]$dir, [int]$depth = 0) {
-      foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue)) {
-        if ($manifestNames -ccontains $f.Name -or $f.Name -clike 'requirements*.txt' -or $f.Name -clike 'build.gradle*') { return $f.Name }
+    function Find-AnyManifest([string]$dir, [int]$depth = 0, [string]$rel = '') {
+      foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        if ($manifestNames -ccontains $f.Name -or $f.Name -clike 'requirements*.txt' -or $f.Name -clike 'build.gradle*') { return "$rel$($f.Name)" }
       }
       if ($depth -ge 2) { return $null }
-      foreach ($d in @(Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue)) {
+      foreach ($d in @(Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue | Sort-Object Name)) {
         if (@('node_modules', 'target', '.git', '.venv') -ccontains $d.Name -or ($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
-        $hit = Find-AnyManifest $d.FullName ($depth + 1)
+        $hit = Find-AnyManifest $d.FullName ($depth + 1) "$rel$($d.Name)/"
         if ($hit) { return $hit }
       }
       return $null
     }
-    $mf = Find-AnyManifest $dst
+    # name the real manifest: root files in a fixed order first, then the first nested one (shown by relative path)
+    $mf = $null
+    foreach ($m in 'pyproject.toml', 'setup.py', 'setup.cfg', 'package.json', 'go.mod', 'pom.xml', 'build.gradle', 'build.gradle.kts') { if (Test-Path -LiteralPath (Join-Path $dst $m) -PathType Leaf) { $mf = $m; break } }
+    if (-not $mf) { $rq = @(Get-ChildItem -LiteralPath $dst -File -Force -Filter 'requirements*.txt' -ErrorAction SilentlyContinue | Sort-Object Name); if ($rq.Count -gt 0) { $mf = $rq[0].Name } }
+    if (-not $mf) { $mf = Find-AnyManifest $dst }
     if ($mf) { $skipRust = $true; $otherStacks = $mf }
   }
 }
@@ -680,7 +684,7 @@ if (Test-PlainWrite '.gitignore') {
     elseif (-not $have) { $stackIgn += '/target/' }
   }
   $claudeIgn = @(); if ($useClaude) { $claudeIgn = @('.claude/settings.local.json') }
-  foreach ($g in ($claudeIgn + @('.open-factory/audit/', '.open-factory/trust/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') + $stackIgn)) {
+  foreach ($g in ($claudeIgn + @('.open-factory/audit/', '.open-factory/trust/', '.open-factory/scan/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') + $stackIgn)) {
     if ($g.Contains("`n") -or $g.Contains("`r")) { continue }
     try { $addedLine = Add-Line (Join-Path $dst '.gitignore') $g } catch { $warnings.Add(".gitignore: could not add $g"); continue }
     if ($addedLine) {
@@ -900,12 +904,41 @@ if ($inGit) {
   }
   $q = { param($x) "'" + ($x -replace "'", "''") + "'" }
   $kitPaths = @($top | Sort-Object -Unique -CaseSensitive | Where-Object { Test-Path -LiteralPath (Join-Path $dst $_) } | ForEach-Object { & $q $_ })
-  $kitPaths += (& $q ':(exclude)*.factory-new'); $kitPaths += (& $q ':(exclude)*.factory-backup')
+  $exclP = @((& $q ':(exclude)*.factory-new'), (& $q ':(exclude)*.factory-backup'), (& $q ':(exclude,glob)**/.env'), (& $q ':(exclude,glob)**/.env.*'), (& $q ':(exclude).claude/settings.local.json'), (& $q ':(exclude).open-factory/audit'), (& $q ':(exclude).open-factory/trust'), (& $q ':(exclude).open-factory/scan'), (& $q ':(exclude).open-factory/audit.enabled'))
+  # Exact kit FILES that .gitignore hides get 'git add -f' (never whole folders, which could also hold an ignored secret such as .gemini/.env).
+  $forceFiles = @()
+  $chkList = @()
+  if (Test-Path -LiteralPath $mfPath -PathType Leaf) {
+    foreach ($ln in (Get-Content -LiteralPath $mfPath)) {
+      $e2 = $null
+      if ($ln -match '^    "([^"]+)": "[0-9a-f]+",?\s*$') { $e2 = $Matches[1] }
+      if ($e2 -and (Test-ValidRel $e2) -and (Test-Path -LiteralPath (Join-Path $dst $e2) -PathType Leaf)) { $chkList += $e2 }
+    }
+  }
+  # top-level file entries (not folders) plus the manifest, .gitignore and stack.conf are checked too, as in install.sh
+  foreach ($t in @($top | Sort-Object -Unique -CaseSensitive) + @('.open-factory/manifest.json', '.open-factory/risk-tiers.conf', '.gitignore', '.factory/stack.conf')) {
+    if ($t -and (Test-Path -LiteralPath (Join-Path $dst $t) -PathType Leaf) -and ($chkList -cnotcontains $t)) { $chkList += $t }
+  }
+  if ($chkList.Count -gt 0) {
+    $ignOut = @($chkList | & git --no-pager -c core.fsmonitor=false -C $dst check-ignore --no-index --stdin 2>$null)
+    $ignSet = @()
+    foreach ($ig in $ignOut) { if ($ig -and ($chkList -ccontains "$ig")) { $forceFiles += (& $q "$ig"); $ignSet += "$ig" } }
+    # drop ignored entries from the plain add list (a plain git add refuses them)
+    $kitPaths = @($top | Sort-Object -Unique -CaseSensitive | Where-Object { ($ignSet -cnotcontains $_) -and (Test-Path -LiteralPath (Join-Path $dst $_)) } | ForEach-Object { & $q $_ })
+  }
   Write-Host ''
   Write-Host '+----------------------------------------------------------------------+'
   Write-Host '| NEXT STEP: commit the kit on your DEFAULT branch (then push)         |'
   Write-Host '+----------------------------------------------------------------------+'
-  Write-Host "  cd $(& $q $dst) && git add -- $($kitPaths -join ' ') && git commit -m 'Add Open Factory'"
+  if ($forceFiles.Count -gt 0) {
+    Write-Host 'WARNING: your .gitignore hides kit files, so a plain git add skips or refuses them; the commands below use git add -f for those exact files only (never whole folders).'
+    Write-Host "  cd $(& $q $dst)"
+    Write-Host "  git add -f -- $($forceFiles -join ' ') $($exclP -join ' ')"
+    Write-Host "  git add -- $($kitPaths -join ' ') $($exclP -join ' ')"
+    Write-Host "  git commit -m 'Add Open Factory'"
+  } else {
+    Write-Host "  cd $(& $q $dst) && git add -- $($kitPaths -join ' ') $($exclP -join ' ') && git commit -m 'Add Open Factory'"
+  }
   Write-Host '  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there.'
   if (Test-Path -LiteralPath (Join-Path $dst '.factory\stack.conf') -PathType Leaf) { Write-Host '  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review).' }
   Write-Host '  Audit log is opt-in (OPEN_FACTORY_AUDIT=1, see docs/audit-log.md in the kit). The secret guard is a regex guardrail, not a security boundary or sandbox.'

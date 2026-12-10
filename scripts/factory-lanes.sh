@@ -45,12 +45,37 @@ die() { echo "factory-lanes: $*" >&2; exit 1; }
 # All git goes through g: lanes can plant hooks or core.fsmonitor in the shared .git.
 g() { git -c core.hooksPath=/dev/null -c core.fsmonitor= "$@"; }
 
+# priv_mkdir DIR: create ONE new directory (parent must exist), mode 700. Atomic: it fails (rc 1) only when mkdir fails, e.g. DIR exists, so it
+# can still be a lock. `mkdir -m 700` fails on Git Bash for Windows, so: (umask 077 && mkdir), then a best-effort chmod 700. The new dir must
+# be ours and not a symlink (else rc 2, a distinct error from "exists"; PRIV_RC holds the code). A filesystem that ignores chmod and shows a
+# wider mode only gets one warning: the dir is kept (never deleted, a lock must stay a lock) and the caller continues.
+PRIV_RC=0; PRIV_WARNED=0
+priv_mkdir() {
+  local d=$1 mode
+  PRIV_RC=1
+  (umask 077 && mkdir -- "$d") 2>/dev/null || return 1
+  chmod 700 -- "$d" 2>/dev/null || true
+  if [ -L "$d" ] || [ ! -d "$d" ] || [ ! -O "$d" ]; then PRIV_RC=2; return 2; fi
+  PRIV_RC=0
+  case $(uname -s 2>/dev/null) in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac
+  mode=$(stat -c %a "$d" 2>/dev/null || stat -f %Lp "$d" 2>/dev/null) || mode=""
+  if [ "$mode" != 700 ] && [ "$PRIV_WARNED" = 0 ]; then
+    PRIV_WARNED=1; echo "warning: filesystem does not support private modes ($d is mode ${mode:-unknown}, not 700); continuing" >&2
+  fi
+  return 0
+}
+
 TMPF=$(mktemp "${TMPDIR:-/tmp}/factory-lanes.XXXXXX") || exit 1
 PRIV=""; RUNLOCK=""; GATEWT=""; GATEPG=""
 on_exit() {
-  [ -z "$GATEPG" ] || kill -s KILL -- "-$GATEPG" 2>/dev/null
+  if [ -n "$GATEPG" ]; then
+    kill -s TERM -- "-$GATEPG" 2>/dev/null; sleep 2; kill -s KILL -- "-$GATEPG" 2>/dev/null
+    # a killed baseline run may have left its scratch worktree behind
+    g worktree prune >/dev/null 2>&1
+    for _b in "${TMPDIR:-/tmp}"/factory-baseline.*; do [ -d "$_b" ] && [ -O "$_b" ] && [ ! -e "$_b/tree/.git" ] && rm -rf "$_b"; done 2>/dev/null
+  fi
   if [ -n "$GATEWT" ]; then g worktree remove --force "$GATEWT" >/dev/null 2>&1; g worktree prune >/dev/null 2>&1; fi
-  rm -f "$TMPF" "$TMPF.top" "$TMPF.sub" "$TMPF.root" "$TMPF.subcnt" "$TMPF.units" "$TMPF.units2" "$TMPF.sorted" "$TMPF.kit" "$TMPF.scr"; [ -z "$PRIV" ] || rm -rf "${PRIV:?}"
+  rm -f "$TMPF" "$TMPF.top" "$TMPF.sub" "$TMPF.root" "$TMPF.subcnt" "$TMPF.subcnt.names" "$TMPF.units" "$TMPF.units2" "$TMPF.sorted" "$TMPF.kit" "$TMPF.scr"; [ -z "$PRIV" ] || rm -rf "${PRIV:?}"
   [ -z "$RUNLOCK" ] || { rm -f "$RUNLOCK/pid"; rmdir "$RUNLOCK" 2>/dev/null; }
 }
 trap on_exit EXIT
@@ -69,11 +94,11 @@ protected_path() {
 
 # ---- manifest parsing -------------------------------------------------------
 # Fills LANES (names) and GLOBS (one string per lane, globs separated by newline).
-LANES=(); GLOBS=(); TASKL=(); TASKP=()
+LANES=(); GLOBS=(); TASKL=(); TASKP=(); TASKLN=(); MANIFEST=""
 parse_manifest() {
   local file=$1 line name rest g n i lineno=0 globs
   [ -f "$file" ] || die "manifest not found: $file"
-  LANES=(); GLOBS=(); TASKL=(); TASKP=()
+  LANES=(); GLOBS=(); TASKL=(); TASKP=(); TASKLN=(); MANIFEST=$file
   while IFS= read -r line || [ -n "$line" ]; do
     lineno=$((lineno + 1))
     line=${line%$'\r'}
@@ -92,7 +117,8 @@ parse_manifest() {
           [ "$i" = "$name" ] && die "$file:$lineno: duplicate task line for '$name'"
         done
         case $rest in /*) ;; *) rest="$(dirname "$file")/$rest" ;; esac
-        TASKL+=("$name"); TASKP+=("$rest"); continue ;;
+        TASKL+=("$name"); TASKP+=("$rest"); TASKLN+=("$lineno"); continue ;;
+      *.*) die "$file:$lineno: unknown key '$name' (a line is 'lane-name: globs' or 'lane-name.task: path'; check the spelling)" ;;
     esac
     case $name in ''|-*|*[!a-z0-9-]*) die "$file:$lineno: invalid lane name '$name' (use [a-z0-9-]+, not starting with -)" ;; base) die "$file:$lineno: lane name 'base' is reserved" ;; esac
     for i in ${LANES[@]+"${LANES[@]}"}; do
@@ -113,8 +139,8 @@ parse_manifest() {
   done < "$file"
   [ "${#LANES[@]}" -gt 0 ] || die "$file: no lanes"
   [ "${#LANES[@]}" -le "$MAXLANES" ] || die "$file: ${#LANES[@]} lanes, maximum is $MAXLANES"
-  for n in ${TASKL[@]+"${TASKL[@]}"}; do
-    lane_index "$n" >/dev/null || die "$file: task line for unknown lane '$n'"
+  for i in ${TASKL[@]+"${!TASKL[@]}"}; do
+    lane_index "${TASKL[$i]}" >/dev/null || die "$file:${TASKLN[$i]}: task line for unknown lane '${TASKL[$i]}'"
   done
   check_overlap
 }
@@ -127,13 +153,13 @@ lane_index() { # prints the index of lane $1 in LANES
 
 # Fills TASKSRC (one source path per lane, empty when none) from the manifest's task
 # lines and an optional --tasks DIR. Every source must be a readable, non-blank file.
-TASKSRC=()
+TASKSRC=(); TASKLNO=()
 resolve_tasks() {
-  local dir=$1 i j f
-  TASKSRC=()
-  for i in "${!LANES[@]}"; do TASKSRC[$i]=""; done
+  local dir=$1 i j f at
+  TASKSRC=(); TASKLNO=()
+  for i in "${!LANES[@]}"; do TASKSRC[$i]=""; TASKLNO[$i]=""; done
   for j in ${TASKL[@]+"${!TASKL[@]}"}; do
-    i=$(lane_index "${TASKL[$j]}"); TASKSRC[$i]=${TASKP[$j]}
+    i=$(lane_index "${TASKL[$j]}"); TASKSRC[$i]=${TASKP[$j]}; TASKLNO[$i]=${TASKLN[$j]}
   done
   if [ -n "$dir" ]; then
     [ -d "$dir" ] || die "--tasks: not a directory: $dir"
@@ -147,8 +173,9 @@ resolve_tasks() {
   for i in "${!LANES[@]}"; do
     f=${TASKSRC[$i]}
     [ -n "$f" ] || continue
-    [ -f "$f" ] && [ -r "$f" ] || die "task for lane '${LANES[$i]}' is not a readable file: $f"
-    [ -n "$(tr -d '[:space:]' < "$f")" ] || die "task for lane '${LANES[$i]}' is empty: $f"
+    if [ -n "${TASKLNO[$i]}" ]; then at="$MANIFEST:${TASKLNO[$i]}: "; else at=""; fi
+    [ -f "$f" ] && [ -r "$f" ] || die "${at}task for lane '${LANES[$i]}' is not a readable file: $f"
+    [ -n "$(tr -d '[:space:]' < "$f")" ] || die "${at}task for lane '${LANES[$i]}' is empty: $f"
   done
 }
 
@@ -237,8 +264,8 @@ priv_state_dir() {
 ps_create() { # a fresh, empty private state dir for a new run
   [ ! -L "$PS" ] || die "$PS is a symlink; remove it first"
   rm -rf "${PS:?}"
-  mkdir -p "$(dirname "$PS")" || die "cannot create $(dirname "$PS")"
-  mkdir -m 700 "$PS" || die "cannot create $PS"
+  (umask 077 && mkdir -p "$(dirname "$PS")") || die "cannot create $(dirname "$PS")"
+  priv_mkdir "$PS" || die "cannot create $PS (mode 700; exit $PRIV_RC: 1 = exists or mkdir failed, 2 = not owned by you or a symlink)"
   printf '%s\n' "$GC" > "$PS/repo" || die "cannot write $PS/repo"
 }
 ps_ok() { [ -d "$PS" ] && [ ! -L "$PS" ] && [ -O "$PS" ] && [ -f "$PS/run" ]; }
@@ -600,7 +627,7 @@ cmd_start() {
   done
   # State first, so an interrupted start can still be cleaned; roll back on failure.
   [ ! -L "$SD" ] || die "$SD is a symlink; remove it first"
-  mkdir -p "$SD" "$LDIR" || die "cannot create state directories"
+  (umask 077 && mkdir -p "$SD" "$LDIR") || die "cannot create state directories"
   ps_create
   for i in "${!LANES[@]}"; do printf '%s\n' "${LANES[$i]}"; done | ps_write order
   for i in "${!LANES[@]}"; do
@@ -866,13 +893,33 @@ gate_verify_after() { # what: the main checkout, the gate snapshot, the run stat
   state_verify "$1"
   cfg_verify "$1"
 }
-GATE_NOTREE=0; GATE_REPORT=""
+GATE_NOTREE=0; GATE_REPORT=""; GATE_BASEARG=(); GATE_BASEOK=""
+# gate_baseline_arg BASE: when the gate's factory-check.sh knows --baseline-ref, a check that also fails at the lane's base
+# (judged by that script in a clean worktree of BASE, never by a flag file or this log) is reported as pre-existing and does
+# not fail the lane. Older kits: nothing is passed.
+gate_baseline_arg() {
+  GATE_BASEARG=()
+  if [ -z "$GATE_BASEOK" ]; then
+    GATE_BASEOK=0
+    if (cd "$PRIV" && hard_env bash "$GSNAP/scripts/factory-check.sh" --help 2>&1 < /dev/null) | grep -q -- '--baseline-ref'; then GATE_BASEOK=1; fi
+  fi
+  [ "$GATE_BASEOK" -eq 0 ] || GATE_BASEARG=(--baseline-ref "$1")
+}
+# python_gate_hint LOG SHA: after a failed gate of a python project run without --setup, the exact recipe
+python_gate_hint() {
+  local f py=0
+  [ "${#GATE_SETUPS[@]}" -eq 0 ] || return 0
+  for f in pyproject.toml setup.py setup.cfg requirements.txt; do g cat-file -e "$2:$f" 2>/dev/null && py=1; done
+  [ "$py" -eq 1 ] || return 0
+  grep -qE 'command not found|not found|ModuleNotFoundError|ImportError|No module named|ERROR collecting|errors? during collection' "$1" 2>/dev/null || return 0
+  GATE_REPORT="$GATE_REPORT"$'\n'"  hint (python): the lane gate tree is a fresh checkout: no .venv and no gitignored files, so tools and imports are missing, and an editable install elsewhere would make tests import the MAIN checkout. Re-run with --setup 'bash .factory/lanes-setup.sh' (ONE command: a script committed on main under .factory/ that creates .venv and installs the project; set python-venv=1 in .factory/stack.conf so checks use .venv/bin tools). For a src layout the gate already puts the lane's own src/ first on PYTHONPATH"
+}
 # gate_exec NAME SHA CHECKBASE LOG: a fresh detached worktree of SHA, the setups, then factory-check.sh in it, in its own process
 # group that is killed when the check ends; returns the check's exit status. GATE_NOTREE=1 when the tree could not be created.
 gate_exec() {
   local name=$1 sha=$2 cbase=$3 log=$4 gt rc
   GATE_NOTREE=0
-  mkdir -p "$PRIV/gate" || die "cannot create $PRIV/gate"
+  (umask 077 && mkdir -p "$PRIV/gate") || die "cannot create $PRIV/gate"
   gt="$PRIV/gate/$name"
   if ! g worktree add -q --detach "$gt" "$sha" > "$log" 2>&1; then GATE_NOTREE=1; return 1; fi
   GATEWT=$gt
@@ -888,13 +935,24 @@ gate_exec() {
       echo "== setup: $s"
       hard_env "${argv[@]}" || { echo "factory-lanes: setup failed: $s"; exit 1; }
     done
-    hard_env bash "$GSNAP/scripts/factory-check.sh" --require-checks --changed "$cbase"
+    # python src-layout: an editable install elsewhere would make tests import the MAIN checkout; put THIS tree's src first
+    # (the pinned lane tree being tested, nothing from the agent's environment)
+    pp=()
+    if [ -d "$gt/src" ] && { [ -f "$gt/pyproject.toml" ] || [ -f "$gt/setup.py" ] || [ -f "$gt/setup.cfg" ]; }; then
+      pp=("PYTHONPATH=$gt/src")
+    fi
+    hard_env ${pp[@]+"${pp[@]}"} bash "$GSNAP/scripts/factory-check.sh" --require-checks --changed "$cbase" ${GATE_BASEARG[@]+"${GATE_BASEARG[@]}"}
   ) < /dev/null >> "$log" 2>&1 &
   GATEPG=$!
   set +m
   wait "$GATEPG"; rc=$?
   # nothing the check started outlives it into the next lane's check
-  kill -s KILL -- "-$GATEPG" 2>/dev/null; GATEPG=""
+  if kill -0 -- "-$GATEPG" 2>/dev/null; then
+    kill -s TERM -- "-$GATEPG" 2>/dev/null
+    for _w in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$GATEPG" 2>/dev/null || break; sleep 0.2; done
+    kill -s KILL -- "-$GATEPG" 2>/dev/null
+  fi
+  GATEPG=""
   g worktree remove --force "$gt" >/dev/null 2>&1 || { rm -rf "${gt:?}"; g worktree prune >/dev/null 2>&1; }
   GATEWT=""
   return "$rc"
@@ -932,17 +990,27 @@ gate_explain() {
 clean_text() { tr -d '\000-\010\013-\037\177'; }
 gate_checks() { # lane base sha -> GATE_CHECK pass|fail|skipped|missing|moved|notree; returns 1 unless pass or skipped
   local lane=$1 base=$2 sha=$3 rc
-  GATE_LOG=""; GATE_REPORT=""
+  GATE_LOG=""; GATE_REPORT=""; GATE_WARN=""
   if [ "$NOCHECKS" -eq 1 ]; then GATE_CHECK=skipped; return 0; fi
   if [ ! -f "$GSNAP/scripts/factory-check.sh" ]; then GATE_CHECK=missing; return 1; fi
   GATE_LOG="$GLOGS/$lane.check.log"
   if ! lane_at "$lane" "$sha"; then GATE_CHECK=moved; [ "$LANE_AT_CFG" -eq 0 ] || GATE_CHECK=cfg; return 1; fi
+  GATE_WARN=""
+  gate_baseline_arg "$base"
   gate_exec "$lane" "$sha" "$base" "$GATE_LOG"; rc=$?
   if [ "$GATE_NOTREE" -eq 1 ]; then GATE_CHECK=notree; return 1; fi
   if [ "$rc" -eq 0 ]; then GATE_CHECK=pass; else GATE_CHECK=fail; fi
   gate_verify_after "$GATE_WHAT"
   if [ "$GATE_CHECK" = fail ]; then
     gate_explain "$lane" "$GATE_LOG"
+    python_gate_hint "$GATE_LOG" "$sha"
+  elif [ "$GATE_CHECK" = pass ] && [ "${#GATE_BASEARG[@]}" -gt 0 ]; then
+    # exit status 0 with --baseline-ref means every failing check also fails at the base: say so loudly
+    GATE_WARN=$(grep '^factory-check: WARNING PRE-EXISTING at ' "$GATE_LOG" 2>/dev/null | head -n 5 | clean_text | sed 's/^/    | /')
+    if [ -n "$GATE_WARN" ]; then
+      GATE_WARN="  WARNING pre-existing failures (informational, read from the check log: it never affects the merge decision, which is the check's exit status; they also fail at the lane's base ${base:0:12}). Fix them on main:"$'\n'"$GATE_WARN"
+      GATE_REPORT=$GATE_WARN
+    fi
   fi
   # the gate tree was the pinned sha; the lane must still be there for that result to be the lane's
   lane_at "$lane" "$sha" || { GATE_CHECK=moved; [ "$LANE_AT_CFG" -eq 0 ] || GATE_CHECK=cfg; }
@@ -975,7 +1043,7 @@ gate_tier() { # base sha -> GATE_TIER, GATE_REVIEW, GATE_T3WHY (the paths that m
 }
 gate_check_desc() {
   case $GATE_CHECK in
-    pass) echo "pass (scripts/factory-check.sh --require-checks)" ;;
+    pass) echo "pass$([ -z "${GATE_WARN:-}" ] || echo ' WITH PRE-EXISTING FAILURES (see below)') (scripts/factory-check.sh --require-checks)" ;;
     fail) echo "FAILED (scripts/factory-check.sh --require-checks)" ;;
     moved) echo "NOT TRUSTED (the lane branch or worktree moved while it was gated)" ;;
     cfg) echo "NOT TRUSTED (lane config changed while it was gated)" ;;
@@ -1105,6 +1173,7 @@ cmd_merge() {
     gate_checks "$lane" "${LBASES[$i]}" "$sha"
     GATE_TIER=${TIERS[$i]}; GATE_REVIEW=${REVIEWS[$i]}
     echo "lane $lane: checks $(gate_check_desc), tier $GATE_TIER (review: $GATE_REVIEW)"
+    [ "$GATE_CHECK" != pass ] || [ -z "$GATE_REPORT" ] || printf '%s\n' "$GATE_REPORT"
     case $GATE_CHECK in
       fail)
         echo "refuse $lane: checks failed in a fresh tree of ${sha:0:12} (full log: $GATE_LOG):"
@@ -1262,7 +1331,7 @@ origin_repo() {
 }
 
 cmd_publish() {
-  local dry=0 basebr="" args=() run base plan ptip lane br chk body title out ghok=0 failed=0 i sha hostarg=() checks=() logs=() reports=()
+  local dry=0 basebr="" args=() run base plan ptip lane br chk body title out ghok=0 failed=0 i sha hostarg=() checks=() logs=() reports=() warns=()
   NOCHECKS=0
   while [ $# -gt 0 ]; do
     case $1 in
@@ -1318,18 +1387,19 @@ cmd_publish() {
   gate_derive_setup
   # checks for every lane, then one verification of the main checkout, then push the gated commits
   for i in "${!SEL[@]}"; do
-    checks[$i]=""; logs[$i]=""
+    checks[$i]=""; logs[$i]=""; warns[$i]=""; reports[$i]=""
     [ "${TIPS[$i]}" != "$base" ] || continue
     ! is_ancestor "${TIPS[$i]}" "$ptip" || continue   # already contained in the target: nothing to publish
+    GATE_WARN=""; GATE_REPORT=""
     if [ "$dry" -eq 1 ]; then GATE_CHECK="not run (dry run)"; else gate_checks "${SEL[$i]}" "${LBASES[$i]}" "${TIPS[$i]}" || true; fi
-    checks[$i]=$GATE_CHECK; logs[$i]=$GATE_LOG; reports[$i]=$GATE_REPORT
+    checks[$i]=$GATE_CHECK; logs[$i]=$GATE_LOG; reports[$i]=$GATE_REPORT; warns[$i]=${GATE_WARN:-}
   done
   if [ "$dry" -eq 0 ]; then gate_verify_after publish; fi
   for i in "${!SEL[@]}"; do
     lane=${SEL[$i]}; sha=${TIPS[$i]}; br="factory/$run/$lane"
     if [ "$sha" = "$base" ]; then echo "skip $lane (no commits beyond the base)"; continue; fi
     if is_ancestor "$sha" "$ptip"; then echo "skip $lane (already contained in $basebr)"; continue; fi
-    GATE_CHECK=${checks[$i]}; GATE_TIER=${TIERS[$i]}; GATE_REVIEW=${REVIEWS[$i]}
+    GATE_CHECK=${checks[$i]}; GATE_WARN=${warns[$i]}; GATE_TIER=${TIERS[$i]}; GATE_REVIEW=${REVIEWS[$i]}
     title=$(lane_title "$lane")
     body="Lane \`$lane\` of factory-lanes run $run (plan \`${plan:-?}\`), opened as a draft by scripts/factory-lanes.sh publish.
 
@@ -1339,6 +1409,7 @@ cmd_publish() {
 - Base: \`$basebr\` at ${base:0:12}
 
 Review before merging. A T3 lane needs a human reviewer."
+    [ -z "${reports[$i]}" ] || [ "$GATE_CHECK" != pass ] || body="$body"$'\n\n'"Pre-existing check failures (informational, taken from the check log; the check itself decides the merge):"$'\n'"${reports[$i]}"
     echo "lane $lane: checks $(gate_check_desc), tier $GATE_TIER (review: $GATE_REVIEW)"
     [ "$GATE_TIER" != T3 ] || [ -z "${T3WHY[$i]}" ] || echo "  T3 because of: ${T3WHY[$i]} (a guard-path change must land on the default branch first)"
     [ -z "${logs[$i]}" ] || [ "$GATE_CHECK" = pass ] || echo "  check log: ${logs[$i]}"
@@ -1543,7 +1614,7 @@ group_alive() { kill -0 -- "-$1" 2>/dev/null; }
 stage_task() {
   local i=$1 lane=${LANES[$1]} d h
   d="$PRIV/tasks/$lane"
-  mkdir -m 700 "$d" 2>/dev/null || { echo "lane $lane: cannot create $d; lane refused" >&2; return 1; }
+  priv_mkdir "$d" || { echo "lane $lane: cannot create $d; lane refused" >&2; return 1; }
   cp "$SD/$lane.task.md" "$d/task.md" 2>/dev/null || { echo "lane $lane: cannot copy its task; lane refused" >&2; return 1; }
   h=$(sha256 < "$d/task.md") || h=""
   if [ -z "$h" ] || [ "$h" != "${TASKSHA[$i]}" ]; then
@@ -1755,7 +1826,7 @@ generated_dir() { # NAME -> 0 for a generated, build-output or vendored director
   case $1 in dist|build|out|target|node_modules|.venv|venv|__pycache__|coverage|.next|vendor) return 0 ;; esac
   return 1
 }
-init_tmp_rm() { local x; for x in top sub root subcnt units units2 sorted kit scr; do rm -f "$TMPF.$x"; done; }
+init_tmp_rm() { local x; for x in top sub root subcnt subcnt.names units units2 sorted kit scr; do rm -f "$TMPF.$x"; done; }
 cmd_init() {
   local nreal mc cwd0 out="" top n i f u c nm base lane sub rest ctr fl root_ok units="" cnt unit nl=0 txt tmp rootf=""
   [ $# -le 1 ] || die "usage: init [FILE]   (FILE '-' prints to stdout)"
@@ -1765,7 +1836,13 @@ cmd_init() {
   TOP=$(g rev-parse --show-toplevel) || die "cannot find repo root"
   cwd0=$PWD; cd "$TOP" || die "cannot enter $TOP"
   if [ -z "$out" ]; then out="$(dirname "$TOP")/$(basename "$TOP").lanes"; fi
-  case $out in /*|-) ;; *) out="$cwd0/$out" ;; esac
+  case $out in /*|-) ;; *)
+    # a Windows drive path (E:/..., E:\...) is absolute only under Git Bash/MSYS/Cygwin; on Linux "a:b.lanes" is a relative file name
+    case $(uname -s 2>/dev/null) in
+      MINGW*|MSYS*|CYGWIN*) case $out in [A-Za-z]:[/\\]*) ;; *) out="$cwd0/$out" ;; esac ;;
+      *) out="$cwd0/$out" ;;
+    esac ;;
+  esac
   case $out in "$TOP"/*) g check-ignore -q -- "$out" 2>/dev/null || die "$out is inside the repo; start needs a clean main checkout and would refuse it. Omit FILE (default $(dirname "$TOP")/$(basename "$TOP").lanes), pass a path outside the repo, or '-' to print it" ;; esac
   if [ "$out" != - ] && { [ -e "$out" ] || [ -L "$out" ]; }; then die "$out already exists; init never overwrites (pass another FILE)"; fi
   # unit keys: top-level dirs, and members one level down (top/sub) for every dir that has 2+ of them
@@ -1788,11 +1865,15 @@ cmd_init() {
     esac
   done < "$TMPF"
   sort "$TMPF.sub" | uniq -c | sed 's/^ *//' > "$TMPF.subcnt"
+  awk '{print $2}' "$TMPF.subcnt" > "$TMPF.subcnt.names"
+  local mvn=0
   : > "$TMPF.units"
   while read -r cnt top; do
     [ -n "$top" ] || continue
     n=0; while read -r c sub; do case $sub in "$top"/*) n=$((n + 1)) ;; esac; done < "$TMPF.subcnt"
     case $top in crates|packages|apps|services|libs|modules|plugins|projects|components|cmd|internal) ctr=1 ;; *) ctr=0 ;; esac
+    # Maven/Gradle: src/main and src/test are the lanes, not a single useless 'src'
+    if [ "$top" = src ] && grep -qx 'src/main' "$TMPF.subcnt.names" 2>/dev/null && grep -qx 'src/test' "$TMPF.subcnt.names" 2>/dev/null; then ctr=1; mvn=1; fi
     if [ "$top" = scripts ] && [ -s "$TMPF.kit" ]; then
       # scripts/ also holds the kit's files: a 'scripts/' glob would hand them to a lane, so list the project's own
       # files literally (subdirectories as dir/); with only kit files there, scripts/ gets no lane at all
@@ -1812,12 +1893,19 @@ cmd_init() {
   fi
   sort -k1,1nr -k2,2 "$TMPF.units" > "$TMPF.sorted"
   nl=$(wc -l < "$TMPF.sorted" | tr -d ' ')
-  [ "$nl" -gt 0 ] || { init_tmp_rm; die "no lane-able directories found (tracked, not protected, safe names)"; }
+  if [ "$nl" -le 0 ]; then
+    init_tmp_rm
+    die "no lane-able directories found (tracked, not protected, safe names). This looks like a flat project (for example one Go package at the root): lanes need disjoint paths, so there is nothing to split automatically. Write a manifest by hand if you can name disjoint file groups, for example:
+  api: api/ handlers.go
+  docs: docs/ README.md
+(one 'lane-name: glob glob' per line, see 'factory-lanes.sh plan'), or skip lanes for this repo"
+  fi
   # at most MAXLANES lanes: the biggest units, the rest together in "misc" (listed literally, no overlap)
   LN=(); LG=(); lane=""
   mklane() { # unit -> unique lane name in $lane
     local nm cand k=1
     nm=${1%/}
+    if [ "$mvn" -eq 1 ]; then case $nm in src/main|src/test) nm=${nm#src/} ;; esac; fi
     nm=$(printf '%s' "$nm" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | tr -s '-' | cut -c1-30)
     while :; do case $nm in -*) nm=${nm#-} ;; *-) nm=${nm%-} ;; *) break ;; esac; done
     [ -n "$nm" ] || nm=lane
@@ -1851,7 +1939,7 @@ cmd_init() {
     [ "$hit" -eq 1 ] || root_ok="$root_ok $f"
   done < <(sort "$TMPF.root")
   root_ok=${root_ok# }
-  if [ -n "$root_ok" ] && [ "$(printf '%s\n' $root_ok | wc -l | tr -d ' ')" -le 20 ] && [ "${#LN[@]}" -lt "$MAXLANES" ]; then
+  if [ "$mvn" -eq 0 ] && [ -n "$root_ok" ] && [ "$(printf '%s\n' $root_ok | wc -l | tr -d ' ')" -le 20 ] && [ "${#LN[@]}" -lt "$MAXLANES" ]; then
     mklane root; LN+=("$lane"); LG+=("$root_ok")
   fi
   txt="# Lane manifest for $(basename "$TOP"), written by factory-lanes.sh init. Edit it, then: factory-lanes.sh plan FILE
@@ -1875,6 +1963,7 @@ cmd_init() {
   fi
   # a flat project: lanes need disjoint directories to run in parallel
   nreal=0; for i in "${!LN[@]}"; do case ${LN[$i]} in root|misc) ;; *) nreal=$((nreal + 1)) ;; esac; done
+  [ "$mvn" -eq 0 ] || echo "note: Maven/Gradle layout: lanes are src/main and src/test; build files at the root (pom.xml, build.gradle) belong to no lane, edit the manifest by hand if a lane must change them" >&2
   if [ "$nreal" -lt 2 ]; then
     echo "WARNING: this project looks flat (${nreal} lane-able top-level director$([ "$nreal" -eq 1 ] && echo y || echo ies) with their own files): lanes may not parallelise. Lanes only help when their paths are disjoint; edit the manifest to split by real module boundaries, or skip lanes for this repo" >&2
   elif [ -n "$root_ok" ] && [ "$(printf '%s\n' $root_ok | wc -l | tr -d ' ')" -gt 20 ]; then
@@ -1908,7 +1997,8 @@ cmd_run() {
       --allow-high) high=1; shift ;;
       --no-derive) NODERIVE=1; shift ;;
       --dry-run) dry=1; shift ;;
-      *) die "run: unknown argument '$1'" ;;
+      -*) die "run: unknown argument '$1'" ;;
+      *) die "run: unexpected argument '$1'. run takes no manifest FILE (give it to start; run works on the active run). Usage: run --tool claude|codex|gemini|cursor [options]" ;;
     esac
   done
   case $tool in claude|codex|gemini|cursor) ;; '') die "run: --tool claude|codex|gemini|cursor is required" ;; *) die "run: unknown tool '$tool'" ;; esac
@@ -2041,7 +2131,7 @@ cmd_run() {
     TASKSHA[$i]=$(sha256 < "$SD/${LANES[$i]}.task.md") && [ -n "${TASKSHA[$i]}" ] || die "cannot hash the task for ${LANES[$i]} (needs sha256sum or shasum)"
   done
   RES="$PRIV/res"
-  mkdir -m 700 "$RES" "$PRIV/tasks" || die "cannot create $RES or $PRIV/tasks"
+  priv_mkdir "$RES" && priv_mkdir "$PRIV/tasks" || die "cannot create $RES or $PRIV/tasks"
   # logs go to a fresh mode-700 dir outside the repo and the shared .git (kept after the run), so
   # no lane can plant a symlink where a log is written
   LOGS=$(mktemp -d "${TMPDIR:-/tmp}/factory-lanes-logs.XXXXXX") && chmod 700 "$LOGS" || die "cannot create a log directory"

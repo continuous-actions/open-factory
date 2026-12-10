@@ -21,7 +21,8 @@ if ! grep -q -- '--init' "$k/scripts/factory-stack.sh" 2>/dev/null; then   # abs
 exit 0
 STUB
 fi
-inst() { bash "$k/install.sh" "$@" >"$T/out" 2>&1; }
+inst() { bash "$k/install.sh" --verbose "$@" >"$T/out" 2>&1; }
+instq() { bash "$k/install.sh" "$@" >"$T/out" 2>&1; }   # default (short) output
 RUST='.claude/agents/rust-specialist.md .claude/agents/wasm-specialist.md .claude/rules/rust.md .claude/rules/wasm-core.md'
 mk() { rm -rf "$T/$1"; mkdir -p "$T/$1"; git -C "$T/$1" init -q; }
 
@@ -190,7 +191,7 @@ mk glob; printf '[project]\nname="x"\n' > "$T/glob/pyproject.toml"; mkdir -p "$T
 (cd "$T/globcwd" && bash "$k/install.sh" --tool claude "$T/glob" >/dev/null 2>&1)
 { grep -qxF '*.egg-info/' "$T/glob/.gitignore" && ! grep -qxF 'a.egg-info/' "$T/glob/.gitignore"; } && ok "gitignore: *.egg-info/ not glob-expanded" || bad "gitignore: *.egg-info/ glob-expanded"
 [ ! -e "$T/py2/.eslintignore" ] && ok "python: no .eslintignore" || bad "python: no .eslintignore"
-bash "$k/install.sh" --tool all "$T/py2" > "$T/out" 2>&1
+bash "$k/install.sh" --verbose --tool all "$T/py2" > "$T/out" 2>&1
 grep -q 'T3' "$T/out" && grep -q 'OPEN_FACTORY_AUDIT=1' "$T/out" && grep -q 'not a security boundary' "$T/out" && ok "banner: stack.conf T3, audit opt-in, guard caveat" || bad "banner: stack.conf T3, audit opt-in, guard caveat"
 
 # non-Claude adapter: secret and local-data lines are written whatever the tool
@@ -262,7 +263,7 @@ mk nt; mkdir -p "$T/nt/tools/gen"; printf '[package]\nname="x"\n' > "$T/nt/tools
 ! grep -qE '^/?target/?$' "$T/nt/.gitignore" && ok "rust: nested Cargo.toml adds no unanchored target/" || bad "rust: nested Cargo.toml added target/"
 # the untrack hint never prints repo file names or expands globs
 mk hi; echo '{}' > "$T/hi/package.json"; mkdir -p "$T/hi/a"; : > "$T/hi/a/x.pyc"; : > "$T/hi/safe.pyc;touch PWNED"; : > "$T/hi/a.pyc"; git -C "$T/hi" add -f . >/dev/null 2>&1
-( cd "$T/hi" && bash "$k/install.sh" --tool claude "$T/hi" ) > "$T/out" 2>&1
+( cd "$T/hi" && bash "$k/install.sh" --verbose --tool claude "$T/hi" ) > "$T/out" 2>&1
 h=$(grep 'git rm -r --cached' "$T/out")
 case "$h" in *"':(glob)**/*.pyc'"*) ok "hint: fixed glob pathspec";; *) bad "hint: fixed glob pathspec";; esac
 case "$h" in *PWNED*|*a.pyc*|*x.pyc*) bad "hint prints repo file names";; *) ok "hint prints no repo file names";; esac
@@ -306,4 +307,58 @@ mk pv; printf '[project]\nname="x"\n' > "$T/pv/pyproject.toml"; inst --tool clau
 grep -q 'python-venv=1' "$T/out" && ok "python: venv hint" || bad "python: venv hint"
 mkdir "$T/pv/.venv"; inst --tool claude "$T/pv"
 ! grep -q 'python-venv=1' "$T/out" && ok "python: no venv hint when .venv exists" || bad "python: no venv hint when .venv exists"
+# gitignored kit paths: a project .gitignore of '.*' must get 'git add -f' for them, and the printed commands must really commit them
+mk dotig; echo '{"scripts":{"lint":"x"}}' > "$T/dotig/package.json"; printf '.*\n' > "$T/dotig/.gitignore"
+instq --tool claude "$T/dotig"
+grep -q 'git add -f --' "$T/out" && grep -q '^WARNING: your .gitignore hides kit files' "$T/out" && ok "dotfile gitignore: banner uses git add -f and warns" || bad "dotfile gitignore: banner uses git add -f and warns"
+( cd "$T/dotig" && git config user.email t@t && git config user.name t && grep -E '^  (git add|git commit)' "$T/out" | sed 's/^  //' | while IFS= read -r c; do eval "$c" || exit 1; done ) >"$T/dotig.log" 2>&1
+n=$(git -C "$T/dotig" ls-files .claude/settings.json AGENTS.md scripts/factory-check.sh .open-factory/manifest.json | wc -l | tr -d ' ')
+[ "$n" = 4 ] && ok "dotfile gitignore: printed commands commit the kit" || { bad "dotfile gitignore: printed commands commit the kit ($n/4; $(tail -2 "$T/dotig.log"))"; }
+[ -z "$(git -C "$T/dotig" ls-files .claude/settings.local.json .open-factory/audit)" ] && ok "dotfile gitignore: local-only files not force-added" || bad "dotfile gitignore: local-only files not force-added"
+# secrets inside kit folders must never be force-added: .gemini/.env and .cursor/mcp.json stay out of the commit
+mk dotsec; echo '{"scripts":{"lint":"x"}}' > "$T/dotsec/package.json"; printf '.*\n' > "$T/dotsec/.gitignore"
+mkdir -p "$T/dotsec/.gemini" "$T/dotsec/.cursor"; echo 'KEY=sk-secret' > "$T/dotsec/.gemini/.env"; echo '{"k":"secret"}' > "$T/dotsec/.cursor/mcp.json"
+instq --tool claude,gemini "$T/dotsec"
+( cd "$T/dotsec" && git config user.email t@t && git config user.name t && grep -E '^  (git add|git commit)' "$T/out" | sed 's/^  //' | while IFS= read -r c; do eval "$c" || exit 1; done ) >"$T/dotsec.log" 2>&1
+[ -z "$(git -C "$T/dotsec" ls-files .gemini/.env .cursor/mcp.json)" ] && ok "dotfile gitignore: ignored secrets in kit folders not force-added" || bad "dotfile gitignore: ignored secrets in kit folders not force-added"
+n=$(git -C "$T/dotsec" ls-files .claude/settings.json AGENTS.md .open-factory/manifest.json | wc -l | tr -d ' ')
+[ "$n" = 3 ] && ok "dotfile gitignore: kit committed alongside untouched secrets ($n/3)" || bad "dotfile gitignore: kit committed ($n/3; $(tail -2 "$T/dotsec.log"))"
+! grep -q 'git add -f -- .*\.gemini [^/]' "$T/out" && ok "dotfile gitignore: force-add names files, not folders" || bad "dotfile gitignore: force-add names files, not folders"
+# force-add must not sweep .open-factory/: scan/ and audit.enabled stay out; bogus manifest paths are never listed
+mk scanig; echo '{"scripts":{"lint":"x"}}' > "$T/scanig/package.json"; printf '.*\n' > "$T/scanig/.gitignore"
+mkdir -p "$T/scanig/.open-factory/scan"; echo x > "$T/scanig/.open-factory/scan/r.json"; echo x > "$T/scanig/.open-factory/audit.enabled"
+printf '{\n  "kit": "open-factory",\n  "files": {\n    "evil/payload.txt": "abc",\n    "../x": "abc"\n  },\n  "links": []\n}\n' > "$T/scanig/.open-factory/manifest.json"
+instq --tool claude "$T/scanig"
+( cd "$T/scanig" && git config user.email t@t && git config user.name t && grep -E '^  (git add|git commit)' "$T/out" | sed 's/^  //' | while IFS= read -r c; do eval "$c" || exit 1; done ) >"$T/scanig.log" 2>&1
+[ -z "$(git -C "$T/scanig" ls-files .open-factory/scan .open-factory/audit.enabled)" ] && [ -n "$(git -C "$T/scanig" ls-files .open-factory/manifest.json)" ] && ok "force-add: manifest committed, scan/ and audit.enabled not swept in" || bad "force-add: scan/audit.enabled swept ($(tail -2 "$T/scanig.log"))"
+! grep -q 'evil/payload.txt\|\.\./x' "$T/out" && ok "force-add: invalid manifest entries are not listed" || bad "force-add: invalid manifest entries are not listed"
+grep -qxF '.open-factory/scan/' "$T/scanig/.gitignore" && ok "gitignore: installer ignores .open-factory/scan/" || bad "gitignore: installer ignores .open-factory/scan/"
+mk plainig; echo '{"scripts":{"lint":"x"}}' > "$T/plainig/package.json"; instq --tool claude "$T/plainig"
+{ grep -q 'git add --' "$T/out" && ! grep -q 'git add -f --' "$T/out" && ! grep -q 'hides kit files' "$T/out"; } && ok "normal gitignore: plain git add, no warning" || bad "normal gitignore: plain git add, no warning"
+
+# short summary: box last, at most ~12 lines before it, notes hidden unless --verbose
+mk sm; echo '{"scripts":{"lint":"eslint ."},"devDependencies":{"eslint":"^8","prettier":"^3"}}' > "$T/sm/package.json"
+instq --tool claude "$T/sm"
+pre=$(awk '/^\+---/{exit} {n++} END{print n+0}' "$T/out")
+[ "$pre" -le 14 ] && ok "summary: $pre lines before the NEXT STEP box" || bad "summary: $pre lines before the box (max 14)"
+{ tail -1 "$T/out" | grep -q 'First 5 minutes\|Why default branch\|git commit\|Land'; } && ok "summary: NEXT STEP box is last" || bad "summary: NEXT STEP box is last: $(tail -1 "$T/out")"
+grep -q -- '--verbose' "$T/out" && ! grep -q 'lane worktrees live' "$T/out" && ok "summary: notes hidden, pointer shown" || bad "summary: notes hidden, pointer shown"
+inst --tool claude "$T/sm"; grep -q 'lane worktrees live' "$T/out" && ok "summary: --verbose shows the notes" || bad "summary: --verbose shows the notes"
+
+# real manifest named (not a stray requirements.txt)
+mk mvn; printf '<project><build><plugins><plugin><artifactId>apache-rat-plugin</artifactId></plugin></plugins></build></project>\n' > "$T/mvn/pom.xml"; mkdir -p "$T/mvn/docs"; echo x > "$T/mvn/docs/requirements.txt"
+instq --tool claude "$T/mvn"
+{ grep -q 'Stack: .*pom.xml' "$T/out" && ! grep -q 'requirements.txt' "$T/out"; } && ok "stack message names pom.xml, not a nested requirements.txt" || bad "stack message names pom.xml: $(grep 'Stack:' "$T/out")"
+inst --tool claude "$T/mvn"
+{ grep -q 'Apache RAT found' "$T/out" && grep -q '<exclude>.claude/\*\*</exclude>' "$T/out"; } && ok "rat: note with the excludes snippet" || bad "rat: note with the excludes snippet"
+[ "$(cat "$T/mvn/pom.xml")" = "$(printf '<project><build><plugins><plugin><artifactId>apache-rat-plugin</artifactId></plugin></plugins></build></project>')" ] && ok "rat: pom.xml untouched" || bad "rat: pom.xml untouched"
+mk flk; printf '[flake8]\nmax-line-length=100\n' > "$T/flk/setup.cfg"; printf '[tool.ruff]\nline-length=100\n' > "$T/flk/pyproject.toml"
+inst --tool claude "$T/flk"
+{ grep -q 'flake8 config found' "$T/out" && grep -q 'ruff config found' "$T/out"; } && ok "python: flake8 and ruff exclude notes" || bad "python: flake8 and ruff exclude notes"
+
+# missing jq: a clear error with install hints, no unbound-variable noise
+mk nojq; nb="$T/nojqbin"; mkdir -p "$nb"; for c in bash env cat sed awk tr cut sort uniq head tail wc mktemp rm mkdir cp mv chmod dirname basename git find grep readlink realpath paste cmp date ls ln rmdir touch printf sha256sum shasum perl xargs id uname; do p=$(command -v "$c" 2>/dev/null) && [ -n "$p" ] && ln -sf "$p" "$nb/$c"; done
+PATH="$nb" /usr/bin/env bash "$k/install.sh" --tool claude "$T/nojq" >"$T/out" 2>&1; rc=$?
+{ [ "$rc" != 0 ] && grep -q 'jq is required' "$T/out" && grep -q 'brew install jq' "$T/out" && grep -q 'winget' "$T/out" && ! grep -q 'unbound variable' "$T/out"; } && ok "no jq: clear error, hints, no unbound variable" || bad "no jq: clear error, hints, no unbound variable (rc=$rc: $(head -3 "$T/out"))"
+
 exit $fail

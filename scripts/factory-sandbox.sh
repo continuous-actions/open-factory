@@ -4,10 +4,12 @@
 # Usage: scripts/factory-sandbox.sh [--engine auto|docker|bwrap] [--net none|default] [--env NAME]... [--guards ro|rw]
 #          [--image IMAGE] [--project DIR] [--dry-run] -- CMD [ARG...]
 #   e.g. scripts/factory-sandbox.sh --net none -- bash scripts/factory-run.sh "fix the bug" --tool claude
-# --dry-run prints the exact engine command (shell-quoted, one per line) and runs nothing; it does not need the engine installed
+# --dry-run prints the exact engine command (shell-quoted) and runs nothing; it does not need the engine installed
 # when --engine is given. --env NAME passes that one host variable through (the environment is otherwise empty apart from
-# PATH, HOME, TERM, LANG). --guards ro (default) mounts .claude .agents scripts AGENTS.md CLAUDE.md read-only inside the project, so
-# a sandboxed agent cannot rewrite the guards that run outside it. --image sets the Docker image (default $OPEN_FACTORY_SANDBOX_IMAGE
+# PATH, HOME, TERM, LANG); values never appear on a command line (bwrap inherits them from this script's environment, docker uses
+# -e NAME). --guards ro (default) mounts the factory's own files (.claude .agents scripts AGENTS.md CLAUDE.md .open-factory .github
+# .codex .cursor .gemini .mcp.json GEMINI.md rules-src .factory ..., .git/hooks .git/config .git/info) read-only inside the project,
+# so a sandboxed agent cannot rewrite the guards that run outside it. A guard path that is a symlink is refused. --image sets the Docker image (default $OPEN_FACTORY_SANDBOX_IMAGE
 # or ubuntu:24.04: it must contain the tools CMD needs). See docs/sandbox.md for what this does and does not protect.
 # Bash 3.2 compatible. Exit 2 on a usage error or when no engine is available; otherwise the command's own exit code.
 set -u
@@ -35,6 +37,7 @@ done
 case "$engine" in auto|docker|bwrap) ;; *) die "--engine must be auto, docker or bwrap";; esac
 case "$net" in none|default) ;; *) die "--net must be none or default";; esac
 case "$guards" in ro|rw) ;; *) die "--guards must be ro or rw";; esac
+case "$image" in -*) die "--image must not start with '-' (it would be read as a docker option): $image";; esac
 for e in ${envs[@]+"${envs[@]}"}; do
   case "$e" in HOME|PATH|TERM|LANG) die "--env $e: the sandbox sets $e itself";; esac
   case "$e" in ''|[0-9]*|*[!A-Za-z0-9_]*) die "--env takes a variable name, not '$e'";; esac
@@ -45,6 +48,7 @@ proj=$(CDPATH= cd -P -- "$proj" 2>/dev/null && pwd -P) || die "project directory
 home=$(CDPATH= cd -P -- "${HOME:-/nonexistent}" 2>/dev/null && pwd -P || printf '%s' "${HOME:-/nonexistent}")
 case "$proj" in
   /) die "refusing to mount / as the project";;
+  /run|/run/*|/var/run|/var/run/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*) die "refusing: the project ($proj) is under a system runtime directory (/run /proc /sys /dev), which the sandbox hides or must not expose";;
   "$home") die "refusing to mount your home directory ($home) as the project; run from a project directory";;
 esac
 case "$home/" in "$proj"/*) die "refusing: the project ($proj) contains your home directory ($home)";; esac
@@ -60,12 +64,39 @@ elif [ "$dry" = 0 ] && ! have "$engine"; then
   die "engine '$engine' is not installed. Install it or use --engine auto. See docs/sandbox.md"
 fi
 
-gpaths=""
+# guard paths (read-only inside the project unless --guards rw). A guard that is a symlink, or that resolves outside the project,
+# is refused: binding it would protect the link target (or nothing) and leave the real path writable.
+gpaths=()
+gadd() { # gadd <path relative to the project>
+  local rel=$1 d r par
+  [ -L "$proj/$rel" ] && die "refusing: guard path $rel is a symlink (replace it with a real file or directory, or use --guards rw)"
+  [ -e "$proj/$rel" ] || return 0
+  case "$rel" in *[[:space:]]*|*:*|*,*) die "guard path must not contain spaces, colons or commas: $rel";; esac
+  case "$rel" in */*) par=/${rel%/*};; *) par="";; esac
+  d=$(CDPATH= cd -P -- "$proj$par" 2>/dev/null && pwd -P) || die "cannot resolve guard path $rel"
+  r="$d/${rel##*/}"
+  [ "$r" = "$proj/$rel" ] || die "refusing: guard path $rel resolves outside the project ($r)"
+  gpaths+=("$rel")
+}
 if [ "$guards" = ro ]; then
-  for g in .claude .agents scripts AGENTS.md CLAUDE.md; do [ -e "$proj/$g" ] && gpaths="$gpaths $g"; done
+  for g in .claude .agents scripts AGENTS.md CLAUDE.md .open-factory .factory .github .codex .cursor .gemini .vscode .devcontainer \
+           .cargo .githooks .husky .mcp.json GEMINI.md .cursorrules .gitattributes .gitmodules rules-src; do gadd "$g"; done
+  # git: hooks, config and info of the repository. .git is a directory, or a file (worktree) pointing at a git dir that may
+  # live inside the project; a git dir outside the project is already read-only (the rest of the host is mounted read-only).
+  gdirs=""
+  [ -d "$proj/.git" ] && gdirs=".git"
+  if [ -e "$proj/.git" ] && have git; then
+    for gd in "$(git -C "$proj" rev-parse --absolute-git-dir 2>/dev/null)" "$(git -C "$proj" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; do
+      case "$gd" in "$proj"/*) rel=${gd#"$proj"/}; case " $gdirs " in *" $rel "*) ;; *) gdirs="$gdirs $rel";; esac;; esac
+    done
+  fi
+  [ -L "$proj/.git" ] && die "refusing: guard path .git is a symlink"
+  for gd in $gdirs; do for g in hooks config info; do gadd "$gd/$g"; done; done
 fi
 cmd=()
 if [ "$engine" = bwrap ]; then
+  # the environment is cleared by this script, not by --clearenv + --setenv: --env values must never be on a command line
+  # (visible in /proc/*/cmdline and ps). bwrap inherits PATH HOME TERM LANG and the named --env variables.
   cmd=(bwrap --unshare-all --die-with-parent --new-session)
   [ "$net" = default ] && cmd+=(--share-net)
   cmd+=(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /var/tmp)
@@ -73,15 +104,24 @@ if [ "$engine" = bwrap ]; then
   for d in /home /root /Users; do [ -d "$d" ] && cmd+=(--tmpfs "$d"); done
   case "$home" in /home/*|/root|/root/*|/Users/*) ;; *) cmd+=(--tmpfs "$home");; esac
   cmd+=(--dir "$home")
-  # the docker socket (also reachable as /var/run/docker.sock) must not be usable from inside
-  for s in /run/docker.sock /var/run/docker.sock /run/podman/podman.sock; do [ -e "$s" ] && cmd+=(--ro-bind /dev/null "$s"); done
+  # runtime state: /run holds the docker/podman sockets, the system D-Bus socket, per-user sockets (/run/user/UID: session bus,
+  # ssh-agent, gpg-agent, pipewire, keyring) and mounted secrets. Replace it with an empty tmpfs and mask the well-known entries
+  # explicitly, also under /var/run (usually a symlink to /run) and $XDG_RUNTIME_DIR wherever it is.
+  cmd+=(--tmpfs /run --tmpfs /run/user --tmpfs /run/secrets --ro-bind /dev/null /run/dbus/system_bus_socket)
+  if [ -d /var/run ]; then cmd+=(--tmpfs /var/run/secrets); fi
+  case "${XDG_RUNTIME_DIR:-}" in
+    /*[[:space:]]*|/*:*|/*,*) ;;
+    /*) if [ -d "$XDG_RUNTIME_DIR" ]; then
+          case "$proj/" in "$XDG_RUNTIME_DIR"/*) die "refusing: the project ($proj) is inside XDG_RUNTIME_DIR ($XDG_RUNTIME_DIR)";; esac
+          cmd+=(--tmpfs "$XDG_RUNTIME_DIR")
+        fi;;
+  esac
   cmd+=(--bind "$proj" "$proj")
-  for g in $gpaths; do cmd+=(--ro-bind "$proj/$g" "$proj/$g"); done
-  cmd+=(--chdir "$proj" --clearenv --setenv HOME "$home" --setenv PATH "${PATH:-/usr/local/bin:/usr/bin:/bin}" --setenv TERM "${TERM:-dumb}" --setenv LANG "${LANG:-C.UTF-8}")
-  for e in ${envs[@]+"${envs[@]}"}; do
-    if [ -n "${!e+x}" ]; then cmd+=(--setenv "$e" "${!e}"); fi
-  done
+  for g in ${gpaths[@]+"${gpaths[@]}"}; do cmd+=(--ro-bind "$proj/$g" "$proj/$g"); done
+  cmd+=(--chdir "$proj" --setenv HOME "$home")
   cmd+=(-- "$@")
+  passed=()
+  for e in ${envs[@]+"${envs[@]}"}; do [ -n "${!e+x}" ] && passed+=("$e"); done
 else
   uid=$(id -u 2>/dev/null || echo 1000); gid=$(id -g 2>/dev/null || echo 1000)
   [ "$uid" != 0 ] || { uid=1000; gid=1000; }   # never run as root inside, even when the host user is root
@@ -90,7 +130,7 @@ else
        --tmpfs /tmp:rw,nosuid,size=512m --tmpfs /home/sandbox:rw,nosuid,uid="$uid",gid="$gid",size=512m
        -e HOME=/home/sandbox -e TERM="${TERM:-dumb}" -e LANG="${LANG:-C.UTF-8}"
        -v "$proj:/work:rw" -w /work)
-  for g in $gpaths; do cmd+=(-v "$proj/$g:/work/$g:ro"); done
+  for g in ${gpaths[@]+"${gpaths[@]}"}; do cmd+=(-v "$proj/$g:/work/$g:ro"); done
   for e in ${envs[@]+"${envs[@]}"}; do [ -n "${!e+x}" ] && cmd+=(-e "$e"); done   # -e NAME copies the host value without printing it
   [ -t 0 ] && [ -t 1 ] && cmd+=(-t)
   cmd+=("$image" "$@")
@@ -98,6 +138,16 @@ fi
 
 if [ "$dry" = 1 ]; then
   printf '%q ' "${cmd[@]}"; printf '\n'
+  if [ "$engine" = bwrap ]; then
+    printf '# environment (values not shown): PATH HOME TERM LANG%s\n' "$(for e in ${passed[@]+"${passed[@]}"}; do printf ' %s' "$e"; done)"
+  fi
   exit 0
+fi
+if [ "$engine" = bwrap ]; then
+  # keep only PATH HOME TERM LANG and the --env names in this process; bwrap and the sandbox inherit exactly that
+  keep=" PATH HOME TERM LANG ${passed[*]+${passed[*]}} "
+  for v in $(compgen -A function); do case "$v" in die|have|usage|gadd) ;; *) unset -f "$v" 2>/dev/null;; esac; done   # exported functions travel in the environment too
+  for v in $(compgen -e); do case "$keep" in *" $v "*) ;; *) unset "$v" 2>/dev/null;; esac; done
+  export HOME="$home" PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}" TERM="${TERM:-dumb}" LANG="${LANG:-C.UTF-8}"
 fi
 exec "${cmd[@]}"

@@ -1854,7 +1854,7 @@ init_tmp_rm() { local x; for x in top sub root subcnt subcnt.names units units2 
 # Everything else under src/ (resources, loose classes, other source sets) goes to one 'shared' lane. Writes "cnt globs" lines to
 # $TMPF.units and "firstglob<TAB>name" to $TMPF.mvn. Returns 1 (writing nothing) when the layout is not standard.
 mvn_units() {
-  local rel="" kids nk loose pre seg f g n shared sc depth=0 lines=""
+  local rel="" kids nk loose pre seg f g n shared sc depth=0 lines="" rx_seg=""
   tr '\0' '\n' < "$TMPF" | grep -E '^src/[A-Za-z0-9._/+@=-]+$' > "$TMPF.mvnfiles" || true
   while :; do
     pre="src/main/java/$rel"
@@ -1866,10 +1866,17 @@ mvn_units() {
     return 1
   done
   : > "$TMPF.mvn"; shared=""
+  # segments come from BOTH trees: a test-only package (src/test/java/<pkg>/testutil) is a lane too (paired with its absent main dir)
+  local tpre="src/test/java/$rel" tkids
+  tkids=$(awk -v p="$tpre" 'index($0,p)==1 { r=substr($0,length(p)+1); i=index(r,"/"); if (i>0) print substr(r,1,i-1) }' "$TMPF.mvnfiles" | sort -u)
+  kids=$(printf '%s\n%s\n' "$kids" "$tkids" | grep . | sort -u)
+  local rx_rel
+  rx_rel=$(printf '%s' "$rel" | sed 's/[][\.^$*+?(){}|]/\\&/g')
   while IFS= read -r seg; do
     [ -n "$seg" ] || continue
     g="src/main/java/$rel$seg/ src/test/java/$rel$seg/"
-    n=$(grep -cE "^(src/main/java/$rel$seg/|src/test/java/$rel$seg/)" "$TMPF.mvnfiles" || true)
+    rx_seg=$(printf '%s' "$seg" | sed 's/[][\.^$*+?(){}|]/\\&/g')
+    n=$(grep -cE "^(src/main/java/$rx_rel$rx_seg/|src/test/java/$rx_rel$rx_seg/)" "$TMPF.mvnfiles" || true)
     lines="$lines$n $g"$'\n'
     printf '%s\t%s\n' "src/main/java/$rel$seg/" "$seg" >> "$TMPF.mvn"
   done <<< "$kids"
@@ -1922,7 +1929,7 @@ cmd_init() {
     case $f in *[!A-Za-z0-9._/+@=-]*|-*) continue ;; esac
     if protected_path "$f"; then continue; fi
     # the installer's *.factory-new copies beside an edited kit file are kit files too
-    case ${f%.factory-new} in scripts/factory-check.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-demo.sh|scripts/factory-outcomes.sh|scripts/factory-scan.sh|scripts/factory-publish.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/risk-tier.sh|scripts/reviewer-trust.sh|scripts/safe-merge.sh|scripts/pr-guard-paths.sh) echo k >> "$TMPF.kit"; continue ;; esac   # the kit's own installed scripts are never a lane
+    case ${f%.factory-new} in scripts/factory-check.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-demo.sh|scripts/factory-sandbox.sh|scripts/factory-outcomes.sh|scripts/factory-scan.sh|scripts/factory-publish.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/risk-tier.sh|scripts/reviewer-trust.sh|scripts/safe-merge.sh|scripts/pr-guard-paths.sh) echo k >> "$TMPF.kit"; continue ;; esac   # the kit's own installed scripts are never a lane
     case $f in scripts/*) printf '%s\n' "$f" >> "$TMPF.scr" ;; esac
     case $f in
       */*) top=${f%%/*}; case $top in .*) continue ;; esac

@@ -235,11 +235,11 @@ chk "uninstall warns for .env.local" 'echo "$out" | grep -q "^WARNING: .env.loca
 chk "uninstall: no warning for .env.example" '! echo "$out" | grep -q ".env.example is no longer"'
 
 # uninstall refuses while a merge, rebase or cherry-pick is in progress, unless --force
-for m in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD; do
+for m in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD sequencer BISECT_LOG; do
   d="$tmp/busy-$m"; mkdir -p "$d"; git -C "$d" init -q; inst --tool claude "$d" >/dev/null 2>&1
-  case $m in rebase-*) mkdir -p "$d/.git/$m";; *) echo 0123456789abcdef0123456789abcdef01234567 > "$d/.git/$m";; esac
+  case $m in rebase-*|sequencer) mkdir -p "$d/.git/$m";; *) echo 0123456789abcdef0123456789abcdef01234567 > "$d/.git/$m";; esac
   out=$(inst --uninstall "$d" 2>&1); rc=$?
-  chk "uninstall refuses during $m (rc $rc)" '[ "$rc" != 0 ] && echo "$out" | grep -q "merge, rebase or cherry-pick is in progress" && echo "$out" | grep -q -- "--force" && [ -f "$d/.open-factory/manifest.json" ] && [ -f "$d/AGENTS.md" ]'
+  chk "uninstall refuses during $m (rc $rc)" '[ "$rc" != 0 ] && echo "$out" | grep -q "is in progress" && echo "$out" | grep -q -- "--force" && [ -f "$d/.open-factory/manifest.json" ] && [ -f "$d/AGENTS.md" ]'
 done
 out=$(inst --uninstall --force "$d" 2>&1); rc=$?
 chk "uninstall --force proceeds during a cherry-pick/merge/rebase" '[ "$rc" = 0 ] && [ ! -f "$d/AGENTS.md" ]'

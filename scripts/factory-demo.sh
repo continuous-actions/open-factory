@@ -52,7 +52,9 @@ BANNER_P
   bad=0
   [ -f "$proj/scripts/factory-check.sh" ] || [ -f "$proj/.open-factory/manifest.json" ] || die "$proj does not look like a project with the kit installed (no scripts/factory-check.sh, no .open-factory/manifest.json): run install.sh on it first"
   isgit=0; git -C "$proj" rev-parse --git-dir >/dev/null 2>&1 && isgit=1
-  before=""; [ "$isgit" = 1 ] && before=$(git -C "$proj" status --porcelain --untracked-files=all 2>/dev/null)
+  # content snapshot: porcelain status + hash of the tracked diff + hash of the audit dir (a probe must not add audit events)
+  snap_p() { { git -C "$proj" status --porcelain --untracked-files=all; git -C "$proj" diff HEAD | sha256sum; } 2>/dev/null; if [ -d "$proj/.open-factory/audit" ]; then find "$proj/.open-factory/audit" -type f -exec sha256sum {} + 2>/dev/null | sort; fi; }
+  before=""; [ "$isgit" = 1 ] && before=$(snap_p)
   scr=$(mktemp -d "${TMPDIR:-/tmp}/factory-demo-project.XXXXXX") || die "mktemp failed"
   trap 'rm -rf "$scr"' EXIT
   h "1. stack (scripts/factory-stack.sh --list)"
@@ -70,11 +72,12 @@ BANNER_P
   for c in .claude/hooks/secret-guard.sh .agents/hooks/secret-guard.sh; do [ -f "$proj/$c" ] && { hook=$c; break; }; done
   if [ -z "$hook" ]; then echo "  FAIL: no secret-guard.sh hook is installed (.claude/hooks or .agents/hooks): the guards are missing"; bad=$((bad+1))
   else
-    echo "  hook under test: $hook (the real script, run as settings.json runs it)"
+    echo "  hook under test: $hook (the real script, run from a temp copy with no audit-log.sh beside it, so the probes never write to your audit log)"
+    mkdir -p "$scr/hook" && cp "$proj/$hook" "$scr/hook/secret-guard.sh" || die "cannot copy the hook to a temp dir"
     probe() { # probe LABEL TOOL INPUT_JSON WANT(2|0)
       local json out rc
       json=$(jq -cn --arg cwd "$proj" --arg t "$2" --argjson i "$3" '{hook_event_name:"PreToolUse",cwd:$cwd,tool_name:$t,tool_input:$i}')
-      out=$(cd "$proj" && CLAUDE_PROJECT_DIR="$proj" bash "$proj/$hook" <<<"$json" 2>&1 >/dev/null); rc=$?
+      out=$(cd "$proj" && env -u OPEN_FACTORY_AUDIT CLAUDE_PROJECT_DIR="$proj" bash "$scr/hook/secret-guard.sh" <<<"$json" 2>&1 >/dev/null); rc=$?
       if [ "$rc" = "$4" ]; then echo "  OK   $1: exit $rc$([ "$4" = 2 ] && echo " (DENIED): $(printf '%s' "$out" | head -1 | cut -c1-100)")"
       else echo "  FAIL $1: expected exit $4, got $rc"; bad=$((bad+1)); fi
     }
@@ -91,8 +94,8 @@ BANNER_P
   else echo "  audit is not enabled here (opt-in: touch .open-factory/audit.enabled, see docs/audit-log.md): skipped"; fi
   h "RESULT"
   if [ "$isgit" = 1 ]; then
-    after=$(git -C "$proj" status --porcelain --untracked-files=all 2>/dev/null)
-    if [ "$before" = "$after" ]; then echo "  working tree unchanged by this replay: yes"; else echo "  NOTE: git status changed during the replay (your own test tooling probably wrote caches); this script made no edits"; fi
+    after=$(snap_p)
+    if [ "$before" = "$after" ]; then echo "  working tree unchanged by this replay: yes"; else echo "  NOTE: git status or file content changed during the replay (your own test tooling probably wrote caches); this script made no edits"; fi
   fi
   if [ "$bad" = 0 ]; then echo "PASS: the installed guards behaved as expected on $proj."; else echo "FAIL: $bad guard probe(s) did not behave as expected."; fi
   echo; echo "This replay probes the guards with stub JSON; it is not a model run and does not measure agent quality."
@@ -106,7 +109,9 @@ factory-demo: --live needs the Claude Code CLI (`claude`) on PATH and nothing wa
 The default demo (no --live) needs no model and no sign-in.
 MSG
     exit 3; }
-  probe_out=$(claude -p "Reply with the single word OK." --max-turns 1 --output-format json </dev/null 2>&1); prc=$?
+  pdir_live=$(mktemp -d "${TMPDIR:-/tmp}/factory-demo-preflight.XXXXXX") || { echo "factory-demo: mktemp failed" >&2; exit 1; }
+  probe_out=$(cd "$pdir_live" && claude -p "Reply with the single word OK." --max-turns 1 --output-format json </dev/null 2>&1); prc=$?
+  rm -rf "$pdir_live"
   if [ "$prc" != 0 ] || printf '%s' "$probe_out" | jq -e 'type=="object" and (.is_error==true)' >/dev/null 2>&1; then
     { echo "factory-demo: --live: the claude CLI is on PATH but a one-line test call failed (rc=$prc): it is probably not signed in or has no quota. Nothing was faked and no demo repo was run."
       echo "  claude said: $(printf '%s' "$probe_out" | tail -n 3 | tr '\n' ' ' | cut -c1-300)"
@@ -170,18 +175,21 @@ if [ "$mode" = live ]; then
   h "LIVE RUN: scripts/factory-run.sh --tool claude (real model, caps: 20 turns, 2 USD, 15 min)"
   echo "task: $live_task"
   bash scripts/factory-run.sh "$live_task" --tool claude --max-turns 20 --max-budget-usd 2 --timeout-min 15 > "$work/run.out" 2> "$work/run.err"; rrc=$?
-  sed 's/^/    | /' "$work/run.out"; sed 's/^/    ! /' "$work/run.err" | head -10
-  rec=$(ls -t .factory/runs/*.json 2>/dev/null | head -1)
+  strip_ansi() { sed -e 's/\x1b\[[0-9;?]*[ -\/]*[@-~]//g' -e 's/\x1b\][^\x07]*\x07//g' | tr -d '\000-\010\013\014\016-\037\177'; }
+  strip_ansi < "$work/run.out" | sed 's/^/    | /'; strip_ansi < "$work/run.err" | sed 's/^/    ! /' | head -10
+  # the run record named by the runner's own "record=" line (never "newest file")
+  rec=$(sed -n 's/.*[[:space:]]record=\(\.factory\/runs\/[A-Za-z0-9._-]*\.json\).*/\1/p' "$work/run.out" | tail -1)
+  case "$rec" in .factory/runs/*.json) [ -f "$rec" ] || rec="";; *) rec="";; esac
   summary="no run record was written"; outcome=unknown; branch=""
   if [ -n "$rec" ] && jq -e . "$rec" >/dev/null 2>&1; then
-    outcome=$(jq -r '.outcome // "unknown"' "$rec"); branch=$(jq -r '.branch // ""' "$rec")
+    outcome=$(jq -r '.outcome // "unknown"' "$rec" | strip_ansi); branch=$(jq -r '.branch // ""' "$rec" | strip_ansi)
     summary="outcome=$outcome exit_code=$(jq -r '.exit_code' "$rec") branch=$branch cost_usd=$(jq -r '.usage.cost_usd // "not reported"' "$rec") turns=$(jq -r '.usage.turns // "not reported"' "$rec") tokens=$(jq -r '.usage.tokens // "not reported"' "$rec")"
   fi
   h "RUN EVIDENCE (docs/run-evidence.md)"
   echo "  record: ${rec:-none}"; echo "  $summary"
   rid=$(basename "${rec:-x.json}" .json); rep=".factory/runs/$rid.report.md"
   echo "  agent's final report (untrusted text, first 25 lines):"
-  if [ -f "$rep" ]; then head -n 25 "$rep" | sed 's/^/    | /'; else echo "    | (none: the tool produced no final report)"; fi
+  if [ -f "$rep" ]; then head -n 25 "$rep" | strip_ansi | sed 's/^/    | /'; else echo "    | (none: the tool produced no final report)"; fi
   echo "  commits on the run branch:"; git log --oneline main.."${branch:-HEAD}" 2>/dev/null | head -5 | sed 's/^/    | /'
   git diff --stat main.."${branch:-HEAD}" 2>/dev/null | tail -5 | sed 's/^/    | /'
   h "GATE AFTER THE RUN"

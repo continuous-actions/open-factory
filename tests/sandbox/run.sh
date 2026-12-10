@@ -21,7 +21,7 @@ chk()  { # chk <name> <want_rc> <must contain...> ; prefix ! = must not contain
   done; ok "$name"
 }
 run --engine bwrap --dry-run -- bash scripts/factory-run.sh x
-chk "bwrap: read-only root, no net, tmpfs home" 0 "bwrap --unshare-all" "--die-with-parent" "--new-session" "--ro-bind / /" "--tmpfs /tmp" "--clearenv" "!--share-net"
+chk "bwrap: read-only root, no net, tmpfs home" 0 "bwrap --unshare-all" "--die-with-parent" "--new-session" "--ro-bind / /" "--tmpfs /tmp" "!--share-net" "!--clearenv" "!--setenv PATH"
 has "--bind $tmp/p $tmp/p" && ok "bwrap: project bound read-write" || bad "bwrap project rw" "$out"
 has "--ro-bind $tmp/p/.claude $tmp/p/.claude" && has "--ro-bind $tmp/p/scripts" && has "--ro-bind $tmp/p/AGENTS.md" && ok "bwrap: guard paths read-only" || bad "bwrap guards" "$out"
 has "--chdir $tmp/p" && ok "bwrap: chdir into project" || bad "bwrap chdir" "$out"
@@ -37,8 +37,8 @@ run --engine bwrap --guards rw --dry-run -- true
 chk "bwrap: --guards rw leaves guards writable" 0 "!--ro-bind $tmp/p/.claude"
 run --engine bwrap --dry-run --env SB_TEST_TOKEN -- true
 chk "bwrap: --env of an unset variable passes nothing" 0 "!SB_TEST_TOKEN"
-out=$(cd "$tmp/p" && SB_TEST_TOKEN=abc HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --dry-run --env SB_TEST_TOKEN -- true 2>&1); rc=$?
-chk "bwrap: --env passes only the named variable" 0 "--setenv SB_TEST_TOKEN abc"
+out=$(cd "$tmp/p" && SB_TEST_TOKEN=abc-secret-value HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --dry-run --env SB_TEST_TOKEN -- true 2>&1); rc=$?
+chk "bwrap: --env names the variable but never puts its value on the command line" 0 "environment (values not shown): PATH HOME TERM LANG SB_TEST_TOKEN" "!abc-secret-value" "!--setenv SB_TEST_TOKEN"
 run --engine docker --dry-run -- bash scripts/factory-run.sh x
 chk "docker: read-only rootfs, caps dropped, no-new-privileges, no network" 0 "docker run --rm" "--read-only" "--cap-drop ALL" "--security-opt no-new-privileges" "--network none" "--pids-limit"
 has "--user 1000:1000" || has "--user $(id -u):$(id -g)" && ok "docker: runs as a non-root user" || bad "docker user" "$out"
@@ -56,6 +56,50 @@ out=$(cd "$tmp/p" && SB_KEY=abc HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine
 chk "docker: --env NAME passes the name, never the value" 0 "-e SB_KEY" "!abc"
 run --engine docker --dry-run -- sh -c 'echo "a b"'
 chk "dry-run quotes arguments" 0 'echo\ \"a\ b\"'
+# runtime-state hiding (H1)
+run --engine bwrap --dry-run -- true
+chk "bwrap: /run and /run/user hidden, secrets and system bus masked" 0 "--tmpfs /run " "--tmpfs /run/user" "--tmpfs /run/secrets" "--ro-bind /dev/null /run/dbus/system_bus_socket"
+mkdir -p "$tmp/xdg"
+out=$(cd "$tmp/p" && XDG_RUNTIME_DIR="$tmp/xdg" HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "bwrap: XDG_RUNTIME_DIR hidden" 0 "--tmpfs $tmp/xdg"
+out=$(cd "$tmp/p" && XDG_RUNTIME_DIR="$tmp" HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "bwrap: project inside XDG_RUNTIME_DIR refused" 2 "XDG_RUNTIME_DIR"
+run --engine docker --dry-run -- true
+chk "docker: only the project is mounted (no /run, /var/run, sockets)" 0 "!/run" "!/var/run" "!.sock" "!--volumes-from" "!--device"
+[ "$(printf '%s' "$out" | grep -o -- ' -v ' | wc -l)" -ge 1 ] && ok "docker: -v only for the project and guards" || bad "docker -v" "$out"
+# guard paths (H2, M1)
+for g in .git/hooks .git/config .git/info .open-factory .github .codex .cursor .gemini .mcp.json GEMINI.md rules-src .factory; do
+  if [ "${g#.git/}" != "$g" ]; then mkdir -p "$tmp/p/.git"; fi
+  case "$g" in *.json|*.md|.git/config) mkdir -p "$tmp/p/$(dirname "$g")"; : > "$tmp/p/$g";; *) mkdir -p "$tmp/p/$g";; esac
+done
+run --engine bwrap --dry-run -- true
+allg=1; for g in .git/hooks .git/config .git/info .open-factory .github .codex .cursor .gemini .mcp.json GEMINI.md rules-src .factory; do has "--ro-bind $tmp/p/$g $tmp/p/$g" || { allg=0; echo "  missing $g"; }; done
+[ $allg = 1 ] && ok "bwrap: extended guard paths read-only" || bad "bwrap extended guards" "$out"
+run --engine docker --dry-run -- true
+allg=1; for g in .git/hooks .git/config .git/info .open-factory .github .codex .cursor .gemini .mcp.json GEMINI.md rules-src .factory; do has "-v $tmp/p/$g:/work/$g:ro" || { allg=0; echo "  missing $g"; }; done
+[ $allg = 1 ] && ok "docker: extended guard paths read-only" || bad "docker extended guards" "$out"
+# a symlinked guard path is refused
+mkdir -p "$tmp/q/real"; ln -s real "$tmp/q/.github"; ln -s real "$tmp/q/.claude"
+out=$(cd "$tmp/q" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "symlinked guard path refused" 2 "symlink"
+out=$(cd "$tmp/q" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --guards rw --dry-run -- true 2>&1); rc=$?
+chk "symlinked guard path fine with --guards rw" 0 "--bind $tmp/q $tmp/q"
+rm -f "$tmp/q/.github" "$tmp/q/.claude"; mkdir -p "$tmp/q/.git"; ln -s /tmp "$tmp/q/.git/hooks"
+out=$(cd "$tmp/q" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine docker --dry-run -- true 2>&1); rc=$?
+chk "symlinked .git/hooks refused" 2 "symlink"
+# worktree: .git is a file pointing at a git dir inside the project
+if command -v git >/dev/null 2>&1; then
+  mkdir -p "$tmp/w"; git init -q --separate-git-dir "$tmp/w/gd" "$tmp/w" 2>/dev/null
+  out=$(cd "$tmp/w" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  chk "worktree-style .git file: real git dir hooks/config guarded" 0 "--ro-bind $tmp/w/gd/hooks $tmp/w/gd/hooks" "--ro-bind $tmp/w/gd/config $tmp/w/gd/config"
+fi
+# L1, L3
+run --engine docker --image -v/:/h --dry-run -- true
+chk "--image starting with - refused" 2 "must not start with"
+for d in /proc /sys /dev; do
+  out=$(cd "$tmp/empty" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --project "$d" --dry-run -- true 2>&1); rc=$?
+  chk "project under $d refused" 2 "refusing"
+done
 # errors
 run --dry-run
 chk "no command is an error" 2 "no command"

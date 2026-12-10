@@ -34,7 +34,7 @@ bash "$T/kit3/scripts/factory-demo.sh" --dir "$T/noblock" >"$T/out-noblock" 2>&1
 { [ "$rc" != 0 ] && has "$T/out-noblock" 'UNEXPECTED'; } && ok "hook that allows everything: demo fails" || bad "allow-all hook must fail the demo (rc=$rc)"
 
 # ---- --project: non-destructive replay on an already installed repo (reuses the kept demo projects above)
-snap() { { git -C "$1" rev-parse HEAD; git -C "$1" status --porcelain --untracked-files=all; git -C "$1" branch -a; } 2>&1 | sha256sum | cut -d' ' -f1; }
+snap() { { git -C "$1" rev-parse HEAD; git -C "$1" status --porcelain --untracked-files=all; git -C "$1" diff HEAD; git -C "$1" branch -a; [ -d "$1/.open-factory/audit" ] && find "$1/.open-factory/audit" -type f -exec sha256sum {} + | sed "s#$1##" | sort; } 2>&1 | sha256sum | cut -d' ' -f1; }
 for variant in auto shell; do
   P="$T/$variant/project"; s0=$(snap "$P"); out="$T/proj-$variant"
   bash "$kit/scripts/factory-demo.sh" --project "$P" >"$out" 2>&1; rc=$?
@@ -44,6 +44,13 @@ for variant in auto shell; do
   [ "$(snap "$P")" = "$s0" ] && ok "project($variant): no edits, no commits (HEAD, status, branches identical)" || bad "project($variant): repo changed"
   has "$out" 'audit-report --verify: OK \(rc 0\)' && ok "project($variant): audit verified when enabled" || bad "project($variant): audit verify"
 done
+# M5/L8: audit enabled + existing log: probes add no events; content edits to a tracked file are detected
+cp -R "$T/shell/project" "$T/aud"; mkdir -p "$T/aud/.open-factory"; : > "$T/aud/.open-factory/audit.enabled"
+( cd "$T/aud" && echo '{}' | CLAUDE_PROJECT_DIR="$T/aud" bash .claude/hooks/audit-log.sh pre ) >/dev/null 2>&1
+a0=$(find "$T/aud/.open-factory/audit" -type f -exec sha256sum {} + 2>/dev/null | sort); s0=$(snap "$T/aud")
+bash "$kit/scripts/factory-demo.sh" --project "$T/aud" >"$T/out-aud" 2>&1; rc=$?
+a1=$(find "$T/aud/.open-factory/audit" -type f -exec sha256sum {} + 2>/dev/null | sort)
+{ [ "$rc" = 0 ] && [ -n "$a0" ] && [ "$a0" = "$a1" ] && [ "$(snap "$T/aud")" = "$s0" ]; } && ok "project: audit-enabled repo, the audit log is byte-identical after the probes" || bad "project: audit log changed (rc=$rc)"
 # default dir is the current directory; a RED gate is reported but is the project's own result
 cp -R "$T/shell/project" "$T/red"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/red/test.sh"; s0=$(snap "$T/red")
 ( cd "$T/red" && bash "$kit/scripts/factory-demo.sh" --project >"$T/out-red" 2>&1 ); rc=$?
@@ -68,7 +75,7 @@ cat > "$T/bin/claude" <<'STUB'
 #!/usr/bin/env bash
 [ "${1:-}" = --version ] && { echo "9.9.9 (stub)"; exit 0; }
 if [ "${STUB_CLAUDE_MODE:-ok}" = noauth ]; then echo '{"type":"result","is_error":true,"result":"Invalid API key. Please run /login"}'; exit 1; fi
-if [ "${1:-}" = -p ] && [ "${2:-}" = "Reply with the single word OK." ]; then echo '{"type":"result","is_error":false,"result":"OK","total_cost_usd":0.001,"num_turns":1,"usage":{"input_tokens":5,"output_tokens":2}}'; exit 0; fi
+if [ "${1:-}" = -p ] && [ "${2:-}" = "Reply with the single word OK." ]; then pwd > "${STUB_CLAUDE_PWD:-/dev/null}"; echo '{"type":"result","is_error":false,"result":"OK","total_cost_usd":0.001,"num_turns":1,"usage":{"input_tokens":5,"output_tokens":2}}'; exit 0; fi
 cat > "${STUB_CLAUDE_LOG:-/dev/null}"   # the task arrives on stdin
 if [ "${STUB_CLAUDE_MODE:-ok}" = nofix ]; then :; else
   if [ -f calc.py ]; then sed -i 's/a - b/a + b/' calc.py; git add calc.py; else sed -i 's/\$1 - \$2/$1 + $2/' calc.sh; git add calc.sh; fi
@@ -79,7 +86,7 @@ STUB
 chmod +x "$T/bin/claude"
 for variant in auto shell; do
   out="$T/live-$variant"
-  if [ "$variant" = shell ]; then env PATH="$T/bin:$PATH" OPEN_FACTORY_DEMO_VARIANT=shell STUB_CLAUDE_LOG="$T/task-$variant.txt" bash "$kit/scripts/factory-demo.sh" --live --dir "$T/l-$variant" --task "Fix add please" >"$out" 2>&1; rc=$?
+  if [ "$variant" = shell ]; then env PATH="$T/bin:$PATH" STUB_CLAUDE_PWD="$T/pwd-$variant" OPEN_FACTORY_DEMO_VARIANT=shell STUB_CLAUDE_LOG="$T/task-$variant.txt" bash "$kit/scripts/factory-demo.sh" --live --dir "$T/l-$variant" --task "Fix add please" >"$out" 2>&1; rc=$?
   else env PATH="$T/bin:$PATH" STUB_CLAUDE_LOG="$T/task-$variant.txt" bash "$kit/scripts/factory-demo.sh" --live --dir "$T/l-$variant" >"$out" 2>&1; rc=$?; fi
   [ "$rc" = 0 ] && has "$out" 'LIVE RESULT: PASS' && ok "live($variant): stub claude through the real runner exits 0" || { bad "live($variant): rc=$rc"; tail -25 "$out"; }
   has "$out" 'outcome=completed' && has "$out" 'cost_usd=0\.1234 turns=3' && ok "live($variant): run record cost and turns printed" || bad "live($variant): usage"
@@ -87,7 +94,13 @@ for variant in auto shell; do
   L="$T/l-$variant/LIVE-RUN.md"
   [ -f "$L" ] && grep -q '^# LIVE-RUN' "$L" && grep -q 'cost_usd=0.1234' "$L" && grep -q '9.9.9 (stub)' "$L" && ok "live($variant): LIVE-RUN.md written" || bad "live($variant): LIVE-RUN.md"
 done
+pp=$(cat "$T/pwd-shell" 2>/dev/null)
+{ [ -n "$pp" ] && [ "$pp" != "$kit" ] && [ "$pp" != "$PWD" ] && [ ! -e "$pp" ]; } && ok "live: preflight claude ran in a fresh temp dir (removed after), not the caller's cwd" || bad "live: preflight cwd ($pp)"
 grep -q 'Fix add please' "$T/task-shell.txt" && ok "live: --task text reaches claude on stdin" || bad "live: --task"
+# L7: ANSI in the agent report is stripped, the record comes from the runner's own record= line
+sed 's/Fixed add\\.\\n/\\u001b[31mFixed add\\u001b[0m.\\n/' "$T/bin/claude" > "$T/bin2claude" 2>/dev/null; mkdir -p "$T/bin2"; mv "$T/bin2claude" "$T/bin2/claude"; chmod +x "$T/bin2/claude"
+env PATH="$T/bin2:$PATH" bash "$kit/scripts/factory-demo.sh" --live --dir "$T/l-ansi" >"$T/live-ansi" 2>&1; rc=$?
+{ [ "$rc" = 0 ] && ! grep -q $'\033' "$T/live-ansi" && has "$T/live-ansi" 'Fixed add\.'; } && ok "live: ANSI escapes stripped from the printed agent report" || bad "live: ansi (rc=$rc esc=$(grep -c $'\033' "$T/live-ansi"))"
 env PATH="$T/bin:$PATH" STUB_CLAUDE_MODE=nofix bash "$kit/scripts/factory-demo.sh" --live --dir "$T/l-nofix" >"$T/live-nofix" 2>&1; rc=$?
 [ "$rc" != 0 ] && has "$T/live-nofix" 'gate: RED' && has "$T/live-nofix" 'LIVE RESULT: FAIL' && ok "live: a model that fixes nothing is reported as FAIL, not faked" || bad "live: nofix (rc=$rc)"
 env PATH="$T/bin:$PATH" STUB_CLAUDE_MODE=noauth bash "$kit/scripts/factory-demo.sh" --live --dir "$T/l-noauth" >"$T/live-noauth" 2>&1; rc=$?

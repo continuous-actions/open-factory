@@ -211,6 +211,13 @@ function Test-PlainWrite([string]$rel) { # Test-SafeWrite, and the file itself i
   return $true
 }
 if ($Uninstall) {
+  # UNTESTED (no PowerShell in CI): refuse mid merge/rebase/cherry-pick/revert/bisect. Only a plain .git folder is checked; a gitfile worktree is not.
+  $gd = Join-Path $dst '.git'
+  if ((Test-Path -LiteralPath $gd -PathType Container)) {
+    foreach ($m in 'MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer', 'BISECT_LOG') {
+      if (Test-Path -LiteralPath (Join-Path $gd $m)) { [Console]::Error.WriteLine("refusing to uninstall: a merge, rebase, cherry-pick, revert or bisect is in progress in $dst ($m found in the git folder). Finish or abort it first."); exit 1 }
+    }
+  }
   if (-not (Test-Path -LiteralPath $oldManifest -PathType Leaf)) { [Console]::Error.WriteLine("nothing to uninstall: $manifestRel not found in $dst (installed by an older installer? remove the kit files by hand)"); exit 1 }
   if (-not (Test-SafeWrite $manifestRel) -or ((Get-Item -LiteralPath $oldManifest -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { [Console]::Error.WriteLine("refusing to uninstall: $manifestRel is, or sits inside, a symlink that leaves the target"); exit 1 }
   $removed = 0; $keptAny = $false; $keepClaudeHooks = $false; $keepAgentHooks = $false

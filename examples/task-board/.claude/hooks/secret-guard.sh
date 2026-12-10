@@ -96,8 +96,8 @@ kit_guard() {
     */.claude/agents/*|.claude/agents/*|*/.agents/hooks/*|.agents/hooks/*|\
     */.codex/hooks.json|.codex/hooks.json|*/.cursor/hooks.json|.cursor/hooks.json|*/.gemini/settings.json|.gemini/settings.json|\
     */.github/hooks/open-factory.json|.github/hooks/open-factory.json|\
-    */.open-factory/audit/*|.open-factory/audit/*|*/.open-factory/audit.enabled|.open-factory/audit.enabled)
-      rule=kit-safety-file; echo "Blocked: $1 is one of the kit's own safety files (.claude/settings*.json, .claude/hooks/*, .claude/agents/*, .agents/hooks/*, the other tools' hook configs, .open-factory/audit/*, .open-factory/audit.enabled); agents must not edit hooks or the audit log or permissions. The user changes them, or kit maintainers start Claude Code with OPEN_FACTORY_KIT_MAINTENANCE=1." >&2; exit 2;;
+    */.open-factory/*|.open-factory/*)
+      rule=kit-safety-file; echo "Blocked: $1 is one of the kit's own safety files (.claude/settings*.json, .claude/hooks/*, .claude/agents/*, .agents/hooks/*, the other tools' hook configs, anything under .open-factory/ such as audit/*, audit.enabled and strict-shell); agents must not edit hooks, the audit log, the strict-shell switch or permissions. The user changes them, or kit maintainers start Claude Code with OPEN_FACTORY_KIT_MAINTENANCE=1." >&2; exit 2;;
   esac
 }
 # key_guard <path>: private-key containers are off-limits to Read/Edit/Write. Public material passes: *.pub, *.pub.pem, *.crt,
@@ -574,18 +574,32 @@ push_guard_args() {
     rule=git-force-push; echo "Blocked: git push with '$(san "$bad")' rewrites or deletes remote history. Push normally (git push -u origin <branch>); if a force or delete is truly needed, the user must run it themselves. If the command only mentions it in text (a commit message or PR body), write the text to a file and use git commit -F or gh pr create --body-file." >&2; exit 2
   fi
 }
+# kit_bash_guard <command>: a cheap Bash-side counterpart of kit_guard for .open-factory/ (strict-shell switch, audit log and flag):
+# removing, moving, truncating, redirecting into or sed -i on a path under .open-factory is denied unless OPEN_FACTORY_KIT_MAINTENANCE=1.
+# Text scan only: a variable or a script can still do it (see docs/security.md).
+kit_bash_guard() {
+  [ "${OPEN_FACTORY_KIT_MAINTENANCE:-}" = 1 ] && return 0
+  printf '%s\n' "$1" | grep -Eqi '\.open-factory' || return 0
+  if printf '%s\n' "$1" | grep -Eqi '(^|[^A-Za-z0-9_-])(rm|mv|unlink|truncate|tee|shred|dd|rmdir)([^A-Za-z0-9_-]|$)|sed[[:space:]]+(-[A-Za-z]*i|--in-place)|>[[:space:]]*["'"'"']?[^[:space:];&|]*\.open-factory|git[[:space:]]+(rm|clean|checkout|restore)[^;&|]*\.open-factory'; then
+    rule=kit-safety-file; echo "Blocked: this command removes or rewrites something under .open-factory/ (strict-shell switch, audit log or flag), which is one of the kit's own safety files; agents must not change it. The user does that, or kit maintainers start Claude Code with OPEN_FACTORY_KIT_MAINTENANCE=1." >&2; exit 2
+  fi
+}
 # strict_shell <command>: opt-in (OPEN_FACTORY_STRICT_SHELL=1 in the environment, or a file .open-factory/strict-shell in the project)
 # stricter Bash mode. It denies commands that build or hide their target at run time, WHEN the command also holds a reading/exfil
-# verb (cat less more head tail cp mv tar zip base64 xxd od strings grep sed awk curl wget scp nc) as a word anywhere in the text:
-#   $(...) or `...` command substitution, eval, sh/bash/zsh/dash/ksh -c, xargs, process substitution <( or >(, ${...} other than a bare
-#   ${NAME}, and arithmetic other than plain $(( 1 + 2 )). base64 -d / xxd -r piped into a shell is denied even without a verb.
-# Allowed forms (removed before judging): $(pwd) $(date ...) $(whoami) $(hostname) $(nproc) $(uname [-x]) $(id -u|-un) $(git rev-parse ...)
-# $(git describe ...) $(git symbolic-ref ...) $(git branch --show-current) $(git log -1 ...) with arguments made only of letters, digits and
-# _ . @ : + = % / , - (and quotes for date); the same in backticks; $(( arithmetic )); and, in a git commit or gh pr/issue command, the
-# quoted-delimiter heredoc message $(cat <<'EOF' ... EOF) (an unquoted delimiter expands its body, so it is judged). Text inside quotes
-# is not parsed: a verb word in a commit message with a $(...) is a false positive, by design (fail closed).
+# verb (cat less more head tail cp mv tar zip base64 xxd od strings grep sed awk curl wget scp nc, also behind a path such as /bin/cat)
+# as a word anywhere in the text:
+#   $(...) or `...` command substitution, eval, [path/]sh|bash|zsh|dash|ksh with -c (options before it are fine), [path/]xargs,
+#   process substitution <( or >(, ${...} other than a bare ${NAME}, arithmetic other than plain $(( 1 + 2 )), ANSI-C quoting
+#   $'..\x..' (escapes), find -exec/-execdir/-ok/-okdir, and source|. of /dev/stdin, /dev/fd/N or /proc/self/fd/N.
+#   base64 -d / xxd -r piped into a shell is denied even without a verb.
+# Allowed forms (removed before judging) are FIXED command lines only: $(pwd) $(date) $(date -u) and date with one of a few fixed formats
+# (+%F +%s +%T +%Y%m%d +%Y-%m-%d +%H%M%S +%Y%m%d%H%M%S) $(whoami) $(hostname) $(nproc) $(uname [-s|-m|-r|-n|-o]) $(git rev-parse HEAD|--short HEAD|
+# --show-toplevel|--abbrev-ref HEAD) $(git branch --show-current); the same in backticks; $(( arithmetic )); and, in a git commit or
+# gh pr/issue command, the quoted-delimiter heredoc message $(cat <<'EOF' ... EOF) when NOTHING else is on the line that opens the heredoc,
+# the terminator line is only the tag and the next line starts with the closing parenthesis (an unquoted delimiter expands its body, so
+# it is judged). Text inside quotes is not parsed: a verb word in a commit message with a $(...) is a false positive, by design.
 strict_shell() {
-  local pd c on=0 q="'" safe verbs
+  local pd c on=0 q="'" safe verbs pfx
   [ "${OPEN_FACTORY_STRICT_SHELL:-}" = 1 ] && on=1
   if [ "$on" = 0 ]; then
     for pd in "${CLAUDE_PROJECT_DIR:-}" "$(printf '%s' "$in" | jq -r '.cwd // empty' 2>/dev/null)" "$PWD"; do
@@ -594,25 +608,27 @@ strict_shell() {
   fi
   [ "$on" = 1 ] || return 0
   c=$1
+  pfx='(\.{0,2}/([A-Za-z0-9_.+-]+/)*)?'   # optional path before a verb or shell: /bin/cat, /usr/bin/xargs, ./bin/sh
   verbs='(cat|less|more|head|tail|cp|mv|tar|zip|base64|xxd|od|strings|grep|sed|awk|curl|wget|scp|nc)'
-  # a quoted-delimiter heredoc message of git commit / gh pr / gh issue is plain text, not code
+  # a quoted-delimiter heredoc message of git commit / gh pr / gh issue is plain text, not code. Only when the opening line ends
+  # right after the delimiter and the line after the terminator starts with ")": anything else is code and is judged.
   if printf '%s\n' "$c" | grep -Eq '(^|[^A-Za-z0-9_./-])(git[^;&|]*[[:space:]]commit|gh[[:space:]]+(pr|issue))([^A-Za-z0-9_-]|$)'; then
     c=$(printf '%s\n' "$c" | awk -v q="$q" '
       BEGIN { re = "\\$\\(cat[ \t]*<<-?[ \t]*[\"" q "][A-Za-z_][A-Za-z0-9_]*[\"" q "]" }
-      skip == 1 { if ($0 ~ ("^[ \t]*" tag "[ \t]*$")) skip = 2; next }
-      skip == 2 { i = index($0, ")"); if (i > 0) { print pend substr($0, i + 1) } else { print pend }; skip = 0; pend = ""; next }
-      { if (match($0, re)) { tag = substr($0, RSTART, RLENGTH); gsub(/^.*<<-?[ \t]*["'"'"']|["'"'"']$/, "", tag); pend = substr($0, 1, RSTART - 1) "X"; skip = 1; next } print }
-      END { if (skip) print pend }')
+      skip == 1 { buf = buf "\n" $0; if ($0 ~ ("^[ \t]*" tag "[ \t]*$")) skip = 2; next }
+      skip == 2 { if ($0 ~ /^[ \t]*\)/) { i = index($0, ")"); print pend substr($0, i + 1) } else { print buf; print $0 }; skip = 0; next }
+      { if (match($0, re) && substr($0, RSTART + RLENGTH) ~ /^[ \t]*$/) { tag = substr($0, RSTART, RLENGTH); gsub(/^.*<<-?[ \t]*["'"'"']|["'"'"']$/, "", tag); pend = substr($0, 1, RSTART - 1) "X"; buf = $0; skip = 1; next } print }
+      END { if (skip) print buf }')
   fi
-  safe='(pwd|date([ ][-+%A-Za-z0-9_:./ "'"'"']*)?|whoami|hostname|nproc|uname([ ]-[a-z]+)?|id[ ]-un?|git[ ](rev-parse|describe|symbolic-ref|branch[ ]--show-current|log[ ]-1)([ ][ A-Za-z0-9_.@:+=%/,-]*)?)'
+  safe='(pwd|date([ ]-u)?([ ]\+%(F|s|T|Y%m%d|Y-%m-%d|H%M%S|Y%m%d%H%M%S))?|whoami|hostname|nproc|uname([ ]-[smrno])?|git[ ](rev-parse[ ](HEAD|--short[ ]HEAD|--show-toplevel|--abbrev-ref[ ]HEAD)|branch[ ]--show-current))'
   c=$(printf '%s\n' "$c" | sed -E -e 's/\$\(\([-0-9A-Za-z_ +*\/%()]*\)\)/X/g' -e 's/\$\('"$safe"'\)/X/g' -e 's/`'"$safe"'`/X/g' -e 's/\$\{[A-Za-z_][A-Za-z0-9_]*\}/X/g')
-  printf '%s\n' "$c" | grep -Eq '(^|[^A-Za-z0-9_./-])'"$verbs"'([^A-Za-z0-9_-]|$)' || {
+  printf '%s\n' "$c" | grep -Eq '(^|[^A-Za-z0-9_./-])'"$pfx$verbs"'([^A-Za-z0-9_-]|$)' || {
     printf '%s\n' "$c" | grep -Eiq '(base64[[:space:]]+(-d|-D|--decode)|xxd[[:space:]]+-r[a-z]*)[^;&]*\|[[:space:]]*(sudo[[:space:]]+)?(/[a-z/]*/)?(ba|z|da|k)?sh([^A-Za-z0-9_-]|$)' || return 0
     rule=strict-shell; echo "Blocked (strict shell mode): a decoded payload is piped into a shell. See docs/security.md (Strict shell mode)." >&2; exit 2
   }
-  if printf '%s\n' "$c" | grep -Eq '\$\(|`|\$\{|[<>]\(|(^|[^A-Za-z0-9_./-])eval([^A-Za-z0-9_-]|$)|(^|[^A-Za-z0-9_./-])(ba|z|da|k)?sh[[:space:]]+(-[A-Za-z]+[[:space:]]+)*-[A-Za-z]*c([[:space:]]|$)|(^|[^A-Za-z0-9_./-])xargs([^A-Za-z0-9_-]|$)' ||
+  if printf '%s\n' "$c" | grep -Eq '\$\(|`|\$\{|[<>]\(|\$'"$q"'[^'"$q"']*\\|[A-Za-z0-9_.-]\$'"$q"'[A-Za-z0-9_.-]+'"$q"'([^A-Za-z0-9_'"$q"']|$)|(^|[^A-Za-z0-9_./-])eval([^A-Za-z0-9_-]|$)|(^|[^A-Za-z0-9_./-])'"$pfx"'(ba|z|da|k)?sh[[:space:]]+([^;&|<>]*[[:space:]]+)?-[A-Za-z]*c([[:space:]]|$)|(^|[^A-Za-z0-9_./-])'"$pfx"'xargs([^A-Za-z0-9_-]|$)|(^|[^A-Za-z0-9_./-])'"$pfx"'find[[:space:]]([^;&|]*[[:space:]])?-(exec|execdir|ok|okdir)([[:space:]]|$)|(^|[;&|(]|[[:space:]])(source|\.)[[:space:]]+("|'"$q"')?(/dev/stdin|/dev/fd/|/proc/self/fd/)' ||
      printf '%s\n' "$c" | grep -Eiq '(base64[[:space:]]+(-d|-D|--decode)|xxd[[:space:]]+-r[a-z]*)[^;&]*\|[[:space:]]*(sudo[[:space:]]+)?(/[a-z/]*/)?(ba|z|da|k)?sh([^A-Za-z0-9_-]|$)'; then
-    rule=strict-shell; echo "Blocked (strict shell mode, OPEN_FACTORY_STRICT_SHELL=1 or .open-factory/strict-shell): this command reads or copies files and also builds its target at run time (command substitution, backticks, eval, sh -c, xargs, process substitution, \${...} indirection or a decoded payload), which hides what it touches from the secret guard. Name the file literally, or split it: compute the value in one command and read the literal path in the next. Allowed: \$(pwd), \$(date), \$(git rev-parse HEAD) and similar fixed forms, \$(( 1 + 2 )), and the git commit -m \"\$(cat <<'EOF' ...)\" heredoc. See docs/security.md (Strict shell mode)." >&2; exit 2
+    rule=strict-shell; echo "Blocked (strict shell mode, OPEN_FACTORY_STRICT_SHELL=1 or .open-factory/strict-shell): this command reads or copies files and also builds its target at run time (command substitution, backticks, eval, sh -c, xargs, find -exec, process substitution, \${...} indirection, \$'...' escapes, source /dev/stdin or a decoded payload), which hides what it touches from the secret guard. Name the file literally, or split it: compute the value in one command and read the literal path in the next. Allowed: \$(pwd), \$(date +%F), \$(git rev-parse HEAD) and similar fixed forms, \$(( 1 + 2 )), and the git commit -m \"\$(cat <<'EOF' ...)\" heredoc. See docs/security.md (Strict shell mode)." >&2; exit 2
   fi
 }
 # Bash: best-effort scan of the command's words for secret files (cat .env, echo > .env, source .env,
@@ -637,6 +653,7 @@ if [ -n "$cmd" ]; then
   done
   set +f
   glob_guard "$cmd"
+  kit_bash_guard "$cmd"
   strict_shell "$cmd"
   env_dump "$cmd"
   push_guard "$cmd"

@@ -135,9 +135,9 @@ if [ "$uninstall" = 1 ]; then
     _gd=$(git -C "$dst" rev-parse --git-dir 2>/dev/null) || _gd=""
     if [ -n "$_gd" ]; then
       case "$_gd" in /*) ;; *) _gd="$dst/$_gd";; esac
-      for _m in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD; do
+      for _m in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD sequencer BISECT_LOG; do
         if [ -e "$_gd/$_m" ]; then
-          echo "refusing to uninstall: a merge, rebase or cherry-pick is in progress in $dst ($_m found in the git folder). Finish or abort it first, or re-run with --force." >&2; exit 1
+          echo "refusing to uninstall: a merge, rebase, cherry-pick, revert or bisect is in progress in $dst ($_m found in the git folder). Finish or abort it first, or re-run with --force." >&2; exit 1
         fi
       done
     fi

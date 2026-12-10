@@ -1,0 +1,58 @@
+# OS sandbox: `scripts/factory-sandbox.sh`
+
+The secret guard and the other hooks are regex guardrails for honest mistakes. They are not a security boundary (see [`security.md`](security.md)). When the agent must be contained, run it inside an OS-level sandbox. `scripts/factory-sandbox.sh` wraps any command in bubblewrap or Docker with a fixed, conservative set of mounts.
+
+```
+scripts/factory-sandbox.sh [--engine auto|docker|bwrap] [--net none|default] [--env NAME]...
+                           [--guards ro|rw] [--image IMAGE] [--project DIR] [--dry-run] -- CMD [ARG...]
+
+scripts/factory-sandbox.sh --net default --env ANTHROPIC_API_KEY -- claude
+scripts/factory-sandbox.sh --net none -- bash scripts/factory-run.sh --task-file task.md --tool claude --dry-run
+scripts/factory-sandbox.sh --engine docker --dry-run -- npm test      # print the engine command, run nothing
+```
+
+`--dry-run` prints the exact engine command (shell-quoted) and exits without running it. With `--engine auto` (default) it picks bwrap, then Docker, and **exits 2 with a clear message if neither is installed**; it never silently runs the command unsandboxed.
+
+## What it does
+
+| | bwrap | Docker |
+|---|---|---|
+| Root filesystem | read-only bind of `/` | `--read-only` image rootfs |
+| Project directory | read-write, same path | read-write at `/work` |
+| Home directory | `/home`, `/root` replaced by empty tmpfs; empty `$HOME` | not mounted; `$HOME` is an empty tmpfs (`/home/sandbox`) |
+| `~/.ssh`, `~/.aws`, `~/.config/gcloud`, other dotfiles | not visible (home is hidden) | not mounted |
+| Docker/podman socket | masked with `/dev/null` when present | not mounted |
+| Network | none (`--unshare-all`); `--net default` shares the host network | `--network none`; `--net default` uses the bridge |
+| Privileges | new session, dies with parent, all namespaces unshared | `--cap-drop ALL`, `no-new-privileges`, non-root user (never uid 0), `--pids-limit 512` |
+| Environment | cleared; only `PATH HOME TERM LANG` plus each `--env NAME` | same |
+| Guard files | `.claude .agents scripts AGENTS.md CLAUDE.md` bound read-only inside the project (`--guards rw` to disable) | same |
+
+The script refuses to use `/`, your home directory, or any directory that contains your home or `~/.ssh ~/.aws ~/.config/gcloud ~/.kube ~/.docker ~/.gnupg` as the project. It never mounts the home directory, those directories or a container socket, and never passes `--privileged` or host networking. Tests assert this on the dry-run output (`tests/sandbox/run.sh`).
+
+## What it does not protect
+
+- **Anything inside the project directory.** The agent can read and rewrite every file there, including an `.env` you left in it. Keep secrets out of the project tree, or exclude them (a read-only bind of an empty file over `.env`, or a separate worktree).
+- **Network egress with `--net default`.** The model API needs the network, so a run that calls `claude` cannot use `--net none`. With the network on, a prompt-injected agent can send anything it can read to any host. `--net none` fits only offline work (tests, builds, `factory-run.sh --dry-run`, a local model).
+- **Credentials you pass in.** `--env ANTHROPIC_API_KEY` hands that key to everything in the sandbox. Use a key scoped to the run, with a spend cap, and pass nothing else.
+- **Other mounts.** bwrap exposes the rest of the host read-only (`/etc`, `/usr`, `/mnt`, `/media`, `/opt`). Do not keep secrets there. Docker only sees its image plus the project.
+- **Kernel and engine escapes.** bubblewrap relies on user namespaces; Docker shares the host kernel. Neither is a VM. For hostile code use a VM or a throwaway machine.
+- **Hooks and Stop checks.** They run inside the Claude Code process. They are contained only if you start Claude itself in the sandbox (`-- claude`); sandboxing just a build command leaves them on the host.
+- **Docker on the host.** If the Docker daemon is rootful, anyone who can run `docker` can already become root on the host; this script limits what the container sees, not who may call Docker.
+- **Windows/macOS.** bwrap is Linux only. Docker Desktop mounts the project through a VM and works, but is UNVERIFIED here. `factory-sandbox.sh` needs bash.
+
+UNVERIFIED on a live engine: the test suite asserts the generated command only, because no docker or bwrap is available in CI. Run once by hand: `scripts/factory-sandbox.sh -- sh -c 'ls ~ ; ls ~/.ssh'` should show an empty home and no `.ssh`.
+
+## Egress allowlisting (out of scope, how to add it)
+
+The script gives you either all network or none. To allow only the model API:
+
+1. Run a forward proxy that allows a short host list (for example squid or tinyproxy with `api.anthropic.com`, your package registry and `github.com`), on the host or in its own container.
+2. Docker: create an `--internal` network that has no route out, attach the proxy to both that network and a normal one, and run the sandbox with `--network <internal>` (edit the generated command, or set the engine flag in a wrapper) plus `-e HTTPS_PROXY=http://proxy:3128`. bwrap: keep `--net none` and bind a Unix socket to the proxy into the sandbox, then point `HTTPS_PROXY` at a local forwarder; or run the sandbox in a network namespace whose only route is the proxy.
+3. Make the proxy log denied requests and review them; deny by default, not by blocklist.
+4. Test it: `curl https://example.com` from inside must fail, the model API call must work.
+
+Claude Code's own sandbox settings (`docs/unattended.md`) can enforce a domain allowlist without a proxy of your own; prefer that when you run Claude Code directly.
+
+## Relation to the strict shell mode
+
+The guard's strict shell mode (`OPEN_FACTORY_STRICT_SHELL=1`, [`security.md`](security.md#strict-shell-mode)) narrows the cheap bypasses such as `cat $(printf ".e%s" nv)`. It is still a regex over text. The sandbox is the control that holds when the text trick is one nobody thought of: a file that is not mounted cannot be read.

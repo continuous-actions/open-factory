@@ -2,7 +2,7 @@
 # Run a command inside an OS-level sandbox (bubblewrap or Docker): read-only system, the project directory the only writable
 # place, no home directory, no ~/.ssh ~/.aws ~/.config/gcloud, no docker socket, optionally no network.
 # Usage: scripts/factory-sandbox.sh [--engine auto|docker|bwrap] [--net none|default] [--env NAME]... [--guards ro|rw]
-#          [--image IMAGE] [--project DIR] [--bin DIR]... [--no-mask-secrets] [--mask GLOB]... [--dry-run] -- CMD [ARG...]
+#          [--image IMAGE] [--project DIR] [--bin DIR]... [--no-mask-secrets] [--mask GLOB]... [--minimal-root] [--dry-run] -- CMD [ARG...]
 #   e.g. scripts/factory-sandbox.sh --net none -- bash scripts/factory-run.sh "fix the bug" --tool claude
 # --dry-run prints the exact engine command (shell-quoted) and runs nothing; it does not need the engine installed
 # when --engine is given. --env NAME passes that one host variable through (the environment is otherwise empty apart from
@@ -16,15 +16,19 @@
 # *.pem, id_rsa*, .pypirc, .netrc, the exact names credentials credentials.json credentials.db, files under .aws; .npmrc is not masked by default (use --mask .npmrc); depth <= 4, node_modules and .git skipped) are hidden by
 # binding an empty read-only file over them, so the agent reads an empty file. --no-mask-secrets turns that off; --mask GLOB adds a pattern
 # (a name glob such as '*.p12', or a path glob such as 'config/*.key'). --dry-run lists the masked paths. See docs/sandbox.md for what this does and does not protect.
+# --minimal-root (bwrap only; recommended): bind only /usr /bin /sbin /lib /lib64, a short list of /etc files and /opt instead of the whole
+# host root, so the rest of the host filesystem (/mnt /media /srv /var, other /etc files) is not readable. Default stays --ro-bind / /.
+# Also masked: .envrc, secrets.{env,json,yaml,yml,toml}, *.key *.p12 *.pfx *.keystore, id_* (not id_*.pub), .git-credentials,
+# .docker/config.json. A WARNING lists secret-looking config files that stay unmasked (add --mask). .envrc and .direnv are guards.
 # Bash 3.2 compatible. Exit 2 on a usage error or when no engine is available; otherwise the command's own exit code.
 set -u
 orig_args=("$@")
 die() { echo "factory-sandbox: $*" >&2; exit 2; }
 have() { command -v "$1" >/dev/null 2>&1; }
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
 
 engine=auto; net=none; guards=ro; dry=0; image=${OPEN_FACTORY_SANDBOX_IMAGE:-}; proj=""
-envs=(); mask=1; masks=(); bins=(); maskf=""
+minroot=0; envs=(); mask=1; masks=(); bins=(); maskf=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --engine) [ $# -ge 2 ] || die "--engine needs a value"; engine=$2; shift 2;;
@@ -36,6 +40,7 @@ while [ $# -gt 0 ]; do
     --bin) [ $# -ge 2 ] || die "--bin needs a directory"; [ -d "$2" ] || die "--bin: not a directory: $2"; case "$2" in /*[[:space:]]*|/*:*|/*,*) die "--bin path must not contain spaces, colons or commas";; /*) ;; *) die "--bin needs an absolute path";; esac; bins+=("$2"); shift 2;;
     --no-mask-secrets) mask=0; shift;;
     --mask) [ $# -ge 2 ] || die "--mask needs a glob"; case "$2" in ''|*$'\n'*|/*|*..*) die "--mask takes a relative name or path glob inside the project, not '$2'";; esac; masks+=("$2"); shift 2;;
+    --minimal-root) minroot=1; shift;;
     --dry-run) dry=1; shift;;
     -h|--help) usage; exit 0;;
     --) shift; break;;
@@ -45,6 +50,7 @@ done
 [ $# -gt 0 ] || die "no command given (usage: factory-sandbox.sh [options] -- CMD...)"
 case "$engine" in auto|docker|bwrap) ;; *) die "--engine must be auto, docker or bwrap";; esac
 case "$net" in none|default) ;; *) die "--net must be none or default";; esac
+[ "$minroot" = 0 ] || [ "$engine" != docker ] || die "--minimal-root is for bwrap only (Docker already sees only its image and the project)"
 case "$guards" in ro|rw) ;; *) die "--guards must be ro or rw";; esac
 case "${image:-x}" in -*) die "--image must not start with '-' (it would be read as a docker option): $image";; esac
 for e in ${envs[@]+"${envs[@]}"}; do
@@ -73,6 +79,8 @@ elif [ "$dry" = 0 ] && ! have "$engine"; then
   die "engine '$engine' is not installed. Install it or use --engine auto. See docs/sandbox.md"
 fi
 
+[ "$minroot" = 0 ] || [ "$engine" = bwrap ] || die "--minimal-root is for bwrap only (Docker already sees only its image and the project)"
+
 # default image (docker only; an explicit --image or OPEN_FACTORY_SANDBOX_IMAGE wins)
 if [ -z "$image" ]; then
   if [ -e "$proj/package.json" ]; then image=node:22-slim
@@ -87,7 +95,9 @@ mpaths=()
 if [ "$mask" = 1 ] || [ ${#masks[@]} -gt 0 ]; then
   fargs=()
   if [ "$mask" = 1 ]; then
-    fargs+=(-name .env -o -name '.env.*' -o -name '*.pem' -o -name 'id_rsa*' -o -name .pypirc -o -name .netrc -o -name credentials -o -name credentials.json -o -name credentials.db -o -path '*/.aws/*')
+    fargs+=(-name .env -o -name '.env.*' -o -name '*.pem' -o -name 'id_rsa*' -o -name .pypirc -o -name .netrc -o -name credentials -o -name credentials.json -o -name credentials.db -o -path '*/.aws/*'
+         -o -name .envrc -o -name 'secrets.env' -o -name 'secrets.json' -o -name 'secrets.yaml' -o -name 'secrets.yml' -o -name 'secrets.toml'
+         -o -name '*.key' -o -name '*.p12' -o -name '*.pfx' -o -name '*.keystore' -o -name 'id_*' -o -name .git-credentials -o -path '*/.docker/config.json')
   fi
   for m in ${masks[@]+"${masks[@]}"}; do
     [ ${#fargs[@]} -gt 0 ] && fargs+=(-o)
@@ -96,12 +106,29 @@ if [ "$mask" = 1 ] || [ ${#masks[@]} -gt 0 ]; then
   while IFS= read -r -d '' mf; do
     mrel=${mf#"$proj"/}
     case "$mrel" in *.example|*.sample|*.template) continue;; esac
+    case "${mrel##*/}" in id_rsa*) ;; id_*.pub) continue;; esac   # public keys are not secret (id_rsa* keeps its older, wider match)
     if [ "$engine" = docker ]; then
       case "$mrel" in *[[:space:]]*|*:*|*,*) die "cannot mask $mrel: docker mount paths must not contain spaces, colons or commas (rename it or use --engine bwrap)";; esac
     fi
     case "$mrel" in *$'\n'*) die "cannot mask a path with a newline in it";; esac
     mpaths+=("$mrel")
   done < <(find "$proj" -maxdepth 4 \( -name node_modules -o -name .git \) -prune -o -type f \( "${fargs[@]}" \) -print0 2>/dev/null | LC_ALL=C sort -z)
+fi
+
+# WARNING: secret-looking config files that are NOT masked (name says secret/token/password/credential/apikey + a config extension)
+if [ "$mask" = 1 ] && true; then
+  cands=()
+  while IFS= read -r -d '' cf; do
+    crel=${cf#"$proj"/}
+    case "$crel" in *.example|*.sample|*.template) continue;; esac
+    case " ${mpaths[*]-} " in *" $crel "*) continue;; esac
+    cands+=("$crel")
+  done < <(find "$proj" -maxdepth 4 \( -name node_modules -o -name .git \) -prune -o -type f \( -iname '*secret*' -o -iname '*token*' -o -iname '*password*' -o -iname '*credential*' -o -iname '*apikey*' -o -iname '*api_key*' -o -iname '*api-key*' \) \( -iname '*.env' -o -iname '*.json' -o -iname '*.yaml' -o -iname '*.yml' -o -iname '*.toml' -o -iname '*.ini' -o -iname '*.cfg' -o -iname '*.conf' -o -iname '*.properties' -o -iname '*.txt' -o -iname '*.xml' \) -print0 2>/dev/null | LC_ALL=C sort -z)
+  if [ ${#cands[@]} -gt 0 ]; then
+    printf 'factory-sandbox: WARNING: %s secret-looking file(s) are NOT masked and stay readable in the sandbox:' "${#cands[@]}" >&2
+    for g in "${cands[@]}"; do printf ' %s' "$g" >&2; done
+    printf '\nfactory-sandbox: add --mask NAME_OR_PATH for any that hold real secrets (repeatable).\n' >&2
+  fi
 fi
 
 # guard paths (read-only inside the project unless --guards rw). A guard that is a symlink, or that resolves outside the project,
@@ -111,6 +138,7 @@ gadd() { # gadd <path relative to the project>
   local rel=$1 d r par
   [ -L "$proj/$rel" ] && die "refusing: guard path $rel is a symlink (replace it with a real file or directory, or use --guards rw)"
   [ -e "$proj/$rel" ] || return 0
+  case " ${mpaths[*]-} " in *" $rel "*) return 0;; esac   # already bound to the empty mask file (a duplicate mount point is an error in Docker)
   case "$rel" in *[[:space:]]*|*:*|*,*) die "guard path must not contain spaces, colons or commas: $rel";; esac
   case "$rel" in */*) par=/${rel%/*};; *) par="";; esac
   d=$(CDPATH= cd -P -- "$proj$par" 2>/dev/null && pwd -P) || die "cannot resolve guard path $rel"
@@ -120,7 +148,7 @@ gadd() { # gadd <path relative to the project>
 }
 placeholders=(); gdirs=""
 if [ "$guards" = ro ]; then
-  for g in .claude .agents scripts AGENTS.md CLAUDE.md .github .codex .cursor .gemini .vscode .devcontainer \
+  for g in .claude .agents scripts AGENTS.md CLAUDE.md .github .codex .cursor .gemini .vscode .devcontainer .envrc .direnv \
            .cargo .githooks .husky .mcp.json GEMINI.md .cursorrules .gitattributes .gitmodules rules-src; do gadd "$g"; done
   # .factory and .open-factory are NOT bound as a whole: the runner needs .factory/runs and .factory/lanes writable. Only the
   # protective children that exist are read-only (a missing one cannot be bound; create it before the run).
@@ -167,7 +195,18 @@ if [ "$engine" = bwrap ]; then
   # (visible in /proc/*/cmdline and ps). bwrap inherits PATH HOME TERM LANG and the named --env variables.
   cmd=(bwrap --unshare-all --die-with-parent --new-session)
   [ "$net" = default ] && cmd+=(--share-net)
-  cmd+=(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /var/tmp)
+  if [ "$minroot" = 1 ]; then
+    for d in /usr /bin /sbin /lib /lib64 /lib32 /libx32; do
+      if [ -L "$d" ]; then cmd+=(--symlink "$(readlink "$d")" "$d"); elif [ -d "$d" ]; then cmd+=(--ro-bind "$d" "$d"); fi
+    done
+    for d in resolv.conf ssl ca-certificates passwd group hosts nsswitch.conf alternatives ld.so.cache ld.so.conf ld.so.conf.d localtime; do
+      [ -e "/etc/$d" ] && cmd+=(--ro-bind "/etc/$d" "/etc/$d")
+    done
+    [ -d /opt ] && [ ! -L /opt ] && cmd+=(--ro-bind /opt /opt)
+  else
+    cmd+=(--ro-bind / /)
+  fi
+  cmd+=(--dev /dev --proc /proc --tmpfs /tmp --tmpfs /var/tmp)
   # hide every home directory, then recreate an empty $HOME; the project is bound back on top afterwards
   for d in /home /root /Users; do [ -d "$d" ] && cmd+=(--tmpfs "$d"); done
   case "$home" in /home/*|/root|/root/*|/Users/*) ;; *) cmd+=(--tmpfs "$home");; esac
@@ -217,6 +256,8 @@ if [ "$dry" = 1 ]; then
   if [ ${#mpaths[@]} -gt 0 ]; then printf '# masked secret files (%s, bound to an empty read-only file):' "${#mpaths[@]}"; for g in "${mpaths[@]}"; do printf ' %q' "$g"; done; printf '\n'
   elif [ "$mask" = 1 ]; then printf '# masked secret files: none found\n'; else printf '# secret masking off (--no-mask-secrets)\n'; fi
   if [ "$engine" = bwrap ]; then
+    if [ "$minroot" = 1 ]; then printf '# root: minimal (only /usr /bin /sbin /lib* , listed /etc files and /opt are visible)\n'
+    else printf '# root: the whole host filesystem, read-only (add --minimal-root to expose only system directories)\n'; fi
     printf '# environment (values not shown): PATH HOME TERM LANG%s\n' "$(for e in ${passed[@]+"${passed[@]}"}; do printf ' %s' "$e"; done)"
   fi
   exit 0

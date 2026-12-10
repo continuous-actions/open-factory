@@ -61,7 +61,9 @@
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
-> **See it run before you trust it:** [docs/demo.md](docs/demo.md) is a recorded run of `scripts/factory-demo.sh`. It drives the installed hooks, gate, risk tier and audit log with a **scripted stub, not a model**, so it proves the plumbing (a real hook blocks `cat .env`, the gate goes red then green, the audit chain verifies) and says nothing about how well an agent codes. No end-to-end run with a live model is recorded in this repo yet.
+> **See it run before you trust it:** [docs/demo.md](docs/demo.md) is a recorded run of `scripts/factory-demo.sh`. It drives the installed hooks, gate, risk tier and audit log with a **scripted stub, not a model**, so it proves the plumbing (a real hook blocks `cat .env`, the gate goes red then green, the audit chain verifies) and says nothing about how well an agent codes. No end-to-end run with a live model is recorded in this repo yet. Two more modes: `scripts/factory-demo.sh --project .` replays the guards, gate and risk tier read-only on your own installed repo, and `--live` runs the real headless runner with your signed-in `claude` (see [docs/demo.md](docs/demo.md)).
+
+> **Run the agent in a sandbox:** `scripts/factory-sandbox.sh [--net none|default] -- CMD...` runs any command (`claude`, `scripts/factory-run.sh`) in a bubblewrap or Docker sandbox: read-only root, only the project writable, no home, SSH/cloud credentials or docker socket mounted. See [docs/sandbox.md](docs/sandbox.md). Opt-in `OPEN_FACTORY_STRICT_SHELL=1` (or `.open-factory/strict-shell`) makes the secret guard also deny run-time-built shell targets (see [docs/security.md](docs/security.md)).
 
 You give direction. Open Factory's agents investigate the repo, delegate to specialists, implement, run the checks, get an independent review and hand back a report that says what was verified and what was not. It asks you only about ambiguous product behavior, scope growth, destructive or external actions, and consequential architecture choices.
 
@@ -218,15 +220,17 @@ Pick **one** of the two options (using both makes the hooks fire twice), then co
 1. Clone and run it against your project:
    ```sh
    git clone https://github.com/continuous-actions/open-factory
-   ./open-factory/install.sh --tool auto /path/to/your/project
+   ./open-factory/install.sh --commit --tool claude /path/to/your/project
    ```
+   `--commit` installs and commits the kit in one step (see below); `--tool claude` installs only Claude Code's files (use `codex`, `cursor`, `gemini` or `copilot` for your tool, or a comma list). **Name your tool.** Without `--tool` the default is `auto`, which installs for every tool it finds on your PATH or as an existing folder (`.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/instructions/`) and falls back to `claude` when it finds none, so a developer with several CLIs installed gets several tools' files.
+   **Footprint, measured on empty or small projects:** about 50 files per tool (Claude 48 to 52 depending on stack, Codex 50, Cursor 50, Gemini 51, Copilot 50; Rust-only agents and rules add more on Rust projects), about 110 with `--tool all`, plus a few lines appended to `.gitignore`. Each tool's files are mostly skills, agents, hooks and the shared `scripts/`; `--uninstall` removes the unmodified ones (it refuses while a merge, rebase or cherry-pick is in progress, unless `--force`).
 2. Read the short summary it prints. `--verbose` lists every file and shows the notes it hides by default (`.gitignore` lines added, linter and test-runner excludes, guard details).
 3. Run the commands in the boxed NEXT STEP at the end: commit the kit on your **default branch**, then push. If your `.gitignore` ignores dotfiles (`.*`), the box uses `git add -f` for the exact kit files that rule hides (never whole folders, so an ignored `.gemini/.env` or `.cursor/mcp.json` is not swept in) and says so. `install.sh` does this; `install.ps1` ports the exact-file force-add but is untested on PowerShell here.
    Optional: add `--commit` to `install.sh` and it runs those commands for you (git repos only; it refuses if you already have staged changes, uses the same exact-file `git add -f` for ignored kit files, never force-adds secrets, commits as `Add Open Factory kit` and prints the commit stat). `install.ps1` does not have `--commit`.
 4. Follow [docs/first-run.md](docs/first-run.md) (first 5 minutes: check the gate, add your first test command).
 
 What to know:
-- `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto`. `auto` detects tools on your PATH or as existing folders (Copilot by an existing `.github/instructions/`) and falls back to `claude`; name the tool if you want to be sure.
+- `--tool` takes `claude,codex,cursor,gemini,copilot`, `all` or `auto` (the default when you pass nothing). `auto` detects tools on your PATH or as existing folders (Copilot by an existing `.github/instructions/`) and falls back to `claude`; name the tool if you want to be sure.
 - Always installed: `AGENTS.md` (the contract) and `scripts/factory-check.sh` (a gate for CI or pre-commit). Claude Code also gets `.claude/skills` and `.claude/rules`; the other tools get `.agents/skills`, and Codex and Gemini also get `rules-src/`. Guard scripts and each tool's hook config install for the chosen tools.
 - It never overwrites your files. Conflicts are saved beside them as `*.factory-new`; an existing `.claude/settings.json` is merged (backup kept); an existing `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` gets a pointer to `.agents/open-factory.md`. It prints a WARNING if a guard could not be activated.
 - Non-Rust projects skip the Rust-only agents and rules (the summary names the manifest it found); `--with-rust` installs them.

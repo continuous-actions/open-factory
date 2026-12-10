@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Run a command inside an OS-level sandbox (bubblewrap or Docker): read-only system, the project directory the only writable
+# place, no home directory, no ~/.ssh ~/.aws ~/.config/gcloud, no docker socket, optionally no network.
+# Usage: scripts/factory-sandbox.sh [--engine auto|docker|bwrap] [--net none|default] [--env NAME]... [--guards ro|rw]
+#          [--image IMAGE] [--project DIR] [--dry-run] -- CMD [ARG...]
+#   e.g. scripts/factory-sandbox.sh --net none -- bash scripts/factory-run.sh "fix the bug" --tool claude
+# --dry-run prints the exact engine command (shell-quoted) and runs nothing; it does not need the engine installed
+# when --engine is given. --env NAME passes that one host variable through (the environment is otherwise empty apart from
+# PATH, HOME, TERM, LANG); values never appear on a command line (bwrap inherits them from this script's environment, docker uses
+# -e NAME). --guards ro (default) mounts the factory's own files (.claude .agents scripts AGENTS.md CLAUDE.md .github .codex .cursor
+# .gemini .mcp.json GEMINI.md rules-src, the protective children of .factory and .open-factory, .git/hooks .git/config .git/info) read-only inside the project,
+# so a sandboxed agent cannot rewrite the guards that run outside it. A guard path that is a symlink is refused. --image sets the Docker image (default $OPEN_FACTORY_SANDBOX_IMAGE
+# or ubuntu:24.04: it must contain the tools CMD needs). See docs/sandbox.md for what this does and does not protect.
+# Bash 3.2 compatible. Exit 2 on a usage error or when no engine is available; otherwise the command's own exit code.
+set -u
+orig_args=("$@")
+die() { echo "factory-sandbox: $*" >&2; exit 2; }
+have() { command -v "$1" >/dev/null 2>&1; }
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+
+engine=auto; net=none; guards=ro; dry=0; image=${OPEN_FACTORY_SANDBOX_IMAGE:-ubuntu:24.04}; proj=""
+envs=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --engine) [ $# -ge 2 ] || die "--engine needs a value"; engine=$2; shift 2;;
+    --net) [ $# -ge 2 ] || die "--net needs a value"; net=$2; shift 2;;
+    --guards) [ $# -ge 2 ] || die "--guards needs a value"; guards=$2; shift 2;;
+    --image) [ $# -ge 2 ] || die "--image needs a value"; image=$2; shift 2;;
+    --project) [ $# -ge 2 ] || die "--project needs a value"; proj=$2; shift 2;;
+    --env) [ $# -ge 2 ] || die "--env needs a variable name"; envs+=("$2"); shift 2;;
+    --dry-run) dry=1; shift;;
+    -h|--help) usage; exit 0;;
+    --) shift; break;;
+    *) die "unknown option: $1 (use -- before the command)";;
+  esac
+done
+[ $# -gt 0 ] || die "no command given (usage: factory-sandbox.sh [options] -- CMD...)"
+case "$engine" in auto|docker|bwrap) ;; *) die "--engine must be auto, docker or bwrap";; esac
+case "$net" in none|default) ;; *) die "--net must be none or default";; esac
+case "$guards" in ro|rw) ;; *) die "--guards must be ro or rw";; esac
+case "$image" in -*) die "--image must not start with '-' (it would be read as a docker option): $image";; esac
+for e in ${envs[@]+"${envs[@]}"}; do
+  case "$e" in HOME|PATH|TERM|LANG) die "--env $e: the sandbox sets $e itself";; esac
+  case "$e" in ''|[0-9]*|*[!A-Za-z0-9_]*) die "--env takes a variable name, not '$e'";; esac
+done
+
+if [ -z "$proj" ]; then proj=$(git rev-parse --show-toplevel 2>/dev/null || pwd); fi
+proj=$(CDPATH= cd -P -- "$proj" 2>/dev/null && pwd -P) || die "project directory not found"
+home=$(CDPATH= cd -P -- "${HOME:-/nonexistent}" 2>/dev/null && pwd -P || printf '%s' "${HOME:-/nonexistent}")
+case "$proj" in
+  /) die "refusing to mount / as the project";;
+  /run|/run/*|/var/run|/var/run/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*) die "refusing: the project ($proj) is under a system runtime directory (/run /proc /sys /dev), which the sandbox hides or must not expose";;
+  "$home") die "refusing to mount your home directory ($home) as the project; run from a project directory";;
+esac
+case "$home/" in "$proj"/*) die "refusing: the project ($proj) contains your home directory ($home)";; esac
+case "$proj" in *[[:space:]]*|*:*|*,*) die "project path must not contain spaces, colons or commas: $proj";; esac
+for s in "$home/.ssh" "$home/.aws" "$home/.config/gcloud" "$home/.kube" "$home/.docker" "$home/.gnupg"; do
+  case "$s/" in "$proj"/*) die "refusing: the project ($proj) contains $s";; esac
+done
+
+if [ "$engine" = auto ]; then
+  if have bwrap; then engine=bwrap; elif have docker; then engine=docker
+  else die "no sandbox engine found: install bubblewrap (bwrap) or Docker, or run without the sandbox (not recommended for untrusted work). See docs/sandbox.md"; fi
+elif [ "$dry" = 0 ] && ! have "$engine"; then
+  die "engine '$engine' is not installed. Install it or use --engine auto. See docs/sandbox.md"
+fi
+
+# guard paths (read-only inside the project unless --guards rw). A guard that is a symlink, or that resolves outside the project,
+# is refused: binding it would protect the link target (or nothing) and leave the real path writable.
+gpaths=()
+gadd() { # gadd <path relative to the project>
+  local rel=$1 d r par
+  [ -L "$proj/$rel" ] && die "refusing: guard path $rel is a symlink (replace it with a real file or directory, or use --guards rw)"
+  [ -e "$proj/$rel" ] || return 0
+  case "$rel" in *[[:space:]]*|*:*|*,*) die "guard path must not contain spaces, colons or commas: $rel";; esac
+  case "$rel" in */*) par=/${rel%/*};; *) par="";; esac
+  d=$(CDPATH= cd -P -- "$proj$par" 2>/dev/null && pwd -P) || die "cannot resolve guard path $rel"
+  r="$d/${rel##*/}"
+  [ "$r" = "$proj/$rel" ] || die "refusing: guard path $rel resolves outside the project ($r)"
+  gpaths+=("$rel")
+}
+placeholders=(); gdirs=""
+if [ "$guards" = ro ]; then
+  for g in .claude .agents scripts AGENTS.md CLAUDE.md .github .codex .cursor .gemini .vscode .devcontainer \
+           .cargo .githooks .husky .mcp.json GEMINI.md .cursorrules .gitattributes .gitmodules rules-src; do gadd "$g"; done
+  # .factory and .open-factory are NOT bound as a whole: the runner needs .factory/runs and .factory/lanes writable. Only the
+  # protective children that exist are read-only (a missing one cannot be bound; create it before the run).
+  for g in .factory/memory .factory/stack.conf .factory/STOP .open-factory/audit .open-factory/audit.enabled .open-factory/risk-tiers.conf \
+           .open-factory/trust .open-factory/manifest.json .open-factory/strict-shell; do gadd "$g"; done
+  [ -L "$proj/.factory" ] && die "refusing: guard path .factory is a symlink"
+  [ -L "$proj/.open-factory" ] && die "refusing: guard path .open-factory is a symlink"
+  if [ -d "$proj/.factory" ] && [ ! -d "$proj/.factory/runs" ] && [ "$dry" = 0 ]; then mkdir -p "$proj/.factory/runs" || die "cannot create .factory/runs"; fi
+  # git: hooks, config and info of the repository. .git is a directory, or a file (worktree) pointing at a git dir that may
+  # live inside the project; a git dir outside the project is already read-only (the rest of the host is mounted read-only).
+  [ -d "$proj/.git" ] && gdirs=".git"
+  [ -f "$proj/.git" ] && gadd .git
+  if [ -e "$proj/.git" ] && have git; then
+    for gd in "$(git -C "$proj" rev-parse --absolute-git-dir 2>/dev/null)" "$(git -C "$proj" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; do
+      case "$gd" in "$proj"/*) rel=${gd#"$proj"/}; case " $gdirs " in *" $rel "*) ;; *) gdirs="$gdirs $rel";; esac;; esac
+    done
+  fi
+  [ -L "$proj/.git" ] && die "refusing: guard path .git is a symlink"
+  for gd in $gdirs; do
+    case "$gd" in */worktrees/*) ;; *)
+      for x in commondir config.worktree; do [ -e "$proj/$gd/$x" ] && die "refusing: $gd/$x exists in a non-worktree git dir (it redirects git to another repository's hooks and config); remove it"; done;;
+    esac
+    for g in hooks config info; do gadd "$gd/$g"; done
+    # a missing hooks dir is protected too (otherwise the agent creates one that runs on the next host-side git command)
+    [ -e "$proj/$gd/hooks" ] || [ -L "$proj/$gd/hooks" ] || placeholders+=("$gd/hooks")
+  done
+fi
+emptyd=""
+if [ ${#placeholders[@]} -gt 0 ]; then
+  if [ "$dry" = 1 ]; then emptyd="${TMPDIR:-/tmp}/factory-sandbox-empty.DRYRUN"
+  else emptyd=$(mktemp -d "${TMPDIR:-/tmp}/factory-sandbox-empty.XXXXXX") || die "cannot create a temporary directory"; trap 'rm -rf "$emptyd"' EXIT; fi
+  case "$emptyd" in *[[:space:]]*|*:*|*,*) die "temporary directory path must not contain spaces, colons or commas: $emptyd";; esac
+fi
+cmd=()
+if [ "$engine" = bwrap ]; then
+  # the environment is cleared by this script, not by --clearenv + --setenv: --env values must never be on a command line
+  # (visible in /proc/*/cmdline and ps). bwrap inherits PATH HOME TERM LANG and the named --env variables.
+  cmd=(bwrap --unshare-all --die-with-parent --new-session)
+  [ "$net" = default ] && cmd+=(--share-net)
+  cmd+=(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /var/tmp)
+  # hide every home directory, then recreate an empty $HOME; the project is bound back on top afterwards
+  for d in /home /root /Users; do [ -d "$d" ] && cmd+=(--tmpfs "$d"); done
+  case "$home" in /home/*|/root|/root/*|/Users/*) ;; *) cmd+=(--tmpfs "$home");; esac
+  cmd+=(--dir "$home")
+  # runtime state: /run holds the docker/podman sockets, the system D-Bus socket, per-user sockets (/run/user/UID: session bus,
+  # ssh-agent, gpg-agent, pipewire, keyring) and mounted secrets. Replace it with an empty tmpfs and mask the well-known entries
+  # explicitly, also under /var/run (usually a symlink to /run) and $XDG_RUNTIME_DIR wherever it is.
+  cmd+=(--tmpfs /run --tmpfs /run/user --tmpfs /run/secrets --ro-bind /dev/null /run/dbus/system_bus_socket)
+  if [ -d /var/run ] && [ ! -L /var/run ]; then cmd+=(--tmpfs /var/run/secrets); fi
+  case "${XDG_RUNTIME_DIR:-}" in
+    /*[[:space:]]*|/*:*|/*,*) ;;
+    /*) if [ -d "$XDG_RUNTIME_DIR" ]; then
+          case "$proj/" in "$XDG_RUNTIME_DIR"/*) die "refusing: the project ($proj) is inside XDG_RUNTIME_DIR ($XDG_RUNTIME_DIR)";; esac
+          cmd+=(--tmpfs "$XDG_RUNTIME_DIR")
+        fi;;
+  esac
+  cmd+=(--bind "$proj" "$proj")
+  for g in ${gpaths[@]+"${gpaths[@]}"}; do cmd+=(--ro-bind "$proj/$g" "$proj/$g"); done
+  for g in ${placeholders[@]+"${placeholders[@]}"}; do cmd+=(--ro-bind "$emptyd" "$proj/$g"); done
+  cmd+=(--chdir "$proj" --setenv HOME "$home")
+  cmd+=(-- "$@")
+  passed=()
+  for e in ${envs[@]+"${envs[@]}"}; do [ -n "${!e+x}" ] && passed+=("$e"); done
+else
+  uid=$(id -u 2>/dev/null || echo 1000); gid=$(id -g 2>/dev/null || echo 1000)
+  [ "$uid" != 0 ] || { uid=1000; gid=1000; }   # never run as root inside, even when the host user is root
+  cmd=(docker run --rm -i --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 512
+       --user "$uid:$gid" --network "$([ "$net" = none ] && echo none || echo bridge)"
+       --tmpfs /tmp:rw,nosuid,size=512m --tmpfs /home/sandbox:rw,nosuid,uid="$uid",gid="$gid",size=512m
+       -e HOME=/home/sandbox -e TERM="${TERM:-dumb}" -e LANG="${LANG:-C.UTF-8}"
+       -v "$proj:/work:rw" -w /work)
+  for g in ${gpaths[@]+"${gpaths[@]}"}; do cmd+=(-v "$proj/$g:/work/$g:ro"); done
+  for g in ${placeholders[@]+"${placeholders[@]}"}; do cmd+=(-v "$emptyd:/work/$g:ro"); done
+  for e in ${envs[@]+"${envs[@]}"}; do [ -n "${!e+x}" ] && cmd+=(-e "$e"); done   # -e NAME copies the host value without printing it
+  [ -t 0 ] && [ -t 1 ] && cmd+=(-t)
+  cmd+=("$image" "$@")
+fi
+
+if [ "$dry" = 1 ]; then
+  printf '%q ' "${cmd[@]}"; printf '\n'
+  if [ "$engine" = bwrap ]; then
+    printf '# environment (values not shown): PATH HOME TERM LANG%s\n' "$(for e in ${passed[@]+"${passed[@]}"}; do printf ' %s' "$e"; done)"
+  fi
+  exit 0
+fi
+if [ "$engine" = bwrap ]; then
+  # keep only PATH HOME TERM LANG and the --env names in this process; bwrap and the sandbox inherit exactly that
+  keep=" PATH HOME TERM LANG ${passed[*]+${passed[*]}} "
+  reexec=${_FACTORY_SANDBOX_REEXEC:-}
+  for v in $(compgen -A function); do case "$v" in die|have|usage|gadd|snap|hooks_sig) ;; *) unset -f "$v" 2>/dev/null;; esac; done   # exported functions travel in the environment too
+  for v in $(compgen -e); do case "$keep" in *" $v "*) ;; *) unset "$v" 2>/dev/null;; esac; done
+  export HOME="$home" PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}" TERM="${TERM:-dumb}" LANG="${LANG:-C.UTF-8}"
+  # airtight check: bash cannot unset a variable whose name is not a valid identifier (db.password) and passes it on. Verify with
+  # env -0; if anything else is left, re-exec under env -u NAME for each leftover (names only on the command line, values never).
+  if env -0 >/dev/null 2>&1; then
+    leftover=()
+    while IFS= read -r -d '' kv; do
+      n=${kv%%=*}
+      case "$keep" in *" $n "*) ;; *) case "$n" in _|SHLVL|PWD|OLDPWD) ;; *) leftover+=("$n");; esac;; esac   # bash manages these four itself
+    done < <(env -0)
+    if [ ${#leftover[@]} -gt 0 ]; then
+      [ "$reexec" = 1 ] && die "cannot clean the environment (still holds: ${leftover[*]})"
+      uargs=(); for n in "${leftover[@]}"; do uargs+=(-u "$n"); done
+      exec env "${uargs[@]}" _FACTORY_SANDBOX_REEXEC=1 bash "$0" "${orig_args[@]}"
+    fi
+  fi
+fi
+# git-dir integrity: the engine runs as a child (not exec) so the files that redirect git can be checked after it exits.
+hooks_sig() { [ -d "$1" ] && (cd "$1" 2>/dev/null && { find . -mindepth 1 2>/dev/null | LC_ALL=C sort; find . -mindepth 1 -type f -exec cksum {} + 2>/dev/null | LC_ALL=C sort; }); return 0; }
+snap() {
+  local gd
+  for gd in $gdirs; do
+    printf '%s %s %s [%s]\n' "$gd" "$([ -e "$proj/$gd/commondir" ] && echo 1 || echo 0)" "$([ -e "$proj/$gd/config.worktree" ] && echo 1 || echo 0)" "$(hooks_sig "$proj/$gd/hooks" | cksum)"
+  done
+  [ -f "$proj/.git" ] && cksum < "$proj/.git"
+  return 0
+}
+before=""; [ "$guards" = ro ] && before=$(snap)
+"${cmd[@]}"; rc=$?
+if [ "$guards" = ro ]; then
+  after=$(snap)
+  if [ "$before" != "$after" ]; then
+    echo "factory-sandbox: ERROR: the git directory changed during the run (.git/commondir, .git/config.worktree, the hooks directory or the .git file). Treat this run as hostile: inspect .git before running any git command on the host." >&2
+    exit 4
+  fi
+fi
+exit "$rc"

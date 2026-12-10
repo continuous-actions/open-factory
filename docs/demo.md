@@ -15,6 +15,16 @@ bash scripts/factory-demo.sh --dir /tmp/demo   # build in an empty directory (im
 bash tests/demo/run.sh                  # asserts the key lines, and that a missing or allow-all hook fails the demo
 ```
 
+## Replay on your own repo: `--project`
+
+`bash scripts/factory-demo.sh --project [DIR]` (default `.`) is installed with the kit, so it works inside any project that has it, for any stack. It is **non-destructive**: no edits, no commits, no network, no model. It prints (1) the stack list, (2) the result of `scripts/factory-check.sh` (your own checks; a red gate is reported but is your project's result, not a demo failure), (3) the risk tier of the current diff, (4) the installed `secret-guard.sh` hook fed stub JSON for `cat .env`, `git add -f .env` and a `Read` of `.env` (the paths need not exist; each must exit 2) and a harmless `ls` (must exit 0), and (5) `audit-report.sh --verify` when the audit log is enabled. It exits non-zero if a guard probe misbehaves or the hook is missing. Your own test tooling may write caches while the gate runs; the script then says so. For non-Claude tools it probes `.agents/hooks/secret-guard.sh` with the Claude-shaped JSON, so treat that probe as indicative only.
+
+## Live mode: `--live` (real model, UNVERIFIED in CI)
+
+`bash scripts/factory-demo.sh --live [--tool claude] [--task TEXT] [--dir DIR]` builds the same throwaway repo as the default demo, installs the kit, and then runs the **real** headless runner (`scripts/factory-run.sh`, capped at 20 turns, 2 USD and 15 minutes) with a small task (fix the `add` bug, by default). Nothing is scripted or faked: it needs the `claude` CLI on PATH and signed in. If `claude` is missing, or a one-line test call fails (not signed in, no quota), it exits 3 with a message and runs nothing. On a run it prints the runner output, the run record's outcome, cost, turns and tokens (the fields `docs/run-evidence.md` describes, as far as `claude -p --output-format json` reports them), the agent's final report, the commits and diff on the run branch, the gate result after the run, and the audit report, then writes `LIVE-RUN.md` in the demo directory (kept; its path is printed). It exits 0 only when the runner completed and the gate is green.
+
+**Verification status.** CI and `tests/demo/run.sh` exercise live mode only with a stub `claude` executable that emits plausible JSON; they prove the wiring (preflight, runner call, record parsing, file output, failure paths), not how a real model behaves or what the real CLI prints. To try it on your PC: install Claude Code, run `claude` once to sign in, then `bash scripts/factory-demo.sh --live` and read `LIVE-RUN.md`. It spends real tokens (at most the 2 USD cap, usually far less). Only `--tool claude` is supported.
+
 ## Recorded transcript
 
 One real run on Linux (python variant), paths shortened, install file listing trimmed by the script itself. The `-- Gate output` lines are the real `factory-check.sh` output.

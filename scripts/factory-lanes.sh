@@ -1848,7 +1848,62 @@ generated_dir() { # NAME -> 0 for a generated, build-output or vendored director
   case $1 in dist|build|out|target|node_modules|.venv|venv|__pycache__|coverage|.next|vendor) return 0 ;; esac
   return 1
 }
-init_tmp_rm() { local x; for x in top sub root subcnt subcnt.names units units2 sorted kit scr; do rm -f "$TMPF.$x"; done; }
+init_tmp_rm() { local x; for x in top sub root subcnt subcnt.names units units2 sorted kit scr mvn mvnfiles; do rm -f "$TMPF.$x"; done; }
+# Maven/Gradle feature lanes: pair src/main/java/<pkg>/<seg>/ with src/test/java/<pkg>/<seg>/ (one lane per seg), where <pkg> is
+# the chain of single-child directories below src/main/java and <seg> are the children of the first level with 2+ children.
+# Everything else under src/ (resources, loose classes, other source sets) goes to one 'shared' lane. Writes "cnt globs" lines to
+# $TMPF.units and "firstglob<TAB>name" to $TMPF.mvn. Returns 1 (writing nothing) when the layout is not standard.
+mvn_units() {
+  local rel="" kids nk loose pre seg f g n shared sc depth=0 lines="" rx_seg=""
+  tr '\0' '\n' < "$TMPF" | grep -E '^src/[A-Za-z0-9._/+@=-]+$' > "$TMPF.mvnfiles" || true
+  while :; do
+    pre="src/main/java/$rel"
+    kids=$(awk -v p="$pre" 'index($0,p)==1 { r=substr($0,length(p)+1); i=index(r,"/"); if (i>0) print substr(r,1,i-1) }' "$TMPF.mvnfiles" | sort -u)
+    loose=$(awk -v p="$pre" 'index($0,p)==1 { r=substr($0,length(p)+1); if (r!="" && index(r,"/")==0) print r }' "$TMPF.mvnfiles" | head -1)
+    nk=$(printf '%s' "$kids" | grep -c . || true)
+    if [ "$nk" -ge 2 ]; then break; fi
+    if [ "$nk" -eq 1 ] && [ -z "$loose" ] && [ "$depth" -lt 12 ]; then rel="$rel$kids/"; depth=$((depth + 1)); continue; fi
+    return 1
+  done
+  : > "$TMPF.mvn"; shared=""
+  # segments come from BOTH trees: a test-only package (src/test/java/<pkg>/testutil) is a lane too (paired with its absent main dir)
+  local tpre="src/test/java/$rel" tkids
+  tkids=$(awk -v p="$tpre" 'index($0,p)==1 { r=substr($0,length(p)+1); i=index(r,"/"); if (i>0) print substr(r,1,i-1) }' "$TMPF.mvnfiles" | sort -u)
+  kids=$(printf '%s\n%s\n' "$kids" "$tkids" | grep . | sort -u)
+  local rx_rel
+  rx_rel=$(printf '%s' "$rel" | sed 's/[][\.^$*+?(){}|]/\\&/g')
+  while IFS= read -r seg; do
+    [ -n "$seg" ] || continue
+    g="src/main/java/$rel$seg/ src/test/java/$rel$seg/"
+    rx_seg=$(printf '%s' "$seg" | sed 's/[][\.^$*+?(){}|]/\\&/g')
+    n=$(grep -cE "^(src/main/java/$rx_rel$rx_seg/|src/test/java/$rx_rel$rx_seg/)" "$TMPF.mvnfiles" || true)
+    lines="$lines$n $g"$'\n'
+    printf '%s\t%s\n' "src/main/java/$rel$seg/" "$seg" >> "$TMPF.mvn"
+  done <<< "$kids"
+  # whatever is not in a feature: dir globs for resources and other source sets, literal files elsewhere (never a glob that is a prefix of a feature)
+  shared=$(while IFS= read -r f; do
+    seg=""
+    case $f in
+      src/main/java/$rel*|src/test/java/$rel*)
+        r=${f#src/*/java/$rel}; case $r in */*) continue ;; esac; printf '%s\n' "$f"; continue ;;
+      src/main/java/*|src/test/java/*) printf '%s\n' "$f"; continue ;;
+      src/main/*/*|src/test/*/*) r=${f#src/*/}; printf '%s\n' "${f%"/${r#*/}"}/"; continue ;;
+      src/main/*|src/test/*) printf '%s\n' "$f"; continue ;;
+      src/*/*) r=${f#src/}; printf 'src/%s/\n' "${r%%/*}"; continue ;;
+      *) printf '%s\n' "$f" ;;
+    esac
+  done < "$TMPF.mvnfiles" | sort -u)
+  sc=$(printf '%s' "$shared" | grep -c . || true)
+  if [ "$sc" -gt 40 ]; then return 1; fi
+  if [ "$sc" -gt 0 ]; then
+    n=$(wc -l < "$TMPF.mvnfiles" | tr -d ' ')
+    g=$(printf '%s\n' "$shared" | tr '\n' ' ' | sed 's/ $//')
+    lines="$lines$sc $g"$'\n'
+    printf '%s\t%s\n' "${g%% *}" shared >> "$TMPF.mvn"
+  fi
+  printf '%s' "$lines" >> "$TMPF.units"
+  return 0
+}
 cmd_init() {
   local nreal mc cwd0 out="" top n i f u c nm base lane sub rest ctr fl root_ok units="" cnt unit nl=0 txt tmp rootf=""
   [ $# -le 1 ] || die "usage: init [FILE]   (FILE '-' prints to stdout)"
@@ -1874,7 +1929,7 @@ cmd_init() {
     case $f in *[!A-Za-z0-9._/+@=-]*|-*) continue ;; esac
     if protected_path "$f"; then continue; fi
     # the installer's *.factory-new copies beside an edited kit file are kit files too
-    case ${f%.factory-new} in scripts/factory-check.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-outcomes.sh|scripts/factory-scan.sh|scripts/factory-publish.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/risk-tier.sh|scripts/reviewer-trust.sh|scripts/safe-merge.sh|scripts/pr-guard-paths.sh) echo k >> "$TMPF.kit"; continue ;; esac   # the kit's own installed scripts are never a lane
+    case ${f%.factory-new} in scripts/factory-check.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-demo.sh|scripts/factory-sandbox.sh|scripts/factory-outcomes.sh|scripts/factory-scan.sh|scripts/factory-publish.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/risk-tier.sh|scripts/reviewer-trust.sh|scripts/safe-merge.sh|scripts/pr-guard-paths.sh) echo k >> "$TMPF.kit"; continue ;; esac   # the kit's own installed scripts are never a lane
     case $f in scripts/*) printf '%s\n' "$f" >> "$TMPF.scr" ;; esac
     case $f in
       */*) top=${f%%/*}; case $top in .*) continue ;; esac
@@ -1895,7 +1950,11 @@ cmd_init() {
     n=0; while read -r c sub; do case $sub in "$top"/*) n=$((n + 1)) ;; esac; done < "$TMPF.subcnt"
     case $top in crates|packages|apps|services|libs|modules|plugins|projects|components|cmd|internal) ctr=1 ;; *) ctr=0 ;; esac
     # Maven/Gradle: src/main and src/test are the lanes, not a single useless 'src'
-    if [ "$top" = src ] && grep -qx 'src/main' "$TMPF.subcnt.names" 2>/dev/null && grep -qx 'src/test' "$TMPF.subcnt.names" 2>/dev/null; then ctr=1; mvn=1; fi
+    if [ "$top" = src ] && grep -qx 'src/main' "$TMPF.subcnt.names" 2>/dev/null && grep -qx 'src/test' "$TMPF.subcnt.names" 2>/dev/null; then
+      # prefer FEATURE lanes (main+test of one package segment together); a non-standard layout falls back to the main/test split
+      if mvn_units; then mvn=2; continue; fi
+      ctr=1; mvn=1
+    fi
     if [ "$top" = scripts ] && [ -s "$TMPF.kit" ]; then
       # scripts/ also holds the kit's files: a 'scripts/' glob would hand them to a lane, so list the project's own
       # files literally (subdirectories as dir/); with only kit files there, scripts/ gets no lane at all
@@ -1940,12 +1999,14 @@ cmd_init() {
     lane=$cand
   }
   local limit=$MAXLANES misc="" hit
-  [ "$nl" -le "$MAXLANES" ] || limit=$((MAXLANES - 1))
+  [ "$mvn" -ne 2 ] || limit=$((MAXLANES - 1))   # keep room for the 'root' lane (build files)
+  [ "$nl" -le "$limit" ] || limit=$((limit - 1))   # and for 'misc' when units overflow
   i=0
   while read -r cnt unit; do
     i=$((i + 1))
     if [ "$i" -le "$limit" ]; then
-      case $unit in scripts/*" "*) mklane scripts ;; *) mklane "$unit" ;; esac
+      mvname=""; [ "$mvn" -ne 2 ] || mvname=$(awk -F'\t' -v g="${unit%% *}" '$1==g { print $2; exit }' "$TMPF.mvn")
+      if [ -n "$mvname" ]; then mklane "$mvname"; else case $unit in scripts/*" "*) mklane scripts ;; *) mklane "$unit" ;; esac; fi
       LN+=("$lane"); LG+=("$unit")
     else misc="$misc $unit"; fi
   done < "$TMPF.sorted"
@@ -1961,7 +2022,7 @@ cmd_init() {
     [ "$hit" -eq 1 ] || root_ok="$root_ok $f"
   done < <(sort "$TMPF.root")
   root_ok=${root_ok# }
-  if [ "$mvn" -eq 0 ] && [ -n "$root_ok" ] && [ "$(printf '%s\n' $root_ok | wc -l | tr -d ' ')" -le 20 ] && [ "${#LN[@]}" -lt "$MAXLANES" ]; then
+  if [ "$mvn" -ne 1 ] && [ -n "$root_ok" ] && [ "$(printf '%s\n' $root_ok | wc -l | tr -d ' ')" -le 20 ] && [ "${#LN[@]}" -lt "$MAXLANES" ]; then
     mklane root; LN+=("$lane"); LG+=("$root_ok")
   fi
   txt="# Lane manifest for $(basename "$TOP"), written by factory-lanes.sh init. Edit it, then: factory-lanes.sh plan FILE
@@ -1985,7 +2046,8 @@ cmd_init() {
   fi
   # a flat project: lanes need disjoint directories to run in parallel
   nreal=0; for i in "${!LN[@]}"; do case ${LN[$i]} in root|misc) ;; *) nreal=$((nreal + 1)) ;; esac; done
-  [ "$mvn" -eq 0 ] || echo "note: Maven/Gradle layout: lanes are src/main and src/test; build files at the root (pom.xml, build.gradle) belong to no lane, edit the manifest by hand if a lane must change them" >&2
+  [ "$mvn" -ne 2 ] || echo "note: Maven/Gradle layout: one lane per package segment, pairing src/main/java/<pkg>/<seg>/ with src/test/java/<pkg>/<seg>/ so a lane keeps its tests; 'shared' holds resources and loose classes, 'root' the build files (pom.xml, build.gradle). Edit the manifest if a lane must also change them" >&2
+  [ "$mvn" -ne 1 ] || echo "note: Maven/Gradle layout: lanes are src/main and src/test; build files at the root (pom.xml, build.gradle) belong to no lane, edit the manifest by hand if a lane must change them" >&2
   if [ "$nreal" -lt 2 ]; then
     echo "WARNING: this project looks flat (${nreal} lane-able top-level director$([ "$nreal" -eq 1 ] && echo y || echo ies) with their own files): lanes may not parallelise. Lanes only help when their paths are disjoint; edit the manifest to split by real module boundaries, or skip lanes for this repo" >&2
   elif [ -n "$root_ok" ] && [ "$(printf '%s\n' $root_ok | wc -l | tr -d ' ')" -gt 20 ]; then

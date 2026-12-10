@@ -233,4 +233,26 @@ d="$tmp/envw4"; mkdir -p "$d"; git -C "$d" init -q; inst --tool claude "$d" >/de
 echo S=1 > "$d/.env.local"; echo S=1 > "$d/.env.example"; out=$(inst --uninstall "$d" 2>&1)
 chk "uninstall warns for .env.local" 'echo "$out" | grep -q "^WARNING: .env.local is no longer ignored"'
 chk "uninstall: no warning for .env.example" '! echo "$out" | grep -q ".env.example is no longer"'
+
+# uninstall refuses while a merge, rebase or cherry-pick is in progress, unless --force
+for m in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD sequencer BISECT_LOG; do
+  d="$tmp/busy-$m"; mkdir -p "$d"; git -C "$d" init -q; inst --tool claude "$d" >/dev/null 2>&1
+  case $m in rebase-*|sequencer) mkdir -p "$d/.git/$m";; *) echo 0123456789abcdef0123456789abcdef01234567 > "$d/.git/$m";; esac
+  out=$(inst --uninstall "$d" 2>&1); rc=$?
+  chk "uninstall refuses during $m (rc $rc)" '[ "$rc" != 0 ] && echo "$out" | grep -q "is in progress" && echo "$out" | grep -q -- "--force" && [ -f "$d/.open-factory/manifest.json" ] && [ -f "$d/AGENTS.md" ]'
+done
+out=$(inst --uninstall --force "$d" 2>&1); rc=$?
+chk "uninstall --force proceeds during a cherry-pick/merge/rebase" '[ "$rc" = 0 ] && [ ! -f "$d/AGENTS.md" ]'
+# a real conflicted merge
+d="$tmp/busy-real"; mkdir -p "$d"; git -C "$d" init -q -b main; git -C "$d" config user.email t@t; git -C "$d" config user.name t
+echo base > "$d/f"; git -C "$d" add f; git -C "$d" commit -qm base; git -C "$d" switch -q -c other; echo one > "$d/f"; git -C "$d" commit -qam one; git -C "$d" switch -q main; echo two > "$d/f"; git -C "$d" commit -qam two
+inst --tool claude "$d" >/dev/null 2>&1; git -C "$d" merge other >/dev/null 2>&1
+out=$(inst --uninstall "$d" 2>&1); rc=$?
+chk "uninstall refuses during a real conflicted merge" '[ "$rc" != 0 ] && echo "$out" | grep -q "in progress" && [ -f "$d/.open-factory/manifest.json" ]'
+git -C "$d" merge --abort >/dev/null 2>&1
+out=$(inst --uninstall "$d" 2>&1); rc=$?
+chk "uninstall works again once the merge is aborted" '[ "$rc" = 0 ] && [ ! -f "$d/.open-factory/manifest.json" ]'
+# a plain directory (not a git repo) is not blocked
+d="$tmp/nogit"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1; out=$(inst --uninstall "$d" 2>&1)
+chk "uninstall in a non-git directory is not blocked" '[ ! -f "$d/AGENTS.md" ]'
 exit $fail

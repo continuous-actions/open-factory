@@ -709,7 +709,7 @@ expect_ok "init mixed scripts/" lc "$R" init "$T/i6.lanes"
 grep -qE '^scripts: scripts/ci/ scripts/deploy.sh$' "$T/i6.lanes" && ! grep -qE '^[a-z0-9-]+: (.* )?scripts/( |$)' "$T/i6.lanes" && ! grep -v '^#' "$T/i6.lanes" | grep -q 'factory-' && ok "init lists only the project's own scripts, never scripts/ whole" || bad "init mixed scripts" "$(cat "$T/i6.lanes")"
 expect_ok "init mixed scripts/ manifest plans" lc "$R" plan "$T/i6.lanes"
 # an installed-kit repo whose scripts/ holds only kit files (and the newrepo risk-tier/check stubs) gets no scripts lane
-R=$(newrepo i7); echo 1 > "$R/scripts/factory-lanes.sh"; echo 1 > "$R/scripts/safe-merge.sh"; echo 1 > "$R/scripts/risk-tier.sh.factory-new"
+R=$(newrepo i7); echo 1 > "$R/scripts/factory-lanes.sh"; echo 1 > "$R/scripts/factory-sandbox.sh"; echo 1 > "$R/scripts/factory-demo.sh"; echo 1 > "$R/scripts/safe-merge.sh"; echo 1 > "$R/scripts/risk-tier.sh.factory-new"
 git -C "$R" add -A; git -C "$R" commit -qm kitonly
 expect_ok "init kit-only scripts/" lc "$R" init "$T/i7.lanes"
 ! grep -v '^#' "$T/i7.lanes" | grep -q 'scripts' && ok "init proposes no lane for a kit-only scripts/" || bad "init kit-only scripts" "$(cat "$T/i7.lanes")"
@@ -1387,6 +1387,27 @@ grep -q 'api: api/' "$T/out" && ok "init flat project shows an example manifest"
 R="$T/mvn1"; mkdir -p "$R/src/main/java" "$R/src/test/java"; git -C "$R" init -q; echo a > "$R/src/main/java/A.java"; echo b > "$R/src/test/java/B.java"; echo '<p/>' > "$R/pom.xml"; git -C "$R" add -A; git -C "$R" commit -qm i
 lc "$R" init - >"$T/out" 2>&1
 grep -qE '^main: src/main/$' "$T/out" && grep -qE '^test: src/test/$' "$T/out" && ! grep -qE '^(src|root):' "$T/out" && ok "init proposes main/test lanes for Maven/Gradle" || bad "maven init" "$(cat "$T/out")"
+# init: standard Maven layout proposes FEATURE lanes pairing main+test per package segment, plus shared and root
+R="$T/mvn2"; mkdir -p "$R"; git -C "$R" init -q
+for sd in web db util; do mkdir -p "$R/src/main/java/com/acme/app/$sd"; echo x > "$R/src/main/java/com/acme/app/$sd/$sd.java"; done
+mkdir -p "$R/src/test/java/com/acme/app/web" "$R/src/test/java/com/acme/app/db" "$R/src/main/resources"
+echo t > "$R/src/test/java/com/acme/app/web/WebTest.java"; echo t > "$R/src/test/java/com/acme/app/db/DbTest.java"; echo a > "$R/src/main/java/com/acme/app/App.java"; echo y > "$R/src/main/resources/app.yml"; echo '<p/>' > "$R/pom.xml"
+git -C "$R" add -A; git -C "$R" commit -qm i
+lc "$R" init - >"$T/out" 2>&1
+grep -qE '^web: src/main/java/com/acme/app/web/ src/test/java/com/acme/app/web/$' "$T/out" && grep -qE '^db: src/main/java/com/acme/app/db/ src/test/java/com/acme/app/db/$' "$T/out" && grep -qE '^util: src/main/java/com/acme/app/util/ src/test/java/com/acme/app/util/$' "$T/out" && ok "init proposes feature lanes (main+test per package segment) for Maven" || bad "maven feature init" "$(cat "$T/out")"
+grep -qE '^root: pom.xml$' "$T/out" && grep -qE '^shared: .*src/main/java/com/acme/app/App.java.* src/main/resources/' "$T/out" && ! grep -qE '^(main|test):' "$T/out" && ok "maven feature init: root lane for build files, shared lane for resources and loose classes, no main/test split" || bad "maven root/shared" "$(cat "$T/out")"
+lc "$R" init "$T/mvn2.lanes" >/dev/null 2>&1; lc "$R" plan "$T/mvn2.lanes" >"$T/out" 2>&1 && ok "maven feature manifest passes plan (no overlapping lanes)" || bad "maven plan" "$(cat "$T/out")"
+# Gradle with 2 segments but no test tree and a flat package: falls back safely
+R="$T/mvn3"; mkdir -p "$R/src/main/java/A" "$R/src/main/java/B" "$R/src/test/java"; git -C "$R" init -q; echo a > "$R/src/main/java/A/x.java"; echo b > "$R/src/main/java/B/y.java"; echo c > "$R/src/test/java/Z.java"; echo g > "$R/build.gradle"; git -C "$R" add -A; git -C "$R" commit -qm i
+lc "$R" init - >"$T/out" 2>&1
+grep -qE '^a: src/main/java/A/ src/test/java/A/$' "$T/out" && grep -qE '^b: src/main/java/B/ src/test/java/B/$' "$T/out" && grep -qE '^shared: src/test/java/Z.java$' "$T/out" && grep -qE '^root: build.gradle$' "$T/out" && ok "maven: segments without tests still pair, a stray test file goes to shared" || bad "maven partial" "$(cat "$T/out")"
+# L6: a test-only package segment (src/test/java/<pkg>/testutil) lands in a lane and every file is covered; dotted segment names do not leak across lanes
+R="$T/mvn4"; mkdir -p "$R/src/main/java/com/acme/web" "$R/src/main/java/com/acme/db" "$R/src/test/java/com/acme/testutil" "$R/src/test/java/com/acme/web"
+echo a > "$R/src/main/java/com/acme/web/W.java"; echo a > "$R/src/main/java/com/acme/db/D.java"; echo t > "$R/src/test/java/com/acme/testutil/Fx.java"; echo t > "$R/src/test/java/com/acme/web/WT.java"; echo '<p/>' > "$R/pom.xml"
+git -C "$R" init -q; git -C "$R" add -A; git -C "$R" commit -qm i
+lc "$R" init - >"$T/out" 2>&1
+grep -qE '^testutil: src/main/java/com/acme/testutil/ src/test/java/com/acme/testutil/$' "$T/out" && ok "maven: test-only package segment gets its own lane" || bad "maven test-only segment" "$(cat "$T/out")"
+lc "$R" init "$T/mvn4.lanes" >/dev/null 2>&1; lc "$R" plan "$T/mvn4.lanes" >"$T/out" 2>&1 && ok "maven test-only segment manifest passes plan" || bad "maven test-only plan" "$(cat "$T/out")"
 
 # run takes no FILE: a clear message
 R=$(newrepo wr1)

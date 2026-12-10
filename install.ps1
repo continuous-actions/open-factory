@@ -177,7 +177,7 @@ function Test-ValidRel([string]$p) {
   foreach ($seg in $p.Split('/')) {   # also Windows spellings of .git (trailing dot or space, 8.3 short name)
     if ($seg -ieq '.git' -or $seg.StartsWith('.git.', [StringComparison]::OrdinalIgnoreCase) -or $seg.StartsWith('.git ', [StringComparison]::OrdinalIgnoreCase) -or $seg -imatch '^git~[0-9]') { return $false }
   }
-  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-trace-eval.py', 'scripts/factory-ui-capture.mjs', 'scripts/factory-publish.sh', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/audit-seal.sh', 'scripts/audit-export.sh', 'scripts/factory-scan.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-allowlist.sh', 'scripts/factory-docs.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/factory-outcomes.sh', 'scripts/safe-merge.sh') -ccontains $p) { return $true }
+  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-trace-eval.py', 'scripts/factory-ui-capture.mjs', 'scripts/factory-publish.sh', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/audit-seal.sh', 'scripts/audit-export.sh', 'scripts/factory-scan.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-allowlist.sh', 'scripts/factory-docs.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/factory-demo.sh', 'scripts/factory-sandbox.sh', 'scripts/factory-outcomes.sh', 'scripts/safe-merge.sh') -ccontains $p) { return $true }
   foreach ($pre in '.agents/', '.claude/', '.codex/', '.cursor/', '.gemini/', 'rules-src/', '.github/instructions/', '.github/agents/', '.github/hooks/') { if ($p.StartsWith($pre, [StringComparison]::Ordinal)) { return $true } }
   return $false
 }
@@ -211,6 +211,13 @@ function Test-PlainWrite([string]$rel) { # Test-SafeWrite, and the file itself i
   return $true
 }
 if ($Uninstall) {
+  # UNTESTED (no PowerShell in CI): refuse mid merge/rebase/cherry-pick/revert/bisect. Only a plain .git folder is checked; a gitfile worktree is not.
+  $gd = Join-Path $dst '.git'
+  if ((Test-Path -LiteralPath $gd -PathType Container)) {
+    foreach ($m in 'MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer', 'BISECT_LOG') {
+      if (Test-Path -LiteralPath (Join-Path $gd $m)) { [Console]::Error.WriteLine("refusing to uninstall: a merge, rebase, cherry-pick, revert or bisect is in progress in $dst ($m found in the git folder). Finish or abort it first."); exit 1 }
+    }
+  }
   if (-not (Test-Path -LiteralPath $oldManifest -PathType Leaf)) { [Console]::Error.WriteLine("nothing to uninstall: $manifestRel not found in $dst (installed by an older installer? remove the kit files by hand)"); exit 1 }
   if (-not (Test-SafeWrite $manifestRel) -or ((Get-Item -LiteralPath $oldManifest -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { [Console]::Error.WriteLine("refusing to uninstall: $manifestRel is, or sits inside, a symlink that leaves the target"); exit 1 }
   $removed = 0; $keptAny = $false; $keepClaudeHooks = $false; $keepAgentHooks = $false
@@ -642,7 +649,7 @@ Copy-Kit 'scripts\pr-guard-paths.sh' 'scripts\pr-guard-paths.sh'
 Copy-Kit 'scripts\factory-memory.py' 'scripts\factory-memory.py'
 foreach ($s in 'factory-insights', 'factory-skills', 'factory-trace-eval') { Copy-Kit "scripts\$s.py" "scripts\$s.py" }
 Copy-Kit 'scripts\factory-ui-capture.mjs' 'scripts\factory-ui-capture.mjs'
-foreach ($s in 'risk-tier', 'audit-report', 'audit-seal', 'audit-export', 'factory-scan', 'reviewer-trust', 'factory-stack', 'factory-allowlist', 'factory-docs', 'factory-lanes', 'factory-run', 'factory-outcomes', 'safe-merge') { Copy-Kit "scripts\$s.sh" "scripts\$s.sh" }
+foreach ($s in 'risk-tier', 'audit-report', 'audit-seal', 'audit-export', 'factory-scan', 'reviewer-trust', 'factory-stack', 'factory-allowlist', 'factory-docs', 'factory-lanes', 'factory-run', 'factory-demo', 'factory-sandbox', 'factory-outcomes', 'safe-merge') { Copy-Kit "scripts\$s.sh" "scripts\$s.sh" }
 if ($skipRust) {
   Write-Host "detected non-Rust stack ($otherStacks) and no Cargo.toml: skipping the Rust-only agents (rust-specialist, wasm-specialist) and rules (rust, wasm-core); pass --with-rust to install them"
   # scaffold .factory/stack.conf once, only if the stack script offers --init and you have none

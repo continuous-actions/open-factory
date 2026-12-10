@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tool-neutral headless runner: caps, plan approval, wall-clock timeout and a run record.
 # Usage: scripts/factory-run.sh (TASK_TEXT | - | --task-file FILE) --tool claude|codex|gemini|cursor [--max-turns N] [--max-budget-usd N]
-#          [--timeout-min N] [--plan-first] [--approve ID [--plan-sha SHA]] [--dry-run] [--allow-high] [--ignore-breaker] [--allow-cmd 'EXACT COMMAND']...
+#          [--timeout-min N] [--plan-first] [--approve ID [--plan-sha SHA]] [--dry-run] [--allow-high] [--ignore-breaker] [--allow-cmd 'EXACT COMMAND']... [--sandbox]
 #        scripts/factory-run.sh --usage-total [--since YYYY-MM-DD]   (read-only totals over .factory/runs/*.json)
 # See docs/factory-run.md. Task text is data: it goes to the tool on stdin from a file, never into a command line,
 # a shell string or an eval. Needs bash, git and jq (Bash 3.2 compatible). Never merges, never pushes to main.
@@ -40,7 +40,7 @@ priv_mkdir() {
 }
 num_gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0>b+0)}'; }
 
-DASHDASH=0; TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""; ALLOW_CMDS=(); USAGE_TOTAL=0; SINCE=""; IGNORE_BREAKER=0
+DASHDASH=0; TASK_ARG=""; TOOL=""; TURNS=""; USD=""; MIN=""; PLAN_FIRST=0; APPROVE=""; DRY=0; HIGH=0; HAVE_TASK=0; TASK_FILE=""; PLAN_SHA=""; ALLOW_CMDS=(); USAGE_TOTAL=0; SINCE=""; IGNORE_BREAKER=0; SANDBOX=0; [ "${OPEN_FACTORY_SANDBOX:-}" != 1 ] || SANDBOX=1
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0;;
@@ -58,6 +58,7 @@ while [ $# -gt 0 ]; do
     --since) [ $# -ge 2 ] || die "--since needs a date YYYY-MM-DD"; SINCE=$2; shift 2;;
     --plan-first) PLAN_FIRST=1; shift;;
     --dry-run) DRY=1; shift;;
+    --sandbox) SANDBOX=1; shift;;
     --allow-high) HIGH=1; shift;;
     --ignore-breaker) IGNORE_BREAKER=1; shift;;
     --) DASHDASH=1; shift; if [ $# -gt 0 ] && [ "$HAVE_TASK" = 0 ]; then TASK_ARG=$1; HAVE_TASK=1; shift; fi; [ $# -eq 0 ] || die "unexpected extra arguments";;
@@ -422,6 +423,14 @@ quote() { local a o=""; for a in "$@"; do o="$o$(printf '%q' "$a") "; done; prin
   fi
 } > "$TMP/prompt.txt"
 
+SBX=""
+if [ "$SANDBOX" = 1 ]; then   # opt-in: only the agent tool runs inside the sandbox; the runner, its record and the audit log stay on the host
+  SBX="$(cd "$(dirname "$0")" && pwd)/factory-sandbox.sh"
+  [ -f "$SBX" ] || die "--sandbox needs scripts/factory-sandbox.sh beside the runner ($SBX not found)"
+  if [ "$DRY" = 0 ] && ! have bwrap && ! have docker; then die "--sandbox: no sandbox engine found: install bubblewrap (bwrap) or Docker, or run without --sandbox. See docs/sandbox.md"; fi
+  SBXARGS=(bash "$SBX" --net default --project "$ROOT")   # the model API needs the network
+  [ -z "${ANTHROPIC_API_KEY:-}" ] || SBXARGS+=(--env ANTHROPIC_API_KEY)   # name only; the value never reaches a command line
+fi
 if [ "$DRY" = 1 ]; then
   echo "factory-run dry run (nothing executed)"
   echo "run id:   $ID"
@@ -432,6 +441,10 @@ if [ "$DRY" = 1 ]; then
   else echo "stdin:    prompt file with the task as data (not shown, never in the command)"; fi
   echo "record:   .factory/runs/$ID.json"
   echo "command:  $(quote "${CMD[@]}")"
+  if [ "$SANDBOX" = 1 ]; then
+    echo "sandbox:  ON (opt-in, experimental, unverified against a live engine); the tool runs as: $(quote "${SBXARGS[@]}" -- "${CMD[@]}")"
+    { have bwrap || have docker; } || echo "          no engine (bwrap or docker) found: a real run would refuse"
+  fi
   if [ "$TOOL" = claude ]; then
     echo "allowed tools (claude --allowedTools):"
     printf '%s' "$tools" | tr ',' '\n' | sed 's/^/  /'
@@ -446,6 +459,7 @@ if [ "$TOOL" = cursor ]; then
   [ "$(wc -c < "$TMP/prompt.txt" | tr -d ' ')" -le 100000 ] || die "cursor takes the prompt as a command-line argument; this task is over 100000 bytes, shorten it or use another tool"
   RUNCMD[${#RUNCMD[@]}-1]=$(cat "$TMP/prompt.txt")
 fi
+[ "$SANDBOX" = 0 ] || RUNCMD=("${SBXARGS[@]}" -- "${RUNCMD[@]}")
 if [ "$TOOL" = cursor ]; then
   echo "factory-run: warning: cursor does not enforce the turn or spend caps and has no sandbox here: the run pass uses --force, which runs commands without asking; only the wall-clock timeout ($MIN min) applies. Use a container or VM" >&2
 elif [ "$ENFORCED" != true ]; then

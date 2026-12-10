@@ -1283,6 +1283,11 @@ R=$(newrepo nf); lc "$R" init "$T/nf.lanes" >"$T/out" 2>&1
 R=$(newrepo ii)
 expect_fail "init FILE inside the repo is refused" 'inside the repo' lc "$R" init lanes.md
 [ ! -e "$R/lanes.md" ] && ok "init wrote nothing inside the repo" || bad "init wrote inside repo"
+ln -s "$R" "$T/ii-link"
+expect_fail "init FILE reaching the repo through a symlink is refused" 'inside the repo' lc "$R" init "$T/ii-link/viasym.lanes"
+expect_fail "init FILE reaching the repo through .. is refused" 'inside the repo' lc "$R" init "$T/../$(basename "$T")/ii/viadots.lanes"
+[ ! -e "$R/viasym.lanes" ] && [ ! -e "$R/viadots.lanes" ] && ok "init wrote nothing through symlink or .." || bad "init wrote via symlink/.."
+grep -q 'Omit FILE (default ' "$T/out" && ok "init refusal suggests the default outside path" || bad "init refusal hint" "$(cat "$T/out")"
 echo '/ign.lanes' > "$R/.git/info/exclude"
 expect_ok "init into an ignored path inside the repo is allowed" lc "$R" init ign.lanes
 expect_ok "init next-step line shows plan and start" lc "$R" init "$T/ii2.lanes"

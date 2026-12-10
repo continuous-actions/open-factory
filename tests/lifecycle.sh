@@ -255,4 +255,15 @@ chk "uninstall works again once the merge is aborted" '[ "$rc" = 0 ] && [ ! -f "
 # a plain directory (not a git repo) is not blocked
 d="$tmp/nogit"; mkdir -p "$d"; inst --tool claude "$d" >/dev/null 2>&1; out=$(inst --uninstall "$d" 2>&1)
 chk "uninstall in a non-git directory is not blocked" '[ ! -f "$d/AGENTS.md" ]'
+# 20. install --commit, uninstall, install again: git is clean at the end, and uninstall restores the original .gitignore bytes
+for variant in plain nonl crlf; do
+  d="$tmp/re-$variant"; mkdir -p "$d"; git -C "$d" init -q -b main; git -C "$d" config user.email t@t; git -C "$d" config user.name t
+  echo x > "$d/a.txt"
+  case $variant in nonl) printf 'target' > "$d/.gitignore";; crlf) printf 'a\r\nb' > "$d/.gitignore";; *) printf 'target\n' > "$d/.gitignore";; esac
+  git -C "$d" add -A; git -C "$d" commit -qm base; cp "$d/.gitignore" "$tmp/gi-$variant"
+  inst --tool claude "$d" >/dev/null 2>&1; inst --uninstall "$d" >/dev/null 2>&1
+  chk "reinstall ($variant): uninstall restores .gitignore byte-for-byte" 'cmp -s "$tmp/gi-$variant" "$d/.gitignore"'
+  inst --tool claude --commit "$d" >/dev/null 2>&1; inst --uninstall "$d" >/dev/null 2>&1; inst --tool claude "$d" >/dev/null 2>&1
+  chk "reinstall ($variant): git status is clean after install --commit, uninstall, install" '[ -z "$(git -C "$d" status --porcelain)" ]'
+done
 exit $fail

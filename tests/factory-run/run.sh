@@ -684,5 +684,32 @@ newrepo; echo "FILE BODY" > "$T/tfile2.md"
 ( cd "$T/repo" && bash "$SCRIPT" --dry-run --tool claude -- ../tfile2.md >/dev/null 2>&1 ); rc=$?; [ $rc = 0 ]; check $? "a task after -- that names a file is accepted as text"
 out=$( cd "$T/repo" && bash "$SCRIPT" --tool claude ../tfile2.md 2>&1 ); [ $? != 0 ] && echo "$out" | grep -q 'existing file'; check $? "the file-argument refusal still applies without --"
 
+# --- --sandbox (opt-in): wraps only the agent invocation with factory-sandbox.sh; refuses clearly when there is no engine
+newrepo
+out=$(run "do the thing" --tool claude --dry-run 2>&1); echo "$out" | grep -q '^sandbox:'; [ $? != 0 ]; check $? "sandbox is off by default (no sandbox line in a dry run)"
+out=$(run "do the thing" --tool claude --dry-run --sandbox 2>&1); rc=$?
+[ $rc = 0 ] && echo "$out" | grep -q '^sandbox:  ON' && echo "$out" | grep -q 'factory-sandbox.sh --net default --project .* -- claude -p'; check $? "dry-run --sandbox prints the wrapped command"
+out=$(OPEN_FACTORY_SANDBOX=1 run "do the thing" --tool claude --dry-run 2>&1); echo "$out" | grep -q '^sandbox:  ON'; check $? "OPEN_FACTORY_SANDBOX=1 enables the sandbox"
+out=$(ANTHROPIC_API_KEY=sk-secret-value run "do the thing" --tool claude --dry-run --sandbox 2>&1); echo "$out" | grep -q -- '--env ANTHROPIC_API_KEY' && ! echo "$out" | grep -q sk-secret-value; check $? "the API key is passed by name, never its value"
+# no engine: a real run refuses before creating a record or calling the tool
+mkdir -p "$T/noeng"; for f in /usr/bin/* /bin/*; do b=${f##*/}; case $b in bwrap|docker|claude) ;; *) ln -sf "$f" "$T/noeng/$b" 2>/dev/null;; esac; done
+ln -sf "$T/bin/claude" "$T/noeng/claude"
+out=$( cd "$T/repo" && PATH="$T/noeng" bash "$SCRIPT" "do it" --tool claude --sandbox 2>&1 ); rc=$?
+[ $rc = 2 ] && echo "$out" | grep -q 'no sandbox engine found' && [ ! -e "$T/claude.calls" ] && [ -z "$(ls "$T/repo/.factory/runs" 2>/dev/null)" ]; check $? "--sandbox with no engine refuses clearly and runs nothing"
+# stub engine: a fake bwrap on PATH; the sandbox script must run the tool through it, prompt on stdin
+newrepo
+cat > "$T/bin/bwrap" <<BW
+#!/usr/bin/env bash
+# the sandbox script clears the environment, so the stub dir is baked in
+export STUB_DIR=$T
+printf '%s\\n' "\$@" > "$T/bwrap.argv"
+while [ \$# -gt 0 ] && [ "\$1" != claude ]; do shift; done
+exec "\$@"
+BW
+chmod +x "$T/bin/bwrap"
+out=$(run "sandboxed task" --tool claude --sandbox 2>&1); rc=$?
+[ -s "$T/bwrap.argv" ] && grep -q 'sandboxed task' "$T/claude.stdin" 2>/dev/null ; check $? "--sandbox runs the tool through the engine with the prompt on stdin (stub bwrap, rc=$rc)"
+rm -f "$T/bin/bwrap"
+
 [ "$fail" = 0 ] && echo "factory-run tests passed" || echo "factory-run tests FAILED"
 exit "$fail"

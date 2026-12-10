@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Install the Open Factory kit into a target project.
-# Usage: ./install.sh [--tool claude,codex,cursor,gemini,copilot|all|auto] [--workflow] [--with-rust] [--uninstall] [target-dir]
+# Usage: ./install.sh [--tool claude,codex,cursor,gemini,copilot|all|auto] [--workflow] [--with-rust] [--uninstall] [--commit] [target-dir]
 # Never overwrites your edits: a file that differs from the kit is kept and the kit's version is written beside it as *.factory-new.
 # A manifest (.open-factory/manifest.json) records what was installed, so re-running updates files you have not touched
-# and --uninstall removes only unmodified kit files. --workflow also installs the opt-in issue-to-PR workflow (needs secrets).
+# and --uninstall removes only unmodified kit files. --commit runs the printed git add/commit itself (refuses if you have other staged changes). --workflow also installs the opt-in issue-to-PR workflow (needs secrets).
 set -euo pipefail
 src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-tools=auto; dst=.; verbose=0; uninstall=0; workflow=0; with_rust=0
+tools=auto; dst=.; verbose=0; uninstall=0; workflow=0; with_rust=0; do_commit=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tool) tools="${2:?--tool needs a value}"; shift 2;;
@@ -15,13 +15,37 @@ while [ $# -gt 0 ]; do
     --workflow) workflow=1; shift;;
     -v|--verbose) verbose=1; shift;;
     --with-rust) with_rust=1; shift;;
-    -h|--help) sed -n 2,6p "$0"; exit 0;;
+    --commit) do_commit=1; shift;;
+    -h|--help) sed -n 2,7p "$0"; exit 0;;
     -*) echo "unknown option: $1" >&2; exit 1;;
     *) dst="$1"; shift;;
   esac
 done
 dst="$(cd "$dst" && pwd)"
 [ "$src" = "$dst" ] && { echo "Target is the kit itself; pass a project directory." >&2; exit 1; }
+if [ "$do_commit" = 1 ]; then
+  [ "$uninstall" = 0 ] || { echo "--commit cannot be combined with --uninstall." >&2; exit 1; }
+  # the user's own GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE must not redirect the commit to another repository
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+  if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
+    # the commit is only safe when the target IS the repository root (otherwise paths are relative to another tree)
+    _top=$(git -C "$dst" rev-parse --show-toplevel 2>/dev/null) || _top=""
+    if [ -z "$_top" ] || [ "$(cd "$_top" 2>/dev/null && pwd -P)" != "$(cd "$dst" && pwd -P)" ]; then
+      echo "--commit refused: $dst is not the top level of its git repository (${_top:-unknown}). Run it on the repository root, or commit by hand." >&2; exit 1
+    fi
+    # refuse before installing anything: the commit must contain only the kit
+    if [ -n "$(git -C "$dst" diff --cached --name-only 2>/dev/null)" ]; then
+      echo "--commit refused: you already have staged changes in $dst. Commit or unstage them (git restore --staged .), then re-run." >&2; exit 1
+    fi
+    # ignore files the user already has local changes in (or untracked) are never staged by --commit: that would commit their own edits
+    pre_dirty=""
+    for _f in .gitignore .eslintignore .prettierignore; do
+      if [ -e "$dst/$_f" ] && [ -n "$(git -C "$dst" status --porcelain -- "$_f" 2>/dev/null)" ]; then pre_dirty="$pre_dirty $_f"; fi
+    done
+  else
+    echo "--commit: $dst is not a git repository; installing without committing." >&2; do_commit=0
+  fi
+fi
 
 manifest=.open-factory/manifest.json
 old_manifest="$dst/$manifest"
@@ -695,6 +719,9 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   rm -f "$inst_log.paths" "$inst_log.top" "$inst_log.top2" "$inst_log.chk" "$inst_log.ign"
   set +f
   excl="$(printf '%q' ':(exclude)*.factory-new') $(printf '%q' ':(exclude)*.factory-backup') $(printf '%q' ':(exclude,glob)**/.env') $(printf '%q' ':(exclude,glob)**/.env.*') $(printf '%q' ':(exclude).claude/settings.local.json') $(printf '%q' ':(exclude).open-factory/audit') $(printf '%q' ':(exclude).open-factory/trust') $(printf '%q' ':(exclude).open-factory/scan') $(printf '%q' ':(exclude).open-factory/audit.enabled')"
+  # the plain `git add` names no hidden path, so it only needs the generic excludes: an exclude pathspec that points INTO an ignored folder
+  # (.claude/settings.local.json under a `.*` rule) makes git refuse the whole command ("paths are ignored")
+  excl_plain="$(printf '%q' ':(exclude)*.factory-new') $(printf '%q' ':(exclude)*.factory-backup') $(printf '%q' ':(exclude,glob)**/.env') $(printf '%q' ':(exclude,glob)**/.env.*')"
   if [ -n "$force_list" ]; then echo "WARNING: your .gitignore hides kit files, so a plain 'git add' skips or refuses them; the commands below use 'git add -f' for those exact files only (never whole folders)."; fi
   echo ""
   echo "+----------------------------------------------------------------------+"
@@ -705,9 +732,50 @@ if git -C "$dst" rev-parse --git-dir >/dev/null 2>&1; then
   else
     echo "  cd $(printf '%q' "$dst")"
     echo "  git add -f --$force_list $excl"
-    if [ -n "$plain_list" ]; then echo "  git add --$plain_list $excl"; fi
+    if [ -n "$plain_list" ]; then echo "  git add --$plain_list $excl_plain"; fi
     echo "  git commit -m 'Add Open Factory'"
     echo "  git show --stat --format=%s HEAD   # check AGENTS.md and the kit folders are in the commit"
+  fi
+  if [ "$do_commit" = 1 ]; then
+    echo ""; echo "--commit: staging the kit's exact files (never whole folders)."
+    # exact paths only: manifest files and links, the manifest itself, and ignore files the installer edited (and the user had not touched)
+    exact_f=$(mktemp "${TMPDIR:-/tmp}/factory-commit.XXXXXX") || { echo "--commit: mktemp failed; the kit is installed, nothing was staged." >&2; exit 1; }
+    set -f
+    { manifest_files | cut -d' ' -f1; manifest_links | sed 's/:[a-z]*$//'
+      echo .open-factory/manifest.json; echo .open-factory/risk-tiers.conf; echo .factory/stack.conf
+      for _f in .gitignore:$gi_edited .eslintignore:$el_edited .prettierignore:$pr_edited; do
+        if [ "${_f#*:}" = 1 ]; then case " $pre_dirty " in *" ${_f%%:*} "*) echo "--commit: ${_f%%:*} had your own uncommitted changes, so it is not staged; stage it yourself." >&2;; *) echo "${_f%%:*}";; esac; fi
+      done
+    } 2>/dev/null | while IFS= read -r p; do
+      [ -n "$p" ] && { valid_rel "$p" || case "$p" in .open-factory/manifest.json|.open-factory/risk-tiers.conf|.factory/stack.conf|.gitignore|.eslintignore|.prettierignore) true;; *) false;; esac; } || continue
+      case "$p" in *.factory-new|*.factory-backup|.open-factory/audit.enabled|.open-factory/audit/*|.open-factory/trust/*|.open-factory/scan/*|.claude/settings.local.json|.env|.env.*|*/.env|*/.env.*) continue;; esac
+      if [ -e "$dst/$p" ] || [ -L "$dst/$p" ]; then [ -d "$dst/$p" ] && [ ! -L "$dst/$p" ] || printf '%s\n' "$p"; fi
+    done | LC_ALL=C sort -u > "$exact_f"
+    set +f
+    gitq() { git --no-pager --literal-pathspecs -c core.quotepath=off -c core.fsmonitor=false -C "$dst" "$@"; }
+    git --no-pager -c core.fsmonitor=false -C "$dst" check-ignore --no-index --stdin < "$exact_f" > "$exact_f.ign" 2>/dev/null || true
+    commit_rc=0; stage_msg=""
+    while IFS= read -r p; do
+      if grep -qxF -- "$p" "$exact_f.ign" 2>/dev/null; then gitq add -f -- "$p" || { commit_rc=1; break; }
+      else gitq add -- "$p" || { commit_rc=1; break; }; fi
+    done < "$exact_f"
+    if [ "$commit_rc" = 0 ]; then
+      # nothing may be staged beyond the expected list
+      gitq diff --cached --name-only --no-renames | LC_ALL=C sort -u > "$exact_f.cached"
+      extra=$(LC_ALL=C comm -13 "$exact_f" "$exact_f.cached")
+      if [ -n "$extra" ]; then
+        gitq reset -q >/dev/null 2>&1
+        echo "--commit ABORTED: unexpected paths were staged, so the index was reset and nothing was committed:" >&2; printf '%s\n' "$extra" | sed 's/^/  /' >&2
+        rm -f "$exact_f" "$exact_f.ign" "$exact_f.cached"; exit 1
+      fi
+      if [ ! -s "$exact_f.cached" ]; then echo "--commit: the kit is already committed; nothing new to commit."; commit_rc=2
+      else gitq commit -q -m 'Add Open Factory kit' || commit_rc=1; fi
+    fi
+    rm -f "$exact_f" "$exact_f.ign" "$exact_f.cached"
+    if [ "$commit_rc" = 0 ]; then echo "Committed:"; gitq show --stat --format='%h %s' HEAD | sed 's/^/  /'
+    elif [ "$commit_rc" = 1 ]; then
+      gitq reset -q >/dev/null 2>&1
+      echo "--commit FAILED (is user.name/user.email set, or did a commit hook or the secret guard refuse?). The kit is installed; the kit files were staged and have now been unstaged again (git reset). Run the commands above by hand." >&2; exit 1; fi
   fi
   echo "  Why default branch: lanes, the headless runner and CI read scripts/factory-allowlist.sh from there."
   if [ -e "$dst/.factory/stack.conf" ]; then echo "  Land .factory/stack.conf on the default branch too, BEFORE starting lanes: it is a guard path, so later edits to it make a branch T3 (human review). First 5 minutes: docs/first-run.md in the kit."; fi

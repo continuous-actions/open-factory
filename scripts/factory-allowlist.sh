@@ -48,7 +48,7 @@ OUT=()
 emit() { local e; for e in ${OUT[@]+"${OUT[@]}"}; do [ "$e" = "$1" ] && return 0; done; OUT[${#OUT[@]}]=$1; }
 
 # the built-in go-fmt command exactly as factory-stack.sh lists it
-GOFMT='out=$(gofmt -l .) || exit 1; [ -z "$out" ] || { printf "%s\n" "$out"; echo "gofmt: files above are not formatted" >&2; exit 1; }'
+GOFMT='l=$(mktemp) || exit 1; f=$(mktemp) || exit 1; trap "rm -f $l $f" EXIT; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -z --cached --others --exclude-standard -- "*.go" > "$l" || exit 1; else find . \( -name .factory -o -name .git -o -name vendor \) -prune -o -type f -name "*.go" -print0 > "$l" || exit 1; fi; : > "$f"; while IFS= read -r -d "" p; do case "$p" in .factory/*|./.factory/*) continue;; esac; if [ -f "$p" ]; then printf "%s\0" "$p" >> "$f"; fi; done < "$l"; out=""; if [ -s "$f" ]; then out=$(xargs -0 gofmt -l -- < "$f") || exit 1; fi; [ -z "$out" ] || { printf "%s\n" "$out"; echo "gofmt: files above are not formatted" >&2; exit 1; }'
 
 okdir() {
   case "$1" in ''|/*|-*|*..*|*[!A-Za-z0-9._/-]*) return 1;; esac

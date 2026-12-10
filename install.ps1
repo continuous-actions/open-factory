@@ -28,6 +28,7 @@ $ErrorActionPreference = 'Stop'
 $showFiles = ($PSBoundParameters.ContainsKey('Verbose') -and [bool]$PSBoundParameters['Verbose'])
 
 $gnu = @()
+$commitNote = $false
 if ($Target -like '-*') { $gnu += $Target; $Target = '.' }
 $gnu += @($Rest | Where-Object { $_ })
 for ($gi = 0; $gi -lt $gnu.Count; $gi++) {
@@ -39,12 +40,14 @@ for ($gi = 0; $gi -lt $gnu.Count; $gi++) {
   elseif ($a -ceq '--uninstall') { $Uninstall = [switch]$true }
   elseif ($a -ceq '--workflow') { $Workflow = [switch]$true }
   elseif ($a -ceq '--with-rust') { $WithRust = [switch]$true }
+  elseif ($a -ceq '--commit') { $commitNote = $true }
   elseif ($a -ceq '-v' -or $a -ceq '--verbose') { $showFiles = $true }
   elseif ($a -ceq '-h' -or $a -ceq '--help') { Get-Help $PSCommandPath -Full; exit 0 }
   elseif ($a.StartsWith('-')) { [Console]::Error.WriteLine("unknown option: $a"); exit 1 }
   else { $Target = $a }
 }
 
+if ($commitNote) { [Console]::Error.WriteLine('note: --commit is install.sh only (not ported); run the git add/commit commands printed at the end yourself.') }
 $src = $PSScriptRoot
 if (-not (Test-Path -LiteralPath $Target -PathType Container)) { [Console]::Error.WriteLine("error: target directory not found: $Target"); exit 1 }
 $dst = (Resolve-Path -LiteralPath $Target).ProviderPath

@@ -61,6 +61,8 @@
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
+> **See it run before you trust it:** [docs/demo.md](docs/demo.md) is a recorded run of `scripts/factory-demo.sh`. It drives the installed hooks, gate, risk tier and audit log with a **scripted stub, not a model**, so it proves the plumbing (a real hook blocks `cat .env`, the gate goes red then green, the audit chain verifies) and says nothing about how well an agent codes. No end-to-end run with a live model is recorded in this repo yet.
+
 You give direction. Open Factory's agents investigate the repo, delegate to specialists, implement, run the checks, get an independent review and hand back a report that says what was verified and what was not. It asks you only about ambiguous product behavior, scope growth, destructive or external actions, and consequential architecture choices.
 
 Why another kit? Most agent frameworks ask you to adopt a runtime, a methodology or a service. Open Factory is a small set of plain files you can read in an afternoon. See the [comparison](docs/comparison.md) with BMAD-METHOD, Spec Kit, claude-code-action, Ruflo, Agent Canvas (formerly OpenHands), Claude Code Review and Cline Kanban.
@@ -220,6 +222,7 @@ Pick **one** of the two options (using both makes the hooks fire twice), then co
    ```
 2. Read the short summary it prints. `--verbose` lists every file and shows the notes it hides by default (`.gitignore` lines added, linter and test-runner excludes, guard details).
 3. Run the commands in the boxed NEXT STEP at the end: commit the kit on your **default branch**, then push. If your `.gitignore` ignores dotfiles (`.*`), the box uses `git add -f` for the exact kit files that rule hides (never whole folders, so an ignored `.gemini/.env` or `.cursor/mcp.json` is not swept in) and says so. `install.sh` does this; `install.ps1` ports the exact-file force-add but is untested on PowerShell here.
+   Optional: add `--commit` to `install.sh` and it runs those commands for you (git repos only; it refuses if you already have staged changes, uses the same exact-file `git add -f` for ignored kit files, never force-adds secrets, commits as `Add Open Factory kit` and prints the commit stat). `install.ps1` does not have `--commit`.
 4. Follow [docs/first-run.md](docs/first-run.md) (first 5 minutes: check the gate, add your first test command).
 
 What to know:

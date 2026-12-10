@@ -104,7 +104,7 @@ parse_manifest() {
     line=${line%$'\r'}
     case $line in ''|'#'*) continue ;; esac
     case $line in *[![:space:]]*) ;; *) continue ;; esac
-    case $line in *:*) ;; *) die "$file:$lineno: expected 'lane-name: globs'" ;; esac
+    case $line in *:*) ;; *) die "$file:$lineno: expected 'lane-name: globs' (one lane per line, for example 'api: src/api/**'); run 'lanes init' (bash scripts/factory-lanes.sh init) to write a template manifest" ;; esac
     name=${line%%:*}; rest=${line#*:}
     name=${name#"${name%%[![:space:]]*}"}; name=${name%"${name##*[![:space:]]}"}
     case $name in
@@ -118,11 +118,11 @@ parse_manifest() {
         done
         case $rest in /*) ;; *) rest="$(dirname "$file")/$rest" ;; esac
         TASKL+=("$name"); TASKP+=("$rest"); TASKLN+=("$lineno"); continue ;;
-      *.*) die "$file:$lineno: unknown key '$name' (a line is 'lane-name: globs' or 'lane-name.task: path'; check the spelling)" ;;
+      *.*) die "$file:$lineno: unknown key '$name' (a line is 'lane-name: globs' or 'lane-name.task: path'; check the spelling; run 'lanes init' (bash scripts/factory-lanes.sh init) for a template manifest)" ;;
     esac
     case $name in ''|-*|*[!a-z0-9-]*) die "$file:$lineno: invalid lane name '$name' (use [a-z0-9-]+, not starting with -)" ;; base) die "$file:$lineno: lane name 'base' is reserved" ;; esac
     for i in ${LANES[@]+"${LANES[@]}"}; do
-      [ "$i" = "$name" ] && die "$file:$lineno: duplicate lane '$name'"
+      [ "$i" = "$name" ] && die "$file:$lineno: duplicate lane '$name' (each lane is one 'name: glob glob' line; give each lane a unique name, or run 'lanes init' (bash scripts/factory-lanes.sh init) to write a template manifest)"
     done
     globs=""; n=0
     for g in $rest; do
@@ -794,7 +794,7 @@ cmd_check() {
   sync_lanes
   check_lanes "$(check_target)" "${SEL[@]}" || { migration_warning "${LANES[@]}"; exit 1; }
   migration_warning "${LANES[@]}"
-  echo "check OK (light check: ownership and conflicts only; merge and publish run the full gate, including each lane's own test and lint checks, and can still refuse)"
+  echo "check OK (ownership/scope check only (does not compile or test); run merge for the full gate, which includes each lane's own test and lint checks and can still refuse)"
 }
 
 # ---- merge gate: factory-check.sh in a fresh tree of the lane's commit, risk-tier.sh from HEAD ----
@@ -1110,19 +1110,21 @@ default_branch_ref() { # prints refs/heads/<default> when one exists locally
 }
 
 cmd_merge() {
-  local into=0 a args=() accept=() ready=() readysha=() run lane br chk mo files base cur target tref ttip plan refused="" hit i sha itip ex now
+  local into=0 finish=0 dref dbr a args=() accept=() ready=() readysha=() run lane br chk mo files base cur target tref ttip plan refused="" hit i sha itip ex now
   NOCHECKS=0
   while [ $# -gt 0 ]; do
     case $1 in
       --no-checks) NOCHECKS=1; shift ;;
       --into-default) into=1; shift ;;
+      --finish) finish=1; shift ;;
       --accept-t3) [ $# -ge 2 ] || die "--accept-t3 needs a lane name"; accept+=("$2"); shift 2 ;;
       --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
       --no-derive) NODERIVE=1; shift ;;
-      -*) die "usage: merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...]" ;;
+      -*) die "usage: merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [--finish] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done
+  [ "$finish" -eq 0 ] || [ "$into" -eq 0 ] || die "--finish cannot be combined with --into-default (it fast-forwards the default branch to the integration branch)"
   need_main_worktree; load_order
   take_run_lock merge
   state_verify merge
@@ -1255,7 +1257,27 @@ cmd_merge() {
     exit 1
   fi
   echo "merge OK on $target"
-  [ "$into" -eq 1 ] || echo "next: run the full suite and an independent review on $target, then open a PR from it (nothing was pushed)"
+  if [ "$into" -eq 0 ]; then
+    dref=$(default_branch_ref) || dref=""; dbr=${dref#refs/heads/}
+    if [ "$finish" -eq 1 ]; then
+      [ -n "$dbr" ] || die "--finish: cannot find the default branch (no local main, master or origin/HEAD branch); $target is kept"
+      ob=$(state_get origbranch); [ -n "$ob" ] || ob=$cur
+      [ "$ob" = "$dbr" ] || die "--finish: this run started on branch '${ob:-?}', not the default branch $dbr; refusing to fast-forward $dbr. $target is kept; open a PR from it or merge it by hand"
+      g merge-base --is-ancestor "$dref" "$target" || die "--finish: $dbr is not an ancestor of $target (the default branch moved); not fast-forwarding. $target is kept; rebase or merge $dbr into it, then run: git checkout $dbr && git merge --ff-only $target && bash scripts/factory-lanes.sh clean"
+      g checkout -q "$dbr" || die "--finish: cannot check out $dbr; $target is kept"
+      g merge --ff-only -q "$target" || die "--finish: fast-forward of $dbr to $target failed; $target is kept"
+      echo "finished: fast-forwarded $dbr to $target (nothing was pushed)"
+      # release the run lock so clean can take it; clean then removes the lanes and the run state
+      [ -z "$RUNLOCK" ] || { rm -f "$RUNLOCK/pid"; rmdir "$RUNLOCK" 2>/dev/null; RUNLOCK=""; }
+      cmd_clean
+      return 0
+    fi
+    echo "next: run the full suite and an independent review on $target, then open a PR from it (nothing was pushed). To finish locally instead, run exactly:"
+    echo "  git checkout ${dbr:-<default-branch>}"
+    echo "  git merge --ff-only $target"
+    echo "  bash scripts/factory-lanes.sh clean"
+    echo "(or pass --finish to merge to do these three steps; it fast-forwards only when ${dbr:-the default branch} is an ancestor of $target)"
+  fi
   [ -z "$CHECKOUT_NOTE" ] || echo "$CHECKOUT_NOTE"
 }
 
@@ -2284,5 +2306,5 @@ case $cmd in
   check) cmd_check "$@" ;;
   merge) cmd_merge "$@" ;;
   clean) cmd_clean "$@" ;;
-  *) echo "usage: factory-lanes.sh init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] [--isolate=worktree|clone] FILE | run --tool claude|codex|gemini|cursor [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--no-derive] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [LANE...]  (the gate installs deps with the same derived setup as run unless --setup or --no-derive) | publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]" >&2; exit 2 ;;
+  *) echo "usage: factory-lanes.sh init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] [--isolate=worktree|clone] FILE | run --tool claude|codex|gemini|cursor [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--no-derive] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [--finish] [LANE...]  (the gate installs deps with the same derived setup as run unless --setup or --no-derive) | publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]" >&2; exit 2 ;;
 esac

@@ -9,4 +9,5 @@
 7. Because `.factory/stack.conf` is a guard path, edit it yourself, commit it straight to the default branch and push, before starting lanes or a feature branch. Editing it inside a feature branch turns that branch T3 and every later lane would inherit the review.
 8. Re-run `bash scripts/factory-stack.sh --list` and `bash scripts/factory-check.sh` to confirm the new check runs and passes.
 9. Start your tool in the project and ask for one small change ("add a test for X"). Read the report: it lists what was verified and what was not.
-10. Remove the kit any time with `./open-factory/install.sh --uninstall /path/to/project` (only unmodified kit files go).
+10. Remove the kit any time with `./open-factory/install.sh --uninstall /path/to/project` (only unmodified kit files go). It refuses while a merge, rebase or cherry-pick is in progress (finish or abort it first, or pass `--force`).
+11. To check an installed project without changing it, run `bash scripts/factory-demo.sh --project .` from its root: it lists the stack, runs the gate, grades the current diff and probes the installed secret guard with stub JSON. It makes no edits and no commits.

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Install the Open Factory kit into a target project.
-# Usage: ./install.sh [--tool claude,codex,cursor,gemini,copilot|all|auto] [--workflow] [--with-rust] [--uninstall] [--commit] [target-dir]
+# Usage: ./install.sh [--tool claude,codex,cursor,gemini,copilot|all|auto] [--workflow] [--with-rust] [--uninstall [--force]] [--commit] [target-dir]
 # Never overwrites your edits: a file that differs from the kit is kept and the kit's version is written beside it as *.factory-new.
 # A manifest (.open-factory/manifest.json) records what was installed, so re-running updates files you have not touched
 # and --uninstall removes only unmodified kit files. --commit runs the printed git add/commit itself (refuses if you have other staged changes). --workflow also installs the opt-in issue-to-PR workflow (needs secrets).
 set -euo pipefail
 src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-tools=auto; dst=.; verbose=0; uninstall=0; workflow=0; with_rust=0; do_commit=0
+tools=auto; dst=.; verbose=0; uninstall=0; workflow=0; with_rust=0; do_commit=0; force=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tool) tools="${2:?--tool needs a value}"; shift 2;;
@@ -16,6 +16,7 @@ while [ $# -gt 0 ]; do
     -v|--verbose) verbose=1; shift;;
     --with-rust) with_rust=1; shift;;
     --commit) do_commit=1; shift;;
+    --force) force=1; shift;;
     -h|--help) sed -n 2,7p "$0"; exit 0;;
     -*) echo "unknown option: $1" >&2; exit 1;;
     *) dst="$1"; shift;;
@@ -112,7 +113,7 @@ valid_rel() {
   case "$1" in
     AGENTS.md|CLAUDE.md|GEMINI.md|.agents/*|.claude/*|.codex/*|.cursor/*|.gemini/*|rules-src/*) ;;
     .github/instructions/*|.github/agents/*|.github/hooks/*|.github/workflows/factory.yml) ;;
-    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/factory-scan.sh|scripts/reviewer-trust.sh|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-outcomes.sh|scripts/safe-merge.sh) ;;
+    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/factory-scan.sh|scripts/reviewer-trust.sh|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-demo.sh|scripts/factory-outcomes.sh|scripts/safe-merge.sh) ;;
     *) return 1;;
   esac
   return 0
@@ -129,6 +130,18 @@ merged_without_backup() { # we merged the kit into your settings.json, but the b
   ! { [ -f "$dst/$settings_bk" ] && [ ! -L "$dst/$settings_bk" ] && safe_write "$settings_bk"; }
 }
 if [ "$uninstall" = 1 ]; then
+  # removing files and settings in the middle of a merge, rebase or cherry-pick would tangle with the conflict state
+  if [ "$force" != 1 ]; then
+    _gd=$(git -C "$dst" rev-parse --git-dir 2>/dev/null) || _gd=""
+    if [ -n "$_gd" ]; then
+      case "$_gd" in /*) ;; *) _gd="$dst/$_gd";; esac
+      for _m in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD; do
+        if [ -e "$_gd/$_m" ]; then
+          echo "refusing to uninstall: a merge, rebase or cherry-pick is in progress in $dst ($_m found in the git folder). Finish or abort it first, or re-run with --force." >&2; exit 1
+        fi
+      done
+    fi
+  fi
   [ -f "$old_manifest" ] || { echo "nothing to uninstall: $manifest not found in $dst (installed by an older installer? remove the kit files by hand)" >&2; exit 1; }
   safe_write "$manifest" && [ ! -L "$old_manifest" ] || { echo "refusing to uninstall: $manifest is, or sits inside, a symlink that leaves the target" >&2; exit 1; }
   removed=0; kept_any=0; keep_claude_hooks=0; keep_agent_hooks=0; gi_keep=""
@@ -450,7 +463,7 @@ safe_exec scripts/pr-guard-paths.sh
 copy scripts/factory-memory.py scripts/factory-memory.py   # lessons store CLI (the learn skill and understand-plan call it)
 for s in factory-insights factory-skills factory-trace-eval; do copy "scripts/$s.py" "scripts/$s.py"; done   # optional maintenance tools: mine run records, lint skills, behavioral trace checks
 copy scripts/factory-ui-capture.mjs scripts/factory-ui-capture.mjs   # headless-browser screenshots for the ui-review skill
-for s in risk-tier audit-report audit-seal audit-export factory-scan reviewer-trust factory-stack factory-allowlist factory-docs factory-lanes factory-run factory-outcomes safe-merge; do   # risk tiers (land-pr, audit-deliver); opt-in audit report and reviewer trust ledger
+for s in risk-tier audit-report audit-seal audit-export factory-scan reviewer-trust factory-stack factory-allowlist factory-docs factory-lanes factory-run factory-demo factory-outcomes safe-merge; do   # risk tiers (land-pr, audit-deliver); opt-in audit report and reviewer trust ledger
   copy "scripts/$s.sh" "scripts/$s.sh"; safe_exec "scripts/$s.sh"
 done
 

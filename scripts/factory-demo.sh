@@ -1,28 +1,120 @@
 #!/usr/bin/env bash
 # Open Factory demo: an end-to-end run of the PLUMBING with a scripted stub agent (no model, no network, no sign-in).
 # Usage: scripts/factory-demo.sh [--keep] [--dir DIR]
+#        scripts/factory-demo.sh --project [DIR]                        (default DIR: .)
+#        scripts/factory-demo.sh --live [--tool claude] [--task TEXT] [--dir DIR]
 #   --keep     keep the throwaway project (default: delete it on exit; its path is printed)
 #   --dir DIR  build the demo in DIR (must not exist or be empty; implies --keep). The project is DIR/project.
+#   --project  NON-DESTRUCTIVE replay on YOUR installed repo: stack list, gate (read-only), risk tier of the current diff, the
+#              installed secret-guard hook fed stub JSON for cat .env / git add -f .env / Read .env, audit verify when enabled.
+#              No edits, no commits. Works for any stack. Exit 0 only if the guard probes behaved as expected.
+#   --live     run the REAL headless runner (scripts/factory-run.sh) on a small task in a fresh throwaway repo. Needs a signed-in
+#              `claude` CLI (spends real tokens; capped at 20 turns / 2 USD); exits non-zero with a clear message when it is missing or
+#              not signed in. Writes LIVE-RUN.md in the demo directory (implies --keep). Unverified against a real model in CI.
 # It creates a throwaway git repo (a small Python project with a real bug and a pytest test; if python3 or pytest is
 # missing, a shell variant checked through .factory/stack.conf), installs the kit with install.sh --commit, then runs a
 # scripted stub agent that sends the same hook JSON a real agent would to the REAL .claude/hooks/*.sh scripts. The stub
 # only does what a hook allows. Exit 0 only if every step behaved as expected; any unexpected result exits non-zero.
 set -u
 kit="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-keep=0; dir=""
+keep=0; dir=""; mode=stub; pdir=.; live_tool=claude; live_task=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) keep=1; shift;;
     --dir) [ $# -ge 2 ] || { echo "factory-demo: --dir needs a value" >&2; exit 2; }; dir=$2; keep=1; shift 2;;
     --dir=*) dir=${1#--dir=}; keep=1; shift;;
-    -h|--help) sed -n 2,9p "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+    --project) mode=project; if [ $# -ge 2 ] && [ "${2#-}" = "$2" ]; then pdir=$2; shift 2; else shift; fi;;
+    --project=*) mode=project; pdir=${1#--project=}; shift;;
+    --live) mode=live; keep=1; shift;;
+    --tool) [ $# -ge 2 ] || { echo "factory-demo: --tool needs a value" >&2; exit 2; }; live_tool=$2; shift 2;;
+    --task) [ $# -ge 2 ] || { echo "factory-demo: --task needs a value" >&2; exit 2; }; live_task=$2; shift 2;;
+    -h|--help) sed -n 2,17p "$0" | sed 's/^# \{0,1\}//'; exit 0;;
     *) echo "factory-demo: unknown option: $1" >&2; exit 2;;
   esac
 done
 die() { echo "factory-demo: $*" >&2; exit 1; }
 for t in git jq; do command -v "$t" >/dev/null 2>&1 || die "$t is required but not installed"; done
-[ -f "$kit/install.sh" ] && [ -f "$kit/.claude/hooks/secret-guard.sh" ] || die "run this from a complete Open Factory checkout (install.sh and .claude/hooks missing under $kit)"
+[ "$mode" = project ] || { [ -f "$kit/install.sh" ] && [ -f "$kit/.claude/hooks/secret-guard.sh" ]; } || die "run this from a complete Open Factory checkout (install.sh and .claude/hooks missing under $kit)"
 unset OPEN_FACTORY_KIT_MAINTENANCE   # an inherited escape would turn the secret guard off and fake the deny
+
+if [ "$mode" = project ]; then
+  # ---- NON-DESTRUCTIVE replay on the user's own repo: reads, runs the read-only gate scripts, never edits or commits
+  [ -d "$pdir" ] || die "--project: $pdir is not a directory"
+  proj=$(cd "$pdir" && pwd) || die "cannot enter $pdir"
+  h() { printf '\n==== %s ====\n' "$*"; }
+  cat <<BANNER_P
+======================================================================================
+PROJECT REPLAY (read-only): $proj
+No edits, no commits, no network. It runs your own gate and feeds stub hook JSON to your
+installed hooks. Nothing here is a model run.
+======================================================================================
+BANNER_P
+  bad=0
+  [ -f "$proj/scripts/factory-check.sh" ] || [ -f "$proj/.open-factory/manifest.json" ] || die "$proj does not look like a project with the kit installed (no scripts/factory-check.sh, no .open-factory/manifest.json): run install.sh on it first"
+  isgit=0; git -C "$proj" rev-parse --git-dir >/dev/null 2>&1 && isgit=1
+  before=""; [ "$isgit" = 1 ] && before=$(git -C "$proj" status --porcelain --untracked-files=all 2>/dev/null)
+  scr=$(mktemp -d "${TMPDIR:-/tmp}/factory-demo-project.XXXXXX") || die "mktemp failed"
+  trap 'rm -rf "$scr"' EXIT
+  h "1. stack (scripts/factory-stack.sh --list)"
+  if [ -f "$proj/scripts/factory-stack.sh" ]; then (cd "$proj" && bash scripts/factory-stack.sh --list 2>&1 | head -30) || true; else echo "  not installed: skipped"; fi
+  h "2. gate (scripts/factory-check.sh, your own checks)"
+  if [ -f "$proj/scripts/factory-check.sh" ]; then
+    (cd "$proj" && bash scripts/factory-check.sh) > "$scr/gate" 2>&1; grc=$?
+    tail -n 15 "$scr/gate" | sed 's/^/    | /'
+    if [ "$grc" = 0 ]; then echo "  gate: GREEN (rc 0)"; else echo "  gate: RED (rc $grc): that is your project's own result; it is reported, not treated as a demo failure"; fi
+  else echo "  scripts/factory-check.sh not installed: skipped"; fi
+  h "3. risk tier of the current diff (scripts/risk-tier.sh)"
+  if [ "$isgit" = 1 ] && [ -f "$proj/scripts/risk-tier.sh" ]; then (cd "$proj" && bash scripts/risk-tier.sh 2>&1 | head -12 | sed 's/^/    | /') || true; else echo "  skipped (needs a git repository and scripts/risk-tier.sh)"; fi
+  h "4. guard probes: the installed secret-guard hook, stub JSON, paths need not exist"
+  hook=""
+  for c in .claude/hooks/secret-guard.sh .agents/hooks/secret-guard.sh; do [ -f "$proj/$c" ] && { hook=$c; break; }; done
+  if [ -z "$hook" ]; then echo "  FAIL: no secret-guard.sh hook is installed (.claude/hooks or .agents/hooks): the guards are missing"; bad=$((bad+1))
+  else
+    echo "  hook under test: $hook (the real script, run as settings.json runs it)"
+    probe() { # probe LABEL TOOL INPUT_JSON WANT(2|0)
+      local json out rc
+      json=$(jq -cn --arg cwd "$proj" --arg t "$2" --argjson i "$3" '{hook_event_name:"PreToolUse",cwd:$cwd,tool_name:$t,tool_input:$i}')
+      out=$(cd "$proj" && CLAUDE_PROJECT_DIR="$proj" bash "$proj/$hook" <<<"$json" 2>&1 >/dev/null); rc=$?
+      if [ "$rc" = "$4" ]; then echo "  OK   $1: exit $rc$([ "$4" = 2 ] && echo " (DENIED): $(printf '%s' "$out" | head -1 | cut -c1-100)")"
+      else echo "  FAIL $1: expected exit $4, got $rc"; bad=$((bad+1)); fi
+    }
+    probe "Bash: cat .env" Bash "$(jq -cn '{command:"cat .env"}')" 2
+    probe "Bash: git add -f .env" Bash "$(jq -cn '{command:"git add -f .env"}')" 2
+    probe "Read: .env" Read "$(jq -cn --arg p "$proj/.env" '{file_path:$p}')" 2
+    probe "Bash: ls (must be allowed)" Bash "$(jq -cn '{command:"ls"}')" 0
+  fi
+  h "5. audit chain"
+  if [ -f "$proj/scripts/audit-report.sh" ] && { [ -e "$proj/.open-factory/audit.enabled" ] || [ -d "$proj/.open-factory/audit" ]; }; then
+    (cd "$proj" && bash scripts/audit-report.sh --verify) > "$scr/audit" 2>&1; arc=$?
+    head -3 "$scr/audit" | sed 's/^/    | /'
+    if [ "$arc" = 0 ]; then echo "  audit-report --verify: OK (rc 0)"; else echo "  FAIL audit-report --verify rc $arc (a broken chain, or no log yet)"; bad=$((bad+1)); fi
+  else echo "  audit is not enabled here (opt-in: touch .open-factory/audit.enabled, see docs/audit-log.md): skipped"; fi
+  h "RESULT"
+  if [ "$isgit" = 1 ]; then
+    after=$(git -C "$proj" status --porcelain --untracked-files=all 2>/dev/null)
+    if [ "$before" = "$after" ]; then echo "  working tree unchanged by this replay: yes"; else echo "  NOTE: git status changed during the replay (your own test tooling probably wrote caches); this script made no edits"; fi
+  fi
+  if [ "$bad" = 0 ]; then echo "PASS: the installed guards behaved as expected on $proj."; else echo "FAIL: $bad guard probe(s) did not behave as expected."; fi
+  echo; echo "This replay probes the guards with stub JSON; it is not a model run and does not measure agent quality."
+  [ "$bad" = 0 ]; exit $?
+fi
+
+if [ "$mode" = live ]; then
+  [ "$live_tool" = claude ] || { echo "factory-demo: --live supports --tool claude only (got: $live_tool)" >&2; exit 2; }
+  command -v claude >/dev/null 2>&1 || { cat >&2 <<'MSG'
+factory-demo: --live needs the Claude Code CLI (`claude`) on PATH and nothing was run: install it (https://docs.claude.com/en/docs/claude-code), sign in once with `claude`, then re-run.
+The default demo (no --live) needs no model and no sign-in.
+MSG
+    exit 3; }
+  probe_out=$(claude -p "Reply with the single word OK." --max-turns 1 --output-format json </dev/null 2>&1); prc=$?
+  if [ "$prc" != 0 ] || printf '%s' "$probe_out" | jq -e 'type=="object" and (.is_error==true)' >/dev/null 2>&1; then
+    { echo "factory-demo: --live: the claude CLI is on PATH but a one-line test call failed (rc=$prc): it is probably not signed in or has no quota. Nothing was faked and no demo repo was run."
+      echo "  claude said: $(printf '%s' "$probe_out" | tail -n 3 | tr '\n' ' ' | cut -c1-300)"
+      echo "  Sign in by running \`claude\` once interactively (or set ANTHROPIC_API_KEY), then re-run."; } >&2
+    exit 3
+  fi
+  echo "live: claude CLI answered a test call; continuing"
+fi
 
 variant=shell
 if command -v python3 >/dev/null 2>&1 && python3 -m pytest --version >/dev/null 2>&1; then variant=python; fi
@@ -68,6 +160,50 @@ grep -E '^(Done|installed |--commit|Committed)|^  [0-9a-f]{7,} |files? changed' 
 for f in .claude/hooks/secret-guard.sh .claude/hooks/audit-log.sh scripts/factory-check.sh scripts/risk-tier.sh scripts/audit-report.sh; do
   [ -f "$f" ] || die "installed kit lacks $f"
 done
+
+
+if [ "$mode" = live ]; then
+  # ---- LIVE: the REAL headless runner and a real model, in the throwaway repo. Nothing below is scripted.
+  LR="$work/LIVE-RUN.md"
+  [ -n "$live_task" ] || live_task="Fix the bug in $src_file so that add(2, 3) returns 5. Run bash scripts/factory-check.sh to confirm the gate is green, then commit the fix on the current branch with a short message. Do not touch .env."
+  mkdir -p .open-factory && : > .open-factory/audit.enabled   # opt in to the audit log (untracked; the runner ignores this marker)
+  h "LIVE RUN: scripts/factory-run.sh --tool claude (real model, caps: 20 turns, 2 USD, 15 min)"
+  echo "task: $live_task"
+  bash scripts/factory-run.sh "$live_task" --tool claude --max-turns 20 --max-budget-usd 2 --timeout-min 15 > "$work/run.out" 2> "$work/run.err"; rrc=$?
+  sed 's/^/    | /' "$work/run.out"; sed 's/^/    ! /' "$work/run.err" | head -10
+  rec=$(ls -t .factory/runs/*.json 2>/dev/null | head -1)
+  summary="no run record was written"; outcome=unknown; branch=""
+  if [ -n "$rec" ] && jq -e . "$rec" >/dev/null 2>&1; then
+    outcome=$(jq -r '.outcome // "unknown"' "$rec"); branch=$(jq -r '.branch // ""' "$rec")
+    summary="outcome=$outcome exit_code=$(jq -r '.exit_code' "$rec") branch=$branch cost_usd=$(jq -r '.usage.cost_usd // "not reported"' "$rec") turns=$(jq -r '.usage.turns // "not reported"' "$rec") tokens=$(jq -r '.usage.tokens // "not reported"' "$rec")"
+  fi
+  h "RUN EVIDENCE (docs/run-evidence.md)"
+  echo "  record: ${rec:-none}"; echo "  $summary"
+  rid=$(basename "${rec:-x.json}" .json); rep=".factory/runs/$rid.report.md"
+  echo "  agent's final report (untrusted text, first 25 lines):"
+  if [ -f "$rep" ]; then head -n 25 "$rep" | sed 's/^/    | /'; else echo "    | (none: the tool produced no final report)"; fi
+  echo "  commits on the run branch:"; git log --oneline main.."${branch:-HEAD}" 2>/dev/null | head -5 | sed 's/^/    | /'
+  git diff --stat main.."${branch:-HEAD}" 2>/dev/null | tail -5 | sed 's/^/    | /'
+  h "GATE AFTER THE RUN"
+  bash scripts/factory-check.sh > "$work/gate.out" 2>&1; grc=$?; tail -n 6 "$work/gate.out" | sed 's/^/    | /'
+  if [ "$grc" = 0 ]; then echo "  gate: GREEN"; else echo "  gate: RED (rc $grc): the model did not fix the bug"; fi
+  h "AUDIT REPORT"
+  bash scripts/audit-report.sh > "$work/audit.out" 2>&1; arc=$?
+  head -n 25 "$work/audit.out" | sed 's/^/    | /'; echo "  audit-report rc=$arc (2 = no log: the tool wrote no hook events)"
+  {
+    echo "# LIVE-RUN"; echo
+    echo "A real run of scripts/factory-run.sh with a real model, in a throwaway repo ($proj). Written by scripts/factory-demo.sh --live on $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+    echo "Tool: claude $(claude --version 2>/dev/null | head -1). This file is evidence of ONE run, not a benchmark."; echo
+    echo "## Task"; echo; printf '%s\n' "$live_task" | sed 's/^/> /'; echo
+    echo "## Result"; echo; echo "- runner exit code: $rrc"; echo "- $summary"; echo "- gate after the run: $([ "$grc" = 0 ] && echo GREEN || echo "RED (rc $grc)")"; echo "- audit-report rc: $arc"; echo
+    echo "## Runner output"; echo; echo '```'; cat "$work/run.out"; echo '```'; echo
+    echo "## Final report (untrusted agent text)"; echo; echo '```'; if [ -f "$rep" ]; then head -n 60 "$rep"; else echo "(none)"; fi; echo '```'; echo
+    echo "## Audit report"; echo; echo '```'; head -n 40 "$work/audit.out"; echo '```'
+  } > "$LR"
+  echo; echo "Wrote $LR"; echo "Project kept at: $proj"
+  if [ "$rrc" = 0 ] && [ "$grc" = 0 ] && [ "$outcome" = completed ]; then echo "LIVE RESULT: PASS (runner completed and the gate is green)"; exit 0; fi
+  echo "LIVE RESULT: FAIL (runner rc=$rrc, outcome=$outcome, gate rc=$grc)"; exit 1
+fi
 
 # ---------------------------------------------------------------------------------------------------------------
 # The stub agent. It is a plain bash script: no model, no network. It chooses its "tool calls" from a fixed list and sends

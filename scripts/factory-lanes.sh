@@ -1920,6 +1920,12 @@ cmd_init() {
       *) out="$cwd0/$out" ;;
     esac ;;
   esac
+  if [ "$out" != - ]; then   # resolve symlinks and '..' in the parent directory, so a path that reaches the repo indirectly is caught before anything is written
+    _od=$(dirname "$out"); _top=$(cd "$TOP" && pwd -P)
+    if [ -d "$_od" ] && _odp=$(cd "$_od" && pwd -P); then
+      case $_odp in "$_top"|"$_top"/*) out="$TOP${_odp#"$_top"}/$(basename "$out")" ;; esac
+    fi
+  fi
   case $out in "$TOP"/*) g check-ignore -q -- "$out" 2>/dev/null || die "$out is inside the repo; start needs a clean main checkout and would refuse it. Omit FILE (default $(dirname "$TOP")/$(basename "$TOP").lanes), pass a path outside the repo, or '-' to print it" ;; esac
   if [ "$out" != - ] && { [ -e "$out" ] || [ -L "$out" ]; }; then die "$out already exists; init never overwrites (pass another FILE)"; fi
   # unit keys: top-level dirs, and members one level down (top/sub) for every dir that has 2+ of them

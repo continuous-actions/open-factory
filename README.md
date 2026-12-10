@@ -26,6 +26,22 @@
   </p>
 </div>
 
+## Quickstart in 5 commands
+
+From a clone of this repo, against your own project (git repo, `jq` installed; replace `/path/to/project`):
+
+```sh
+git clone https://github.com/continuous-actions/open-factory && ./open-factory/install.sh --commit --tool claude /path/to/project   # 1. install and commit the kit
+cd /path/to/project && bash scripts/factory-stack.sh --list     # 2. the verify commands the kit detected for your stack
+bash scripts/factory-check.sh                                   # 3. run the gate once (a red gate is your project's real state)
+bash scripts/factory-demo.sh --project .                        # 4. read-only replay of the guards, gate and risk tier on your repo
+bash scripts/factory-lanes.sh init && bash scripts/factory-lanes.sh plan "../$(basename "$PWD").lanes"   # 5. first lane manifest, then a dry plan
+```
+
+Commands 1 to 4 need no model and no sign-in. `--commit` refuses if you already have staged changes; `--tool claude` installs only Claude Code's files (use `codex`, `cursor`, `gemini` or `copilot` for your tool). Start an agent run with `bash scripts/factory-run.sh "your task" --tool claude`, ideally with `--sandbox` (opt-in, see below). Next: [docs/first-run.md](docs/first-run.md).
+
+**What protects you, honestly.** The hooks (secret guard, panic check, connector guard) are a **tripwire for honest mistakes**, not a security boundary: they match patterns in tool calls and shell indirection gets past them, and nothing stops a human `git add -f .env`. The boundary is the OS sandbox ([`scripts/factory-sandbox.sh`](docs/sandbox.md), experimental and not yet verified against a live bwrap or Docker engine here) plus the review gates (the independent reviewer, CI and your own merge). Run agents with no standing credentials and read [docs/security.md](docs/security.md) before unattended use.
+
 <details>
   <summary>Table of Contents</summary>
   <ol>
@@ -63,7 +79,7 @@
 
 > **See it run before you trust it:** [docs/demo.md](docs/demo.md) is a recorded run of `scripts/factory-demo.sh`. It drives the installed hooks, gate, risk tier and audit log with a **scripted stub, not a model**, so it proves the plumbing (a real hook blocks `cat .env`, the gate goes red then green, the audit chain verifies) and says nothing about how well an agent codes. No end-to-end run with a live model is recorded in this repo yet. Two more modes: `scripts/factory-demo.sh --project .` replays the guards, gate and risk tier read-only on your own installed repo, and `--live` runs the real headless runner with your signed-in `claude` (see [docs/demo.md](docs/demo.md)).
 
-> **Run the agent in a sandbox:** `scripts/factory-sandbox.sh [--net none|default] -- CMD...` runs any command (`claude`, `scripts/factory-run.sh`) in a bubblewrap or Docker sandbox: read-only root, only the project writable, no home, SSH/cloud credentials or docker socket mounted. See [docs/sandbox.md](docs/sandbox.md). Opt-in `OPEN_FACTORY_STRICT_SHELL=1` (or `.open-factory/strict-shell`) makes the secret guard also deny run-time-built shell targets (see [docs/security.md](docs/security.md)).
+> **Run the agent in a sandbox:** `scripts/factory-sandbox.sh [--net none|default] -- CMD...` runs any command (`claude`, `scripts/factory-run.sh`) in a bubblewrap or Docker sandbox: read-only root, only the project writable, no home, SSH/cloud credentials or docker socket mounted. See [docs/sandbox.md](docs/sandbox.md). Run the headless runner with its agent tool sandboxed via the opt-in `scripts/factory-run.sh "TASK" --tool claude --sandbox` (or `OPEN_FACTORY_SANDBOX=1`; off by default, needs bwrap or Docker, refuses without one; sign-in must come from `ANTHROPIC_API_KEY` because the sandbox has no home; the runner and audit log stay on the host and `.factory/runs` stays writable; see [docs/factory-run.md](docs/factory-run.md#sandbox-opt-in)). Opt-in `OPEN_FACTORY_STRICT_SHELL=1` (or `.open-factory/strict-shell`) makes the secret guard also deny run-time-built shell targets (see [docs/security.md](docs/security.md)).
 
 You give direction. Open Factory's agents investigate the repo, delegate to specialists, implement, run the checks, get an independent review and hand back a report that says what was verified and what was not. It asks you only about ambiguous product behavior, scope growth, destructive or external actions, and consequential architecture choices.
 
@@ -81,7 +97,7 @@ A software factory is a development setup that turns a request into verified, re
 </details>
 
 - **Then versus now.** The classic factories relied on human teams, reusable components and heavy process. Today's version replaces the stations with AI agents: one plans, specialists implement, others test and review.
-- **What a factory needs.** A contract the agents read (when to ask, what done means), specialist roles with limited tools, verification commands, independent review that does not trust the author, mechanical guards for rules that cannot have exceptions, and caps on turns and spend.
+- **What a factory needs.** A contract the agents read (when to ask, what done means), specialist roles with limited tools, verification commands, independent review that does not trust the author, mechanical guards (tripwires, backed by a sandbox and review) for rules that cannot have exceptions, and caps on turns and spend.
 
 ### How Open Factory fits
 
@@ -137,7 +153,7 @@ flowchart LR
 flowchart TB
     CAP["⏱️ Run is capped by turns and spend<br/>(you set this per run)"]:::you
     CAP --- W["🤖 Agent works"]:::lead
-    W --> G1["🚧 Guards block secrets and<br/>flag crash-prone code<br/>(enforced on Claude Code;<br/>other tools unverified live)"]:::check
+    W --> G1["🚧 Tripwire hooks catch secrets and<br/>flag crash-prone code<br/>(best effort)<br/>(enforced on Claude Code;<br/>other tools unverified live)"]:::check
     G1 --> G2["🧪 CI must pass<br/>(your repo setting)"]:::check
     G2 --> G3["🕵️ Independent review"]:::review
     G3 --> G4["🔐 Protected main branch<br/>(your repo setting)"]:::done
@@ -158,7 +174,7 @@ Open Factory packages these parts as files in your repo. CI, branch protection a
 | Stations | Skills in `.agents/skills/`: `understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `learn`, `address-review` (manual), `land-pr` (manual) |
 | Specialists | Eight subagents; Claude Code gets per-agent models, effort and tool limits; Gemini CLI and Copilot get tool lists, Cursor `readonly`; Codex gets effort only |
 | Quality gates | Independent read-only reviewers and a CI-gated, manual `land-pr` merge |
-| Guard rails | Hooks and deny rules for secrets, production panics and formatting (Claude Code; hook configs for Codex, Cursor, Gemini CLI and Copilot, unverified in live sessions) |
+| Guard rails | Best-effort hooks and deny rules (a tripwire, not a security boundary) for secrets, production panics and formatting (Claude Code; hook configs for Codex, Cursor, Gemini CLI and Copilot, unverified in live sessions) |
 | Limits | Per-agent turn limits in the kit; you add run caps (`--max-turns`, `--max-budget-usd`) and branch protection (see [unattended runs](docs/unattended.md)) |
 
 It follows Anthropic's [Claude Code best practices](https://code.claude.com/docs/en/best-practices): judgment goes in prose, only zero-exception rules become hooks.
@@ -236,7 +252,7 @@ What to know:
 - Non-Rust projects skip the Rust-only agents and rules (the summary names the manifest it found); `--with-rust` installs them.
 - Every install appends secret and local-data lines to `.gitignore` (`.env`, `.env.*`, `.open-factory/audit/`, `.factory/lanes/`, `.factory/runs/` and your stack's build folders) and never rewrites a `.gitignore` you have. Only the lines it added are recorded and removed by `--uninstall`. Details: [docs/quickstart.md](docs/quickstart.md).
 - Whole-repo linters: `.eslintignore` and `.prettierignore` get the kit paths when they apply (undone by `--uninstall`). For Apache RAT (`pom.xml`), eclint, flake8, ruff, lint-staged and pre-commit it prints the exact exclude to add (`--verbose`); your `pom.xml` is never edited.
-- Agent tool calls are secret-guarded (Claude Code natively; other tools via `.agents/hooks`, runtime unverified, see `adapters/README.md`); nothing blocks a human `git add -f .env && git commit`. `--uninstall` warns if it leaves an unignored `.env`.
+- Agent tool calls pass through a best-effort secret tripwire (Claude Code natively; other tools via `.agents/hooks`, runtime unverified, see `adapters/README.md`). It catches honest mistakes, not a determined agent, and nothing blocks a human `git add -f .env && git commit`. `--uninstall` warns if it leaves an unignored `.env`.
 
 **Option B: Claude Code plugin**
 ```

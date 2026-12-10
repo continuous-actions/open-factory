@@ -11,11 +11,14 @@
 #   --max-allow N    fail if the project holds more than N `factory:allow-panic` markers
 #   --require-checks exit 1 when no check actually ran, stack checks were skipped, or stack detection was incomplete (cap, skipped dirs, symlinked manifests) (default: print NOTHING CHECKED / WARNING and exit 0)
 #   --bootstrap      first install the root Node project's dependencies when node_modules is missing (lockfile respected; runs the packages' install scripts, so use it only on code you trust)
-#   --baseline-ref REF  (default off) when ONLY formatting/lint-style checks fail (names containing fmt, format, lint, ruff, prettier, eslint),
+#   --baseline-ref REF  (default off) when ONLY formatting/lint checks fail (the built-ins rust-fmt, node-lint, node-format-check, python-ruff, go-fmt, plus custom names opted in below),
 #                    re-run just those in a clean `git worktree` of REF (mktemp dir, hooks off, python/node env vars cleared, only node_modules linked,
 #                    removed afterwards, also on INT/TERM). If every one of them fails there too, the run is "pre-existing at REF": a loud WARNING
 #                    with the baseline's output and the resolved SHA, exit 0. Never excused: tests, panic-scan, max-allow, clippy/mypy/compile/type
 #                    checks, --require-checks, missing tools (rc 127), config/detection/stack-run errors; one non-excusable failure fails the run.
+#                    Custom check names are excusable only when REF's own .factory/stack.conf (the trusted base, never the working tree) lists them in a
+#                    `baseline-excusable=name1,name2` line; names containing test, panic, max-allow, require, clippy, vet, typecheck, mypy or compile
+#                    are rejected when that file is parsed. A check that does not exist at REF is reported as "not detected at REF" and fails as usual.
 #                    REF must resolve to one commit (an ambiguous tag/remote/branch name is rejected); the caller names it (trusted base such as
 #                    origin/main); nothing in the project can switch this on. --changed is re-run with the resolved base SHA.
 #   --install-hook   write .git/hooks/pre-commit that runs `--staged --quick` (never overwrites an existing hook)
@@ -45,7 +48,7 @@ while [ $# -gt 0 ]; do
       # shellcheck disable=SC2016  # the $(...) is meant to be literal in the generated hook
       printf '#!/usr/bin/env bash\ncd "$(git rev-parse --show-toplevel)"/%q && exec bash scripts/factory-check.sh --staged --quick\n' "${prefix:-.}" > "$hook"
       chmod +x "$hook"; echo "installed $hook"; exit 0;;
-    -h|--help) sed -n 2,19p "$0"; exit 0;;
+    -h|--help) sed -n 2,24p "$0"; exit 0;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac; shift
 done
@@ -245,13 +248,13 @@ excusable() { # exact allowlist of the builtin formatting/lint check names (sub-
   local b=${1%%:*}
   case "$b" in
     rust-fmt|node-lint|node-format-check|python-ruff|go-fmt) return 0;;
-  esac; return 1; }
+  esac
+  case ",$bexc," in *",$b,"*) return 0;; esac
+  return 1; }
+bexc=""   # custom names the REF's stack.conf opted in (filled below, once REF is resolved)
 if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]; then
-  bl=""; bw=""; bwt=""; blok=0; allx=1
-  [ -n "$fnames" ] || allx=0
-  for nmf in $(printf '%s' "$fnames" | tr ',' ' '); do excusable "$nmf" || allx=0; done
-  if [ "$allx" = 0 ]; then echo "factory-check: --baseline-ref: not every failed check is a formatting/lint check ($(printf '%s' "$fnames" | sed 's/,/, /g')); only those can be pre-existing noise; failing as usual" >&2
-  elif ! git rev-parse --git-dir >/dev/null 2>&1; then echo "factory-check: --baseline-ref needs a git repository; failing as usual" >&2
+  bl=""; bw=""; bwt=""; blok=0; allx=1; bgo=0; notdet=""
+  if ! git rev-parse --git-dir >/dev/null 2>&1; then echo "factory-check: --baseline-ref needs a git repository; failing as usual" >&2
   else
     # resolve REF to one commit: ambiguous names (matching more than one of tag/remote/branch) are rejected, remotes preferred over local branches
     rev=""; nm_=0
@@ -269,6 +272,18 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
     fi
     if [ -z "$rev" ]; then [ "$nm_" -gt 1 ] || echo "factory-check: --baseline-ref: cannot resolve $baseref; failing as usual" >&2
     else
+      # custom names are excusable only when REF's own stack.conf (the trusted base, never the working tree) lists them in baseline-excusable=
+      bexc=""; bsub=$(git rev-parse --show-prefix 2>/dev/null); bcf=$(mktemp "${TMPDIR:-/tmp}/factory-bexc.XXXXXX" 2>/dev/null) || bcf=""
+      if [ -n "$bcf" ] && [ -f "$here/factory-stack.sh" ] && git show "$rev:${bsub}.factory/stack.conf" > "$bcf" 2>/dev/null; then
+        bexc=$(bash "$here/factory-stack.sh" --print-baseline-excusable --config "$bcf" 2>&1) || { echo "factory-check: --baseline-ref: $baseref:${bsub}.factory/stack.conf is invalid: $bexc; failing as usual" >&2; bexc=""; allx=0; }
+      fi
+      [ -z "$bcf" ] || rm -f "$bcf"
+      [ -n "$fnames" ] || allx=0
+      for nmf in $(printf '%s' "$fnames" | tr ',' ' '); do excusable "$nmf" || allx=0; done
+      if [ "$allx" = 0 ]; then echo "factory-check: --baseline-ref: not every failed check is a formatting/lint check ($(printf '%s' "$fnames" | sed 's/,/, /g')); only those (and custom names listed in baseline-excusable= in $baseref's .factory/stack.conf) can be pre-existing noise; failing as usual" >&2
+      else bgo=1; fi
+    fi
+    if [ "$bgo" = 1 ]; then
       bw=$(mktemp -d "${TMPDIR:-/tmp}/factory-baseline.XXXXXX") && bwt="$bw/tree" && bl="$bw/names"
       bcleanup() { [ -z "$bwt" ] || git worktree remove --force "$bwt" >/dev/null 2>&1; git worktree prune >/dev/null 2>&1; [ -z "$bw" ] || rm -rf "$bw"; bw=""; bwt=""; }
       trap 'bcleanup' EXIT; trap 'bcleanup; exit 130' INT; trap 'bcleanup; exit 143' TERM
@@ -294,8 +309,16 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
           while IFS= read -r nmb; do [ -z "$nmb" ] || excusable "$nmb" || { blok=0; echo "factory-check: --baseline-ref: baseline could not run the check ($nmb failed there)" >&2; }; done < "$bl"
         fi
         if [ "$blok" = 1 ]; then
-          echo "factory-check: baseline output at $baseref (tail):" >&2; { tail -n 15 "$bw/err"; } >&2
-        else echo "factory-check: baseline run at $baseref did not reproduce every failure (exit $brc); failing as usual" >&2; tail -n 5 "$bw/err" >&2; fi
+          echo "factory-check: baseline output at $baseref (tail):" >&2; { grep -v 'in plain words' "$bw/err" | sed 's/^factory-check: FAILED/baseline: checks failed (as expected)/' | tail -n 15; } >&2
+        else
+          # say which failed checks the baseline could not even run (not detected there) versus ran and passed
+          for nmf in $(printf '%s' "$fnames" | tr ',' ' '); do
+            [ -f "$bl" ] && grep -qxF -- "$nmf" "$bl" && continue
+            det=0
+            case "${nmf%%:*}" in rust-fmt) [ -f "$bwt/${subp:-.}/Cargo.toml" ] && det=1;; *) [ -n "$(cd "$bwt/${subp:-.}" && bash "$here/factory-stack.sh" --list --no-root --only "$nmf" 2>/dev/null)" ] && det=1;; esac
+            if [ "$det" = 0 ]; then echo "factory-check: --baseline-ref: check $nmf not detected at $baseref" >&2; else echo "factory-check: --baseline-ref: check $nmf passes at $baseref" >&2; fi
+          done
+          echo "factory-check: baseline run at $baseref did not reproduce every failure (exit $brc); failing as usual" >&2; tail -n 5 "$bw/err" >&2; fi
       else echo "factory-check: --baseline-ref: could not create a worktree for $baseref; failing as usual" >&2; fi
       bcleanup; trap - EXIT INT TERM
     fi
@@ -303,6 +326,7 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
   if [ "$blok" = 1 ]; then
     echo "factory-check: WARNING PRE-EXISTING at $baseref ($(printf '%s' "$rev" | cut -c1-12)): these formatting/lint checks already fail there, so this run is not failed for them: $(printf '%s' "$fnames" | sed 's/,/, /g')" >&2
     echo "factory-check: WARNING the baseline does not hide these failures; fix them separately. Exiting 0 only because of --baseline-ref." >&2
+    echo "factory-check: OK (with pre-existing failures)" >&2
     exit 0
   fi
 fi

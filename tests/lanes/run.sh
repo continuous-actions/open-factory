@@ -1358,7 +1358,7 @@ lc "$R" init - >"$T/out" 2>&1
 ! grep -qE '^(dist|node_modules|vendor|build)[a-z0-9-]*:' "$T/out" && ! grep -qE '(dist|node_modules|vendor|pkgs/build)/' "$T/out" && grep -q 'src' "$T/out" && ok "init leaves generated and vendored dirs out of the default lanes" || bad "init generated dirs" "$(tr '\n' '|' <"$T/out")"
 R=$(newrepo ck1); lc "$R" start "$(m ck1 $'alpha: a/\nbeta: b/')" >/dev/null 2>&1
 lc "$R" check >"$T/out" 2>&1
-grep -q '^check OK (light check' "$T/out" && grep -q 'merge and publish run the full gate' "$T/out" && ok "check says it is the light check" || bad "check light note" "$(tr '\n' '|' <"$T/out")"
+grep -q '^check OK (ownership/scope check only (does not compile or test); run merge for the full gate' "$T/out" && ok "check says it is the light check" || bad "check light note" "$(tr '\n' '|' <"$T/out")"
 
 # ---- round 1 fixes: Windows mkdir, init paths/layouts, run FILE, manifest keys, gate hints, baseline ----
 # mkdir shim that rejects -m (Git Bash for Windows): start must still work, and leave no stray private dir
@@ -1437,6 +1437,26 @@ echo x > "$T/pyp.chk"
 ! grep -n 'PYTHONPATH:+' "$L" | grep -v '^[0-9]*:#' | grep -q . && grep -q 'pp=("PYTHONPATH=\$gt/src")' "$L"; CHK $? "lane gate sets PYTHONPATH to the lane src only (no inherited value)"
 R=$(newrepo initrel); mkdir -p "$R/a"; echo 1 > "$R/a/x"; git -C "$R" add -A; git -C "$R" commit -qm a; mkdir -p "$T/initcwd"
 (cd "$R" && bash "$L" init "a:b.lanes" >"$T/out" 2>&1); grep -q 'inside the repo' "$T/out" && [ ! -e "$R/a:b.lanes" ]; CHK $? "init: a:b.lanes is a relative name on Linux (resolved against cwd, not taken as absolute)"
+
+# ---- R2: merge prints the exact next commands; --finish fast-forwards the default branch and cleans; manifest errors name the format ----
+R=$(newrepo fin1); BASE=$(git -C "$R" rev-parse HEAD)
+expect_ok "start fin1" lc "$R" start "$(m fin1 $'alpha: a/\nbeta: b/')"
+for l in alpha beta; do d=a; [ "$l" = beta ] && d=b; echo "$l" > "$R/.factory/lanes/$l/$d/new-$l.txt"; git -C "$R/.factory/lanes/$l" add -A; git -C "$R/.factory/lanes/$l" commit -qm "$l"; done
+lc "$R" merge >"$T/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && grep -q '^  git checkout main$' "$T/out" && grep -q '^  git merge --ff-only lanes/fin1$' "$T/out" && grep -q '^  bash scripts/factory-lanes.sh clean$' "$T/out" && ok "merge prints the exact next commands" || bad "merge next commands" "$(tr '\n' '|' <"$T/out")"
+[ "$(git -C "$R" rev-parse refs/heads/main)" = "$BASE" ] && ok "merge without --finish leaves main untouched" || bad "merge without --finish moved main"
+git -C "$R" checkout -q main; git -C "$R" merge -q --ff-only lanes/fin1; expect_ok "hand-run clean after the printed commands" lc "$R" clean
+R=$(newrepo fin2); BASE=$(git -C "$R" rev-parse HEAD)
+expect_ok "start fin2" lc "$R" start "$(m fin2 $'alpha: a/\nbeta: b/')"
+for l in alpha beta; do d=a; [ "$l" = beta ] && d=b; echo "$l" > "$R/.factory/lanes/$l/$d/new-$l.txt"; git -C "$R/.factory/lanes/$l" add -A; git -C "$R/.factory/lanes/$l" commit -qm "$l"; done
+lc "$R" merge --finish >"$T/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && grep -q '^finished: fast-forwarded main to lanes/fin2' "$T/out" && grep -q '^clean OK' "$T/out" && ok "--finish fast-forwards and cleans" || bad "--finish" "$rc $(tr '\n' '|' <"$T/out")"
+[ "$(git -C "$R" symbolic-ref --short HEAD)" = main ] && [ "$(git -C "$R" rev-parse main)" = "$(git -C "$R" rev-parse lanes/fin2)" ] && [ -f "$R/a/new-alpha.txt" ] && [ ! -d "$R/.factory/lanes/alpha" ] && ok "--finish left main at the integration tip, lanes removed" || bad "--finish state" "$(git -C "$R" log --oneline -3 main | tr '\n' '|')"
+R=$(newrepo fin3)
+expect_ok "start fin3" lc "$R" start "$(m fin3 $'alpha: a/\nbeta: b/')"
+expect_fail "--finish with --into-default is refused" '--finish cannot be combined' lc "$R" merge --finish --into-default
+printf 'alpha: a/\nalpha: b/\n' > "$T/dup.m"; expect_fail "duplicate lane names the format and init" "name: glob glob.*'lanes init'" lc "$R" plan "$T/dup.m"
+printf 'just words\n' > "$T/bad.m"; expect_fail "unknown format names the format and init" "'lane-name: globs'.*'lanes init'" lc "$R" plan "$T/bad.m"
 
 [ "$fail" -eq 0 ] && echo "all lanes tests passed"
 exit "$fail"

@@ -64,6 +64,7 @@ cat > "$tmp/gofmt-out" <<'S'
 #!/bin/bash
 echo bad.go
 S
+echo 'package x' > "$p/x.go"
 mkdir "$tmp/gf"; cp "$tmp/gofmt-out" "$tmp/gf/gofmt"; chmod +x "$tmp/gf/gofmt"
 (cd "$p" && PATH="$tmp/gf:$PATH" stack --run >/dev/null 2>&1); eq go-unformatted $? 1
 p=$(newproj java); : > "$p/pom.xml"; : > "$p/build.gradle"
@@ -132,7 +133,7 @@ p=$(newproj uvroot); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]
 out=$(cd "$p" && stack --list)
 has uv-ruff "$out" "python-ruff	uv run --frozen ruff check . --extend-exclude"; has uv-mypy "$out" "python-mypy	uv run --frozen mypy . --exclude"; has uv-pytest "$out" "python-pytest	uv run --frozen pytest"
 p=$(newproj uvtool); printf '[tool.uv]\ndev-dependencies=[]\n[tool.ruff]\n' > "$p/pyproject.toml"
-eq uv-toolsec "$(cd "$p" && stack --list | cut -f3)" "uv run --frozen ruff check . --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py"
+eq uv-toolsec "$(cd "$p" && stack --list | cut -f3)" "uv run --frozen ruff check . --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py,.factory"
 p=$(newproj uvws); : > "$p/uv.lock"; mkdir -p "$p/services/api" "$p/plain"; printf '[tool.ruff]\n' > "$p/services/api/pyproject.toml"
 out=$(cd "$p" && stack --list); has uv-member "$out" "python-ruff:services/api	cd services/api && uv run --frozen ruff check ."
 p=$(newproj nouv); mkdir -p "$p/svc"; printf '[tool.ruff]\n' > "$p/svc/pyproject.toml"
@@ -291,7 +292,7 @@ for badn in '-x=true' 'a b=true' '==true'; do printf '%s\n' "$badn" > "$p/.facto
 p=$(newproj usercode); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n' > "$p/pyproject.toml"
 mkdir "$p/evals" "$p/scripts"; echo 'import os' > "$p/evals/x.py"; echo 'def test_a(): pass' > "$p/scripts/test_a.py"
 out=$(cd "$p" && stack --list)
-case "$out" in *evals*|*"--ignore"*|*.factory*|*.claude*|*.agents*) bad "user dirs excluded: $out";; *) ok;; esac
+case "$out" in *evals*|*"--ignore"*|*.claude*|*.agents*) bad "user dirs excluded: $out";; *) ok;; esac
 has kit-exact "$out" "scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py"
 has kit-mypy-anchor "$out" "^scripts/factory-(memory|insights|skills|trace-eval)\\.py\$"
 cat > "$tmp/ruffreal" <<'S'
@@ -640,6 +641,8 @@ chk() { (cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" "$@" 2>&1); }
 kit "baseline"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
 cm base; echo 'x' > "$p/new.txt"; cm next
 out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-same-rc $? 0; has baseline-warn "$out" "PRE-EXISTING at HEAD~1"
+eq baseline-last-line "$(printf '%s\n' "$out" | tail -n 1)" "factory-check: OK (with pre-existing failures)"
+printf "%s\n" "$out" > "$tmp/exc.out"; case "$out" in *FAILED*) bad "baseline excused run printed FAILED: $(grep -n FAILED "$tmp/exc.out")";; *) ok;; esac
 has baseline-sha "$out" "($(git -C "$p" rev-parse HEAD~1 | cut -c1-12))"; has baseline-tail "$out" "baseline output at HEAD~1"
 eq baseline-wt-clean "$(git -C "$p" worktree list | wc -l | tr -d ' ')" 1
 eq baseline-tmp-clean "$(ls -d "$tmp"/factory-baseline.* 2>/dev/null | wc -l | tr -d ' ')" 0
@@ -651,7 +654,7 @@ out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/
 # partial reproduction: lint+format both fail now, only lint failed at REF (format script added later) -> fails
 kit "baseline-p"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
 cm base; echo '{"scripts":{"lint":"x","format:check":"f"}}' > "$p/package.json"; cm next
-out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-partial-rc $? 1
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-partial-rc $? 1; has baseline-notdet "$out" "check node-format-check not detected at HEAD~1"
 eq baseline-partial-wt "$(git -C "$p" worktree list | wc -l | tr -d ' ')" 1
 # the check passes at REF (the failing check did not exist there): the run fails
 kit "baseline2"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
@@ -704,6 +707,30 @@ kit "nm-rs"; git -C "$p" init -q; mkdir -p "$p/node_modules/x" "$p/node_modules/
 printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/node_modules/x/a.rs"; git -C "$p" add -f node_modules/x/a.rs; cm base
 printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/node_modules/y/b.rs"
 out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh 2>&1); has nm-tracked "$out" "node_modules/x/a.rs"; case "$out" in *node_modules/y/b.rs*) bad "untracked node_modules .rs scanned";; *) ok;; esac
+
+# R2: go-fmt never walks .factory/ lane worktrees; baseline-excusable= (read from REF's stack.conf only)
+p=$(newproj gofmt-lane); echo 'module x' > "$p/go.mod"; echo 'package x' > "$p/a.go"; mkdir -p "$p/.factory/lanes/l1" "$p/vendor"; echo 'package y' > "$p/.factory/lanes/l1/b.go"
+: > "$tmp/gl"; (cd "$p" && STUB_LOG="$tmp/gl" stack --run >/dev/null 2>&1); has gofmt-nongit "$(cat "$tmp/gl")" "gofmt -l -- ./a.go"; case "$(cat "$tmp/gl")" in *b.go*) bad "gofmt walked .factory (non-git)";; *) ok;; esac
+git -C "$p" init -q; : > "$tmp/gl"; (cd "$p" && STUB_LOG="$tmp/gl" stack --run >/dev/null 2>&1); has gofmt-git "$(cat "$tmp/gl")" "gofmt -l -- a.go"; case "$(cat "$tmp/gl")" in *b.go*) bad "gofmt walked .factory (git)";; *) ok;; esac
+p=$(newproj bexc-parse); mkdir -p "$p/.factory"
+for bn in 'foo' 'stack-config' 'tool-missing' 'panic-scan' 'project-memory' 'node-test' 'go-vet' 'my-fmt-test' 'lint-typecheck' 'my-lint,foo' 'my-test' 'a,my-panic' 'x-clippy' 'ty-vet' 'mypy-x' 'Compile-it' 'max-allow' 'require-x' 'typecheck' 'a b' '-x' ''; do printf 'baseline-excusable=%s\n' "$bn" > "$p/.factory/stack.conf"; out=$(cd "$p" && stack --list 2>&1 >/dev/null); eq "bexc-bad[$bn]" $? 2; done
+# M4: a glob is never expanded against files in the working directory
+: > "$p/lint-a"; printf 'baseline-excusable=*\n' > "$p/.factory/stack.conf"; out=$(cd "$p" && stack --print-baseline-excusable 2>&1); eq bexc-glob $? 2; rm -f "$p/lint-a"
+printf 'baseline-excusable=my-lint, fmt-x\n' > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq bexc-ok-parse $? 0
+eq bexc-print "$(cd "$p" && stack --print-baseline-excusable 2>&1)" "my-lint,fmt-x"
+out=$(cd "$p" && stack --print-baseline-excusable 2>&1 >/dev/null); eq bexc-print-noerr "$out" ""
+printf 'baseline-excusable=my-test\n' > "$p/.factory/stack.conf"; out=$(cd "$p" && stack --print-baseline-excusable 2>&1); eq bexc-print-bad $? 2; has bexc-print-msg "$out" "can never be excused"
+kit "bexc"; git -C "$p" init -q; mkdir -p "$p/.factory"; printf 'my-lint=exit 1\nbaseline-excusable=my-lint\n' > "$p/.factory/stack.conf"
+cm base; echo x > "$p/n.txt"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq bexc-rc $? 0; has bexc-ok "$out" "OK (with pre-existing failures)"
+# the working tree cannot opt itself in: REF has no baseline-excusable line
+kit "bexc-wt"; git -C "$p" init -q; mkdir -p "$p/.factory"; echo 'my-lint=exit 1' > "$p/.factory/stack.conf"; cm base
+printf 'my-lint=exit 1\nbaseline-excusable=my-lint\n' > "$p/.factory/stack.conf"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq bexc-wt-rc $? 1
+# a test-like name at REF is rejected at parse and the run fails
+kit "bexc-bad"; git -C "$p" init -q; mkdir -p "$p/.factory"; printf 'my-test=exit 1\nbaseline-excusable=my-test\n' > "$p/.factory/stack.conf"
+cm base; echo x > "$p/n.txt"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq bexc-bad-rc $? 1
 
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

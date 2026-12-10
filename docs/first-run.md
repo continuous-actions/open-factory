@@ -1,7 +1,7 @@
 # First 5 minutes (any stack)
 
 1. Install: `./open-factory/install.sh --tool claude /path/to/project` (add `--verbose` to read every note).
-2. Commit the kit on your **default branch** with the command in the NEXT STEP box, then push. Lanes, the runner and CI read the guard scripts from there.
+2. Commit the kit on your **default branch** with the command in the NEXT STEP box, then push. (`install.sh --commit` runs that command for you in a git repo; it refuses when you already have staged changes. PowerShell: `install.ps1` has no `--commit`, run the printed commands.) Want to see the guards, gate and audit work first? `bash scripts/factory-demo.sh` in the kit runs a scripted, model-free demo: [demo](demo.md). Lanes, the runner and CI read the guard scripts from there.
 3. `bash scripts/factory-stack.sh --list` shows the checks the gate will run for your stack (tab separated: stack, name, command). No row for your tests means none are configured yet.
 4. `bash scripts/factory-check.sh` runs those checks now. Fix or note anything red before you ask the agent for work, so a failure is not blamed on its change.
 5. `bash scripts/risk-tier.sh --explain` grades your working-tree change (details: [risk tiers](risk-tiers.md)); a fresh kit install itself reads as T3. T3 means a guard path changed (`.claude/`, `.agents/`, `scripts/factory-*`, `.factory/stack.conf`, workflows, ...) and a human must review it before it merges.

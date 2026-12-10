@@ -356,6 +356,31 @@ mk flk; printf '[flake8]\nmax-line-length=100\n' > "$T/flk/setup.cfg"; printf '[
 inst --tool claude "$T/flk"
 { grep -q 'flake8 config found' "$T/out" && grep -q 'ruff config found' "$T/out"; } && ok "python: flake8 and ruff exclude notes" || bad "python: flake8 and ruff exclude notes"
 
+# --commit: runs the printed git add/commit itself
+gcfg() { git -C "$1" config user.email t@t; git -C "$1" config user.name t; git -C "$1" config commit.gpgsign false; }
+mk cm; gcfg "$T/cm"; printf 'x\n' > "$T/cm/a.txt"; printf 'S=1\n' > "$T/cm/.env"; printf '.env\n' > "$T/cm/.gitignore"; git -C "$T/cm" add a.txt .gitignore; git -C "$T/cm" commit -qm init
+instq --tool claude --commit "$T/cm"; rc=$?
+{ [ "$rc" = 0 ] && [ "$(git -C "$T/cm" log -1 --format=%s)" = "Add Open Factory kit" ] && git -C "$T/cm" ls-files --error-unmatch AGENTS.md .claude/hooks/secret-guard.sh .open-factory/manifest.json >/dev/null 2>&1 && grep -q 'files changed' "$T/out"; } && ok "commit: kit committed with message and stat printed" || bad "commit: kit committed (rc=$rc)"
+{ ! git -C "$T/cm" ls-files | grep -qx '.env' && [ -z "$(git -C "$T/cm" status --porcelain --untracked-files=no)" ]; } && ok "commit: .env not committed, tracked tree clean" || bad "commit: .env not committed / tree clean"
+mk cmi; gcfg "$T/cmi"; printf '.*\n' > "$T/cmi/.gitignore"; printf 'S=1\n' > "$T/cmi/.env"; printf 'x\n' > "$T/cmi/a.txt"
+instq --tool claude --commit "$T/cmi"; rc=$?
+{ [ "$rc" = 0 ] && git -C "$T/cmi" ls-files --error-unmatch .claude/hooks/secret-guard.sh .claude/settings.json .open-factory/manifest.json >/dev/null 2>&1 && ! git -C "$T/cmi" ls-files | grep -qx '.env'; } && ok "commit: .* gitignore: kit force-added by exact file, .env left out" || bad "commit: .* gitignore (rc=$rc: $(tail -3 "$T/out"))"
+mk cmx; gcfg "$T/cmx"; printf 'x\n' > "$T/cmx/a.txt"; git -C "$T/cmx" add a.txt; git -C "$T/cmx" commit -qm init
+mkdir -p "$T/cmx/.cursor" "$T/cmx/scripts"; printf '{"k":"secret"}\n' > "$T/cmx/.cursor/mcp.json"; printf '{"k":"secret"}\n' > "$T/cmx/scripts/creds.json"
+instq --tool claude,cursor --commit "$T/cmx"; rc=$?
+{ [ "$rc" = 0 ] && git -C "$T/cmx" ls-files --error-unmatch AGENTS.md .open-factory/manifest.json >/dev/null 2>&1 && ! git -C "$T/cmx" ls-files | grep -qE '^(\.cursor/mcp\.json|scripts/creds\.json)$' && ! git -C "$T/cmx" ls-files | grep -qx '.open-factory/audit.enabled'; } && ok "commit: untracked .cursor/mcp.json and scripts/creds.json are not committed" || bad "commit: stray files committed (rc=$rc: $(tail -3 "$T/out"))"
+mk cmt; gcfg "$T/cmt"; printf 'x\n' > "$T/cmt/a.txt"; git -C "$T/cmt" add a.txt; git -C "$T/cmt" commit -qm init; mkdir -p "$T/cmt/sub"
+instq --tool claude --commit "$T/cmt/sub"; rc=$?
+{ [ "$rc" != 0 ] && grep -q 'not the top level' "$T/out"; } && ok "commit: refused in a subdirectory of a repository" || bad "commit: subdirectory refusal (rc=$rc)"
+mk cms; gcfg "$T/cms"; printf 'x\n' > "$T/cms/mine.txt"; git -C "$T/cms" add mine.txt
+instq --tool claude --commit "$T/cms"; rc=$?
+{ [ "$rc" != 0 ] && grep -q 'staged changes' "$T/out" && [ ! -e "$T/cms/AGENTS.md" ] && [ -z "$(git -C "$T/cms" log --oneline 2>/dev/null)" ]; } && ok "commit: refuses with other staged changes, installs nothing" || bad "commit: staged-changes refusal (rc=$rc)"
+mkdir -p "$T/cmn"; instq --tool claude --commit "$T/cmn"; rc=$?
+{ [ "$rc" = 0 ] && grep -q 'not a git repository' "$T/out" && [ -e "$T/cmn/AGENTS.md" ]; } && ok "commit: non-git target installs and says it did not commit" || bad "commit: non-git target (rc=$rc)"
+mk cmu; instq --tool claude "$T/cmu"; instq --tool claude --uninstall --commit "$T/cmu"; rc=$?
+[ "$rc" != 0 ] && ok "commit: refused together with --uninstall" || bad "commit with --uninstall must fail"
+grep -q -- '--commit' "$kit/install.ps1" && ok "install.ps1 mentions --commit is install.sh only" || bad "install.ps1 --commit note"
+
 # missing jq: a clear error with install hints, no unbound-variable noise
 mk nojq; nb="$T/nojqbin"; mkdir -p "$nb"; for c in bash env cat sed awk tr cut sort uniq head tail wc mktemp rm mkdir cp mv chmod dirname basename git find grep readlink realpath paste cmp date ls ln rmdir touch printf sha256sum shasum perl xargs id uname; do p=$(command -v "$c" 2>/dev/null) && [ -n "$p" ] && ln -sf "$p" "$nb/$c"; done
 PATH="$nb" /usr/bin/env bash "$k/install.sh" --tool claude "$T/nojq" >"$T/out" 2>&1; rc=$?

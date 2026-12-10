@@ -13,6 +13,9 @@
 #   --only A,B  with --list/--run: only the checks with these exact names (used by factory-check.sh --baseline-ref)
 #   --failed-file PATH  with --run: append the name of each failing check to PATH, one per line (used by factory-check.sh for its summary)
 #   --config PATH  read overrides from PATH instead of .factory/stack.conf (which is then ignored); PATH must be a regular file
+#   --print-baseline-excusable  print the comma-separated names from the `baseline-excusable=` line of the config and exit (used by factory-check.sh
+#               --baseline-ref on the REF's config); the line opts custom check names in to --baseline-ref excusal, and it is never read from the
+#               tree under test. Names containing test, panic, max-allow, require, clippy, vet, typecheck, mypy or compile are rejected (exit 2).
 # Detection looks at the root and manifests up to 2 directories deep, at most 12 projects (see docs/stacks.md). `.factory/stack.conf` (`name=command` lines) overrides or extends the
 # built-in checks. In CI that file must come from the default branch, never from the PR under test: its commands run through `bash -c`.
 set -u
@@ -24,15 +27,53 @@ sdir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P); origpwd=$PWD; noroot=0
 mode=""; only=""; failfile=""; fullout=0; norust=0; quick=0; reqcomplete=0; incomplete=0; conf=.factory/stack.conf; confset=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --check-rust-tests) mode=rustreg;; --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;; --no-root) noroot=1;; --full-output) fullout=1;;
+    --check-rust-tests) mode=rustreg;; --print-baseline-excusable) mode=bexc;; --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;; --no-root) noroot=1;; --full-output) fullout=1;;
     --only) [ $# -ge 2 ] || { echo "factory-stack: --only needs a comma-separated list of check names" >&2; exit 2; }; only=$2; shift;;
     --failed-file) [ $# -ge 2 ] && [ -n "$2" ] || { echo "factory-stack: --failed-file needs a path" >&2; exit 2; }; failfile=$2; shift;;
     --config) [ $# -ge 2 ] && [ -n "$2" ] || { echo "factory-stack: --config needs a file path" >&2; exit 2; }; conf=$2; confset=1; shift;;
-    -h|--help) sed -n 2,17p "$0"; exit 0;;
+    -h|--help) sed -n 2,20p "$0"; exit 0;;
     *) echo "factory-stack: unknown option: $1" >&2; exit 2;;
   esac; shift
 done
 [ -n "$mode" ] || { echo "factory-stack: pass --list, --run or --init" >&2; exit 2; }
+# baseline-excusable=a,b (reserved stack.conf key): custom check names that factory-check --baseline-ref may excuse like fmt/lint.
+# Only formatting/lint-style names qualify: anything that names a test, panic scan, max-allow, require, clippy, vet, type or compile check is rejected.
+bexc_validate() { # CONF LINENO VALUE -> prints the names, comma-separated; exit 2 on a bad one
+  local v=$3 nme low out="" bx_ok
+  [ -n "$v" ] || { echo "factory-stack: $1:$2: baseline-excusable needs a comma-separated list of check names" >&2; exit 2; }
+  local -a nmes=()
+  IFS=, read -r -a nmes <<< "$v"   # split on commas without globbing (a name like * must not expand to files)
+  for nme in ${nmes[@]+"${nmes[@]}"}; do
+    nme="${nme#"${nme%%[![:space:]]*}"}"; nme="${nme%"${nme##*[![:space:]]}"}"
+    case "$nme" in ''|-*|*[!A-Za-z0-9_.:/@+-]*) echo "factory-stack: $1:$2: baseline-excusable: bad check name '$nme' (use the name: letters, digits and _ . : / @ + -)" >&2; exit 2;; esac
+    low=$(printf '%s' "$nme" | tr 'A-Z' 'a-z')
+    # allowlist on name SHAPE: must look like a formatter/linter AND carry no test/type/compile/panic-style word; built-in non-formatter names and
+    # factory-check's own mark names are rejected outright (sub-project suffix after the first ':' ignored for that exact match)
+    bx_ok=0
+    case "$low" in *fmt*|*format*|*lint*|*style*|*prettier*|*eslint*|*ruff*) bx_ok=1;; esac
+    case "$low" in *test*|*panic*|*max-allow*|*require*|*clippy*|*vet*|*typecheck*|*mypy*|*compile*) bx_ok=0;; esac
+    case "${low%%:*}" in
+      node-typecheck|node-test|python-mypy|python-pytest|go-vet|go-test|java-maven|java-maven-compile|java-gradle|java-gradle-compile|rust-clippy|rust-test|rust-test-registration|docs-links|\
+      stack-config|stack-run|stack-detection|rust-config|cargo-missing|node-jq-missing|node-package-json|tool-missing|require-checks|max-allow|project-memory|panic-scan|cargo-fmt|cargo-clippy|cargo-test) bx_ok=0;; esac
+    if [ "$bx_ok" != 1 ]; then
+      echo "factory-stack: $1:$2: baseline-excusable: '$nme' can never be excused (only names that contain fmt, format, lint, style, prettier, eslint or ruff qualify, and never one that contains test, panic, max-allow, require, clippy, vet, typecheck, mypy or compile, or is a built-in non-formatter check)" >&2; exit 2
+    fi
+    out="$out${out:+,}$nme"
+  done
+  printf '%s' "$out"; }
+if [ "$mode" = bexc ]; then
+  [ -f "$conf" ] || exit 0
+  bl_ln=0; bl_res=""
+  while IFS= read -r bl_line || [ -n "$bl_line" ]; do
+    bl_ln=$((bl_ln+1)); bl_line="${bl_line%$'\r'}"; bl_line="${bl_line#"${bl_line%%[![:space:]]*}"}"
+    case "$bl_line" in baseline-excusable[[:space:]=]*) ;; *) continue;; esac
+    case "$bl_line" in *=*) ;; *) continue;; esac
+    bl_k="${bl_line%%=*}"; bl_k="${bl_k%"${bl_k##*[![:space:]]}"}"; [ "$bl_k" = baseline-excusable ] || continue
+    bl_v="${bl_line#*=}"; bl_v="${bl_v#"${bl_v%%[![:space:]]*}"}"; bl_v="${bl_v%"${bl_v##*[![:space:]]}"}"
+    bl_res="$bl_res${bl_res:+,}$(bexc_validate "$conf" "$bl_ln" "$bl_v")" || exit 2
+  done < "$conf"
+  printf '%s\n' "$bl_res"; exit 0
+fi
 if [ "$noroot" = 0 ] && [ "$(cd "$sdir/.." && pwd -P)" != "$(pwd -P)" ] && gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && gtop=$(cd "$gtop" 2>/dev/null && pwd -P) && [ -n "$gtop" ] && [ "$gtop" != "$(pwd -P)" ] && case "$sdir/" in "$gtop"/*) true;; *) false;; esac; then
   # a relative --config path was given from the original directory
   if [ "$confset" = 1 ]; then case "$conf" in /*) ;; *) conf="$origpwd/$conf";; esac; fi
@@ -272,21 +313,21 @@ for r in requirements*.txt; do mfok "$r" && reqs="$reqs$r"$'\n'; done
 reqs=${reqs%$'\n'}
 if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; then
   # keep the kit's own installed scripts out of the user's linters (exact files only: user code in scripts/ or evals/ is still checked)
-  kitruff=""; kitmypy=""
+  kitruff=" --extend-exclude .factory"; kitmypy=""
   if [ "$cur" = . ]; then
-    kitruff='--extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py'
+    kitruff=' --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py,.factory'
     kitmypy="--exclude '^scripts/factory-(memory|insights|skills|trace-eval)\\.py\$'"
   fi
   inreq() { [ -n "$reqs" ] && printf '%s\n' "$reqs" | while IFS= read -r r; do grep -qiE "^[[:space:]]*$1([[:space:]]|[<>=!~\[;#]|\$)" "$r" && echo y; done | grep -q y; }
   # uv projects (uv.lock here or in a parent up to the repo root, or [tool.uv] in pyproject.toml) run the tools through `uv run`
   # --frozen: use uv.lock as it is, never resolve or rewrite it (uv run still creates .venv and installs the locked packages and the project)
   uvr=""; if upfind hasuvlock >/dev/null || has pyproject.toml '^\[tool\.uv'; then uvr="uv run --frozen "; fi
-  if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "${uvr}ruff check .${kitruff:+ $kitruff}"; fi
+  if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "${uvr}ruff check .$kitruff"; fi
   # mypy runs only when the project configures it: a bare `mypy .` fails on ordinary projects (duplicate modules under build/, files found twice)
   if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy'; then
     # when the config sets `files`, plain `mypy` honours it; `mypy .` would check directories the project never checks
     mt="."; if mypy_files_set; then mt=""; fi
-    add python python-mypy "${uvr}mypy${mt:+ $mt} --exclude '(^|/)(build|dist|\.venv|venv|node_modules|\.tox)(/|\$)'${kitmypy:+ $kitmypy}"
+    add python python-mypy "${uvr}mypy${mt:+ $mt} --exclude '(^|/)(build|dist|\.venv|venv|node_modules|\.tox|\.factory)(/|\$)'${kitmypy:+ $kitmypy}"
   elif inreq mypy; then
     [ "$mode" != run ] || echo "NOTE: python-mypy skipped in $cur: mypy is listed in requirements but not configured ([tool.mypy], mypy.ini or setup.cfg [mypy]); add a config to enable it." >&2
   fi
@@ -298,7 +339,8 @@ fi
 
 # Go
 if mfok go.mod; then
-  add go go-fmt 'out=$(gofmt -l .) || exit 1; [ -z "$out" ] || { printf "%s\n" "$out"; echo "gofmt: files above are not formatted" >&2; exit 1; }'
+  # git-tracked and untracked-but-not-ignored .go files only (never the .factory/ lane worktrees, .git or other tool dirs); outside git a pruned find
+  add go go-fmt 'l=$(mktemp) || exit 1; f=$(mktemp) || exit 1; trap "rm -f $l $f" EXIT; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -z --cached --others --exclude-standard -- "*.go" > "$l" || exit 1; else find . \( -name .factory -o -name .git -o -name vendor \) -prune -o -type f -name "*.go" -print0 > "$l" || exit 1; fi; : > "$f"; while IFS= read -r -d "" p; do case "$p" in .factory/*|./.factory/*) continue;; esac; if [ -f "$p" ]; then printf "%s\0" "$p" >> "$f"; fi; done < "$l"; out=""; if [ -s "$f" ]; then out=$(xargs -0 gofmt -l -- < "$f") || exit 1; fi; [ -z "$out" ] || { printf "%s\n" "$out"; echo "gofmt: files above are not formatted" >&2; exit 1; }'
   add go go-vet 'go vet ./...'
   add go go-test 'go test ./...' 1
   # extra analyzers run only when installed (never a failure for being absent); opt in to others in .factory/stack.conf
@@ -370,6 +412,8 @@ if [ -f "$conf" ]; then
       case "$c" in 1|on|true|yes) pyvenv=1;; 0|off|false|no) pyvenv=0;; *) echo "factory-stack: $conf:$ln: python-venv must be 1 or 0" >&2; exit 2;; esac
       continue
     fi
+    # reserved option, not a check: baseline-excusable=a,b is read by factory-check --baseline-ref from the base ref's copy; here it is only validated
+    if [ "$n" = baseline-excusable ]; then bexc_validate "$conf" "$ln" "$c" >/dev/null || exit 2; continue; fi
     # reserved option, not a check: java-quick=1 (or 0) turns the Java compile checks under --quick on (off is the default)
     if [ "$n" = java-quick ]; then
       case "$c" in 1|on|true|yes) javaquick=1;; 0|off|false|no) javaquick=0;; *) echo "factory-stack: $conf:$ln: java-quick must be 1 or 0" >&2; exit 2;; esac

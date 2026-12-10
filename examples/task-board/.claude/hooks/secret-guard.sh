@@ -574,13 +574,60 @@ push_guard_args() {
     rule=git-force-push; echo "Blocked: git push with '$(san "$bad")' rewrites or deletes remote history. Push normally (git push -u origin <branch>); if a force or delete is truly needed, the user must run it themselves. If the command only mentions it in text (a commit message or PR body), write the text to a file and use git commit -F or gh pr create --body-file." >&2; exit 2
   fi
 }
-# kit_bash_guard <command>: a cheap Bash-side counterpart of kit_guard for .open-factory/ (strict-shell switch, audit log and flag):
-# removing, moving, truncating, redirecting into or sed -i on a path under .open-factory is denied unless OPEN_FACTORY_KIT_MAINTENANCE=1.
-# Text scan only: a variable or a script can still do it (see docs/security.md).
+# kit_bash_guard <command>: a cheap Bash-side counterpart of kit_guard for .open-factory/ (strict-shell switch, audit log and flag).
+# The command is split into simple-command segments (on ; && || | & and newlines, outside quotes); a segment is denied when a destructive
+# verb OUTSIDE quotes (rm mv unlink truncate tee shred dd rmdir, sed -i / perl -i, git rm|clean|checkout|restore, find ... -delete,
+# cp|install|ln with .open-factory as the target) has a path naming .open-factory as an ARGUMENT in the same segment, or a redirect
+# (> >> >|) targets it. Quoted text is not a verb (git commit -m "docs: .open-factory/trust; rm old notes" passes); a quoted span that
+# holds $( or a backtick is not masked. Allowed unless OPEN_FACTORY_KIT_MAINTENANCE=1. Text scan only: a variable or a script can still do it.
 kit_bash_guard() {
   [ "${OPEN_FACTORY_KIT_MAINTENANCE:-}" = 1 ] && return 0
   printf '%s\n' "$1" | grep -Eqi '\.open-factory' || return 0
-  if printf '%s\n' "$1" | grep -Eqi '(^|[^A-Za-z0-9_-])(rm|mv|unlink|truncate|tee|shred|dd|rmdir)([^A-Za-z0-9_-]|$)|sed[[:space:]]+(-[A-Za-z]*i|--in-place)|>[[:space:]]*["'"'"']?[^[:space:];&|]*\.open-factory|git[[:space:]]+(rm|clean|checkout|restore)[^;&|]*\.open-factory'; then
+  if printf '%s\n' "$1" | awk '
+    function judge(raw, msk,    v, rest, n, w, last) {
+      if (raw !~ /\.open-factory/) return 0
+      if (match(tolower(msk), /(^|[^a-z0-9_-])(rm|mv|unlink|truncate|tee|shred|dd|rmdir)([^a-z0-9_-]|$)/)) { if (substr(raw, RSTART + RLENGTH - 1) ~ /\.open-factory/) return 1 }
+      if (match(msk, /(^|[^A-Za-z0-9_-])(sed|perl)[ \t]+(-[A-Za-z]*i|--in-place)/)) { if (substr(raw, RSTART + RLENGTH) ~ /\.open-factory/) return 1 }
+      if (match(msk, /(^|[^A-Za-z0-9_-])git[ \t]+([^;&|]*[ \t])?(rm|clean|checkout|restore)([ \t]|$)/)) { if (substr(raw, RSTART + RLENGTH - 1) ~ /\.open-factory/) return 1 }
+      if (match(msk, /(^|[^A-Za-z0-9_-])find[ \t]/) && msk ~ /[ \t]-delete([ \t]|$)/) return 1
+      if (match(msk, /(^|[^A-Za-z0-9_-])(cp|install|ln)[ \t]/)) {
+        rest = substr(raw, RSTART + RLENGTH)
+        if (rest ~ /(^|[ \t])(-t|--target-directory)[ \t=]*["\047]?[^ \t]*\.open-factory/) return 1
+        n = split(rest, w, /[ \t]+/); last = ""
+        while (n > 0 && last == "") { last = w[n]; n-- }
+        if (last ~ /\.open-factory/) return 1
+      }
+      if (match(msk, />\|?[ \t]*["\047]?[^ \t]*\.open-factory/) ) return 1
+      if (match(raw, />\|?[ \t]*["\047]?[^ \t;&|]*\.open-factory/) && substr(raw, RSTART, 1) == ">") { if (substr(msk, RSTART, 1) == ">") return 1 }
+      return 0
+    }
+    { line = $0
+      L = length(line); raw = ""; msk = ""; i = 1
+      while (i <= L) {
+        c = substr(line, i, 1)
+        if (c == "\\") { raw = raw substr(line, i, 2); msk = msk substr(line, i, 2); i += 2; continue }
+        if (c == "\"" || c == "\047") {
+          j = i + 1
+          while (j <= L) { d = substr(line, j, 1); if (c == "\"" && d == "\\") { j += 2; continue } if (d == c) break; j++ }
+          span = substr(line, i, j - i + 1)
+          raw = raw span
+          if (c == "\047" || (span !~ /\$\(/ && span !~ /`/)) { gsub(/./, "_", span); msk = msk span }
+          else msk = msk substr(line, i, j - i + 1)
+          i = j + 1; continue
+        }
+        two = substr(line, i, 2)
+        if (c == ">" && substr(line, i + 1, 1) == "|") { raw = raw ">|"; msk = msk ">|"; i += 2; continue }
+        if (c == ";" || c == "|" || (c == "&" && substr(line, i - 1, 1) !~ /[<>]/ && substr(line, i + 1, 1) != ">")) {
+          if (judge(raw, msk)) { found = 1; exit }
+          raw = ""; msk = ""
+          if (two == "&&" || two == "||") i++
+          i++; continue
+        }
+        raw = raw c; msk = msk c; i++
+      }
+      if (judge(raw, msk)) { found = 1; exit }
+    }
+    END { exit found ? 0 : 1 }'; then
     rule=kit-safety-file; echo "Blocked: this command removes or rewrites something under .open-factory/ (strict-shell switch, audit log or flag), which is one of the kit's own safety files; agents must not change it. The user does that, or kit maintainers start Claude Code with OPEN_FACTORY_KIT_MAINTENANCE=1." >&2; exit 2
   fi
 }
@@ -604,6 +651,10 @@ strict_shell() {
   if [ "$on" = 0 ]; then
     for pd in "${CLAUDE_PROJECT_DIR:-}" "$(printf '%s' "$in" | jq -r '.cwd // empty' 2>/dev/null)" "$PWD"; do
       [ -n "$pd" ] && [ -f "$pd/.open-factory/strict-shell" ] && { on=1; break; }
+      # the switch may also be set in the project's .claude/settings.json (or settings.local.json) "env" block
+      for c in "$pd/.claude/settings.json" "$pd/.claude/settings.local.json"; do
+        [ -n "$pd" ] && [ -f "$c" ] && [ "$(jq -r '.env.OPEN_FACTORY_STRICT_SHELL // empty | tostring' "$c" 2>/dev/null)" = 1 ] && { on=1; break 2; }
+      done
     done
   fi
   [ "$on" = 1 ] || return 0
@@ -617,7 +668,7 @@ strict_shell() {
       BEGIN { re = "\\$\\(cat[ \t]*<<-?[ \t]*[\"" q "][A-Za-z_][A-Za-z0-9_]*[\"" q "]" }
       skip == 1 { buf = buf "\n" $0; if ($0 ~ ("^[ \t]*" tag "[ \t]*$")) skip = 2; next }
       skip == 2 { if ($0 ~ /^[ \t]*\)/) { i = index($0, ")"); print pend substr($0, i + 1) } else { print buf; print $0 }; skip = 0; next }
-      { if (match($0, re) && substr($0, RSTART + RLENGTH) ~ /^[ \t]*$/) { tag = substr($0, RSTART, RLENGTH); gsub(/^.*<<-?[ \t]*["'"'"']|["'"'"']$/, "", tag); pend = substr($0, 1, RSTART - 1) "X"; buf = $0; skip = 1; next } print }
+      { if (match($0, re) && substr($0, RSTART + RLENGTH) ~ /^[ \t]*$/ && substr($0, 1, RSTART - 1) ~ /(^|[ \t])(-m|--message|--body|--title)([ \t]+|=)"$/ && index(substr($0, 1, RSTART - 1), "#") == 0 && index(substr($0, 1, RSTART - 1), q) == 0) { tag = substr($0, RSTART, RLENGTH); gsub(/^.*<<-?[ \t]*["'"'"']|["'"'"']$/, "", tag); pend = substr($0, 1, RSTART - 1) "X"; buf = $0; skip = 1; next } print }
       END { if (skip) print buf }')
   fi
   safe='(pwd|date([ ]-u)?([ ]\+%(F|s|T|Y%m%d|Y-%m-%d|H%M%S|Y%m%d%H%M%S))?|whoami|hostname|nproc|uname([ ]-[smrno])?|git[ ](rev-parse[ ](HEAD|--short[ ]HEAD|--show-toplevel|--abbrev-ref[ ]HEAD)|branch[ ]--show-current))'
@@ -626,9 +677,9 @@ strict_shell() {
     printf '%s\n' "$c" | grep -Eiq '(base64[[:space:]]+(-d|-D|--decode)|xxd[[:space:]]+-r[a-z]*)[^;&]*\|[[:space:]]*(sudo[[:space:]]+)?(/[a-z/]*/)?(ba|z|da|k)?sh([^A-Za-z0-9_-]|$)' || return 0
     rule=strict-shell; echo "Blocked (strict shell mode): a decoded payload is piped into a shell. See docs/security.md (Strict shell mode)." >&2; exit 2
   }
-  if printf '%s\n' "$c" | grep -Eq '\$\(|`|\$\{|[<>]\(|\$'"$q"'[^'"$q"']*\\|[A-Za-z0-9_.-]\$'"$q"'[A-Za-z0-9_.-]+'"$q"'([^A-Za-z0-9_'"$q"']|$)|(^|[^A-Za-z0-9_./-])eval([^A-Za-z0-9_-]|$)|(^|[^A-Za-z0-9_./-])'"$pfx"'(ba|z|da|k)?sh[[:space:]]+([^;&|<>]*[[:space:]]+)?-[A-Za-z]*c([[:space:]]|$)|(^|[^A-Za-z0-9_./-])'"$pfx"'xargs([^A-Za-z0-9_-]|$)|(^|[^A-Za-z0-9_./-])'"$pfx"'find[[:space:]]([^;&|]*[[:space:]])?-(exec|execdir|ok|okdir)([[:space:]]|$)|(^|[;&|(]|[[:space:]])(source|\.)[[:space:]]+("|'"$q"')?(/dev/stdin|/dev/fd/|/proc/self/fd/)' ||
+  if printf '%s\n' "$c" | grep -Eq '\$\(|`|\$\{|[<>]\(|\$'"$q"'[^'"$q"']*\\|[A-Za-z0-9_.-]\$'"$q"'[A-Za-z0-9_.-]+'"$q"'([^A-Za-z0-9_'"$q"']|$)|(^|[^A-Za-z0-9_./-])eval([^A-Za-z0-9_-]|$)|\|[[:space:]]*(sudo[[:space:]]+)?'"$pfx"'(ba|z|da|k)?sh([[:space:]]+-s)?[[:space:]]*($|[;&|)])|(^|[^A-Za-z0-9_./-])'"$pfx"'(ba|z|da|k)?sh[[:space:]]+([^;&|<>]*[[:space:]]+)?<<<|(^|[^A-Za-z0-9_./-])'"$pfx"'(ba|z|da|k)?sh[[:space:]]+([^;&|<>]*[[:space:]]+)?-[A-Za-z]*c([[:space:]]|$)|(^|[^A-Za-z0-9_./-])'"$pfx"'xargs([^A-Za-z0-9_-]|$)|(^|[^A-Za-z0-9_./-])'"$pfx"'find[[:space:]]([^;&|]*[[:space:]])?-(exec|execdir|ok|okdir)([[:space:]]|$)|(^|[;&|(]|[[:space:]])(source|\.)[[:space:]]+("|'"$q"')?(/dev/stdin|/dev/fd/|/proc/self/fd/)' ||
      printf '%s\n' "$c" | grep -Eiq '(base64[[:space:]]+(-d|-D|--decode)|xxd[[:space:]]+-r[a-z]*)[^;&]*\|[[:space:]]*(sudo[[:space:]]+)?(/[a-z/]*/)?(ba|z|da|k)?sh([^A-Za-z0-9_-]|$)'; then
-    rule=strict-shell; echo "Blocked (strict shell mode, OPEN_FACTORY_STRICT_SHELL=1 or .open-factory/strict-shell): this command reads or copies files and also builds its target at run time (command substitution, backticks, eval, sh -c, xargs, find -exec, process substitution, \${...} indirection, \$'...' escapes, source /dev/stdin or a decoded payload), which hides what it touches from the secret guard. Name the file literally, or split it: compute the value in one command and read the literal path in the next. Allowed: \$(pwd), \$(date +%F), \$(git rev-parse HEAD) and similar fixed forms, \$(( 1 + 2 )), and the git commit -m \"\$(cat <<'EOF' ...)\" heredoc. See docs/security.md (Strict shell mode)." >&2; exit 2
+    rule=strict-shell; echo "Blocked (strict shell mode, OPEN_FACTORY_STRICT_SHELL=1 or .open-factory/strict-shell): this command reads or copies files and also builds its target at run time (command substitution, backticks, eval, sh -c, | sh, bash <<<, xargs, find -exec, process substitution, \${...} indirection, \$'...' escapes, source /dev/stdin or a decoded payload), which hides what it touches from the secret guard. Name the file literally, or split it: compute the value in one command and read the literal path in the next. Allowed: \$(pwd), \$(date +%F), \$(git rev-parse HEAD) and similar fixed forms, \$(( 1 + 2 )), and the git commit -m \"\$(cat <<'EOF' ...)\" heredoc. See docs/security.md (Strict shell mode)." >&2; exit 2
   fi
 }
 # Bash: best-effort scan of the command's words for secret files (cat .env, echo > .env, source .env,

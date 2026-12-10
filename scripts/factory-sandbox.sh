@@ -7,12 +7,13 @@
 # --dry-run prints the exact engine command (shell-quoted) and runs nothing; it does not need the engine installed
 # when --engine is given. --env NAME passes that one host variable through (the environment is otherwise empty apart from
 # PATH, HOME, TERM, LANG); values never appear on a command line (bwrap inherits them from this script's environment, docker uses
-# -e NAME). --guards ro (default) mounts the factory's own files (.claude .agents scripts AGENTS.md CLAUDE.md .open-factory .github
-# .codex .cursor .gemini .mcp.json GEMINI.md rules-src .factory ..., .git/hooks .git/config .git/info) read-only inside the project,
+# -e NAME). --guards ro (default) mounts the factory's own files (.claude .agents scripts AGENTS.md CLAUDE.md .github .codex .cursor
+# .gemini .mcp.json GEMINI.md rules-src, the protective children of .factory and .open-factory, .git/hooks .git/config .git/info) read-only inside the project,
 # so a sandboxed agent cannot rewrite the guards that run outside it. A guard path that is a symlink is refused. --image sets the Docker image (default $OPEN_FACTORY_SANDBOX_IMAGE
 # or ubuntu:24.04: it must contain the tools CMD needs). See docs/sandbox.md for what this does and does not protect.
 # Bash 3.2 compatible. Exit 2 on a usage error or when no engine is available; otherwise the command's own exit code.
 set -u
+orig_args=("$@")
 die() { echo "factory-sandbox: $*" >&2; exit 2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -78,20 +79,41 @@ gadd() { # gadd <path relative to the project>
   [ "$r" = "$proj/$rel" ] || die "refusing: guard path $rel resolves outside the project ($r)"
   gpaths+=("$rel")
 }
+placeholders=(); gdirs=""
 if [ "$guards" = ro ]; then
-  for g in .claude .agents scripts AGENTS.md CLAUDE.md .open-factory .factory .github .codex .cursor .gemini .vscode .devcontainer \
+  for g in .claude .agents scripts AGENTS.md CLAUDE.md .github .codex .cursor .gemini .vscode .devcontainer \
            .cargo .githooks .husky .mcp.json GEMINI.md .cursorrules .gitattributes .gitmodules rules-src; do gadd "$g"; done
+  # .factory and .open-factory are NOT bound as a whole: the runner needs .factory/runs and .factory/lanes writable. Only the
+  # protective children that exist are read-only (a missing one cannot be bound; create it before the run).
+  for g in .factory/memory .factory/stack.conf .factory/STOP .open-factory/audit .open-factory/audit.enabled .open-factory/risk-tiers.conf \
+           .open-factory/trust .open-factory/manifest.json .open-factory/strict-shell; do gadd "$g"; done
+  [ -L "$proj/.factory" ] && die "refusing: guard path .factory is a symlink"
+  [ -L "$proj/.open-factory" ] && die "refusing: guard path .open-factory is a symlink"
+  if [ -d "$proj/.factory" ] && [ ! -d "$proj/.factory/runs" ] && [ "$dry" = 0 ]; then mkdir -p "$proj/.factory/runs" || die "cannot create .factory/runs"; fi
   # git: hooks, config and info of the repository. .git is a directory, or a file (worktree) pointing at a git dir that may
   # live inside the project; a git dir outside the project is already read-only (the rest of the host is mounted read-only).
-  gdirs=""
   [ -d "$proj/.git" ] && gdirs=".git"
+  [ -f "$proj/.git" ] && gadd .git
   if [ -e "$proj/.git" ] && have git; then
     for gd in "$(git -C "$proj" rev-parse --absolute-git-dir 2>/dev/null)" "$(git -C "$proj" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; do
       case "$gd" in "$proj"/*) rel=${gd#"$proj"/}; case " $gdirs " in *" $rel "*) ;; *) gdirs="$gdirs $rel";; esac;; esac
     done
   fi
   [ -L "$proj/.git" ] && die "refusing: guard path .git is a symlink"
-  for gd in $gdirs; do for g in hooks config info; do gadd "$gd/$g"; done; done
+  for gd in $gdirs; do
+    case "$gd" in */worktrees/*) ;; *)
+      for x in commondir config.worktree; do [ -e "$proj/$gd/$x" ] && die "refusing: $gd/$x exists in a non-worktree git dir (it redirects git to another repository's hooks and config); remove it"; done;;
+    esac
+    for g in hooks config info; do gadd "$gd/$g"; done
+    # a missing hooks dir is protected too (otherwise the agent creates one that runs on the next host-side git command)
+    [ -e "$proj/$gd/hooks" ] || [ -L "$proj/$gd/hooks" ] || placeholders+=("$gd/hooks")
+  done
+fi
+emptyd=""
+if [ ${#placeholders[@]} -gt 0 ]; then
+  if [ "$dry" = 1 ]; then emptyd="${TMPDIR:-/tmp}/factory-sandbox-empty.DRYRUN"
+  else emptyd=$(mktemp -d "${TMPDIR:-/tmp}/factory-sandbox-empty.XXXXXX") || die "cannot create a temporary directory"; trap 'rm -rf "$emptyd"' EXIT; fi
+  case "$emptyd" in *[[:space:]]*|*:*|*,*) die "temporary directory path must not contain spaces, colons or commas: $emptyd";; esac
 fi
 cmd=()
 if [ "$engine" = bwrap ]; then
@@ -108,7 +130,7 @@ if [ "$engine" = bwrap ]; then
   # ssh-agent, gpg-agent, pipewire, keyring) and mounted secrets. Replace it with an empty tmpfs and mask the well-known entries
   # explicitly, also under /var/run (usually a symlink to /run) and $XDG_RUNTIME_DIR wherever it is.
   cmd+=(--tmpfs /run --tmpfs /run/user --tmpfs /run/secrets --ro-bind /dev/null /run/dbus/system_bus_socket)
-  if [ -d /var/run ]; then cmd+=(--tmpfs /var/run/secrets); fi
+  if [ -d /var/run ] && [ ! -L /var/run ]; then cmd+=(--tmpfs /var/run/secrets); fi
   case "${XDG_RUNTIME_DIR:-}" in
     /*[[:space:]]*|/*:*|/*,*) ;;
     /*) if [ -d "$XDG_RUNTIME_DIR" ]; then
@@ -118,6 +140,7 @@ if [ "$engine" = bwrap ]; then
   esac
   cmd+=(--bind "$proj" "$proj")
   for g in ${gpaths[@]+"${gpaths[@]}"}; do cmd+=(--ro-bind "$proj/$g" "$proj/$g"); done
+  for g in ${placeholders[@]+"${placeholders[@]}"}; do cmd+=(--ro-bind "$emptyd" "$proj/$g"); done
   cmd+=(--chdir "$proj" --setenv HOME "$home")
   cmd+=(-- "$@")
   passed=()
@@ -131,6 +154,7 @@ else
        -e HOME=/home/sandbox -e TERM="${TERM:-dumb}" -e LANG="${LANG:-C.UTF-8}"
        -v "$proj:/work:rw" -w /work)
   for g in ${gpaths[@]+"${gpaths[@]}"}; do cmd+=(-v "$proj/$g:/work/$g:ro"); done
+  for g in ${placeholders[@]+"${placeholders[@]}"}; do cmd+=(-v "$emptyd:/work/$g:ro"); done
   for e in ${envs[@]+"${envs[@]}"}; do [ -n "${!e+x}" ] && cmd+=(-e "$e"); done   # -e NAME copies the host value without printing it
   [ -t 0 ] && [ -t 1 ] && cmd+=(-t)
   cmd+=("$image" "$@")
@@ -146,8 +170,42 @@ fi
 if [ "$engine" = bwrap ]; then
   # keep only PATH HOME TERM LANG and the --env names in this process; bwrap and the sandbox inherit exactly that
   keep=" PATH HOME TERM LANG ${passed[*]+${passed[*]}} "
-  for v in $(compgen -A function); do case "$v" in die|have|usage|gadd) ;; *) unset -f "$v" 2>/dev/null;; esac; done   # exported functions travel in the environment too
+  reexec=${_FACTORY_SANDBOX_REEXEC:-}
+  for v in $(compgen -A function); do case "$v" in die|have|usage|gadd|snap|hooks_sig) ;; *) unset -f "$v" 2>/dev/null;; esac; done   # exported functions travel in the environment too
   for v in $(compgen -e); do case "$keep" in *" $v "*) ;; *) unset "$v" 2>/dev/null;; esac; done
   export HOME="$home" PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}" TERM="${TERM:-dumb}" LANG="${LANG:-C.UTF-8}"
+  # airtight check: bash cannot unset a variable whose name is not a valid identifier (db.password) and passes it on. Verify with
+  # env -0; if anything else is left, re-exec under env -u NAME for each leftover (names only on the command line, values never).
+  if env -0 >/dev/null 2>&1; then
+    leftover=()
+    while IFS= read -r -d '' kv; do
+      n=${kv%%=*}
+      case "$keep" in *" $n "*) ;; *) case "$n" in _|SHLVL|PWD|OLDPWD) ;; *) leftover+=("$n");; esac;; esac   # bash manages these four itself
+    done < <(env -0)
+    if [ ${#leftover[@]} -gt 0 ]; then
+      [ "$reexec" = 1 ] && die "cannot clean the environment (still holds: ${leftover[*]})"
+      uargs=(); for n in "${leftover[@]}"; do uargs+=(-u "$n"); done
+      exec env "${uargs[@]}" _FACTORY_SANDBOX_REEXEC=1 bash "$0" "${orig_args[@]}"
+    fi
+  fi
 fi
-exec "${cmd[@]}"
+# git-dir integrity: the engine runs as a child (not exec) so the files that redirect git can be checked after it exits.
+hooks_sig() { [ -d "$1" ] && (cd "$1" 2>/dev/null && { find . -mindepth 1 2>/dev/null | LC_ALL=C sort; find . -mindepth 1 -type f -exec cksum {} + 2>/dev/null | LC_ALL=C sort; }); return 0; }
+snap() {
+  local gd
+  for gd in $gdirs; do
+    printf '%s %s %s [%s]\n' "$gd" "$([ -e "$proj/$gd/commondir" ] && echo 1 || echo 0)" "$([ -e "$proj/$gd/config.worktree" ] && echo 1 || echo 0)" "$(hooks_sig "$proj/$gd/hooks" | cksum)"
+  done
+  [ -f "$proj/.git" ] && cksum < "$proj/.git"
+  return 0
+}
+before=""; [ "$guards" = ro ] && before=$(snap)
+"${cmd[@]}"; rc=$?
+if [ "$guards" = ro ]; then
+  after=$(snap)
+  if [ "$before" != "$after" ]; then
+    echo "factory-sandbox: ERROR: the git directory changed during the run (.git/commondir, .git/config.worktree, the hooks directory or the .git file). Treat this run as hostile: inspect .git before running any git command on the host." >&2
+    exit 4
+  fi
+fi
+exit "$rc"

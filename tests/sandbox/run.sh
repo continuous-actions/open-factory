@@ -68,16 +68,67 @@ run --engine docker --dry-run -- true
 chk "docker: only the project is mounted (no /run, /var/run, sockets)" 0 "!/run" "!/var/run" "!.sock" "!--volumes-from" "!--device"
 [ "$(printf '%s' "$out" | grep -o -- ' -v ' | wc -l)" -ge 1 ] && ok "docker: -v only for the project and guards" || bad "docker -v" "$out"
 # guard paths (H2, M1)
-for g in .git/hooks .git/config .git/info .open-factory .github .codex .cursor .gemini .mcp.json GEMINI.md rules-src .factory; do
+for g in .git/hooks .git/config .git/info .open-factory/audit .open-factory/trust .open-factory/risk-tiers.conf .open-factory/manifest.json .factory/memory .factory/stack.conf .github .codex .cursor .gemini .mcp.json GEMINI.md rules-src; do
   if [ "${g#.git/}" != "$g" ]; then mkdir -p "$tmp/p/.git"; fi
-  case "$g" in *.json|*.md|.git/config) mkdir -p "$tmp/p/$(dirname "$g")"; : > "$tmp/p/$g";; *) mkdir -p "$tmp/p/$g";; esac
+  case "$g" in *.json|*.md|*.conf|.git/config) mkdir -p "$tmp/p/$(dirname "$g")"; : > "$tmp/p/$g";; *) mkdir -p "$tmp/p/$g";; esac
 done
 run --engine bwrap --dry-run -- true
-allg=1; for g in .git/hooks .git/config .git/info .open-factory .github .codex .cursor .gemini .mcp.json GEMINI.md rules-src .factory; do has "--ro-bind $tmp/p/$g $tmp/p/$g" || { allg=0; echo "  missing $g"; }; done
+allg=1; for g in .git/hooks .git/config .git/info .open-factory/audit .open-factory/trust .open-factory/risk-tiers.conf .open-factory/manifest.json .factory/memory .factory/stack.conf .github .codex .cursor .gemini .mcp.json GEMINI.md rules-src; do has "--ro-bind $tmp/p/$g $tmp/p/$g" || { allg=0; echo "  missing $g"; }; done
 [ $allg = 1 ] && ok "bwrap: extended guard paths read-only" || bad "bwrap extended guards" "$out"
 run --engine docker --dry-run -- true
-allg=1; for g in .git/hooks .git/config .git/info .open-factory .github .codex .cursor .gemini .mcp.json GEMINI.md rules-src .factory; do has "-v $tmp/p/$g:/work/$g:ro" || { allg=0; echo "  missing $g"; }; done
+allg=1; for g in .git/hooks .git/config .git/info .open-factory/audit .open-factory/trust .open-factory/risk-tiers.conf .open-factory/manifest.json .factory/memory .factory/stack.conf .github .codex .cursor .gemini .mcp.json GEMINI.md rules-src; do has "-v $tmp/p/$g:/work/$g:ro" || { allg=0; echo "  missing $g"; }; done
 [ $allg = 1 ] && ok "docker: extended guard paths read-only" || bad "docker extended guards" "$out"
+# H2: .factory and .open-factory are not bound as a whole; runs stays writable
+run --engine bwrap --dry-run -- true
+has "--ro-bind $tmp/p/.factory $tmp/p/.factory" && bad "H2 .factory bound whole" "$out" || ok "H2: .factory not read-only as a whole"
+has "--ro-bind $tmp/p/.open-factory $tmp/p/.open-factory" && bad "H2 .open-factory bound whole" "$out" || ok "H2: .open-factory not read-only as a whole"
+has "$tmp/p/.factory/runs" && bad "H2 runs ro" "$out" || ok "H2: .factory/runs stays writable (not bound)"
+run --engine docker --dry-run -- true
+has "/work/.factory/runs" || has ":/work/.factory:ro" && bad "H2 docker" "$out" || ok "H2: docker keeps .factory/runs writable"
+mkdir -p "$tmp/p/.factory/runs"
+run --engine bwrap --dry-run -- true
+has "$tmp/p/.factory/runs" && bad "H2 existing runs ro" "$out" || ok "H2: an existing .factory/runs is never bound read-only"
+rmdir "$tmp/p/.factory/runs"
+# H3: /var/run symlink -> no --tmpfs /var/run/secrets
+if [ -L /var/run ]; then run --engine bwrap --dry-run -- true; has "--tmpfs /var/run/secrets" && bad "H3 symlinked /var/run" "$out" || ok "H3: no --tmpfs /var/run/secrets when /var/run is a symlink"; fi
+# H1: git dir hardening
+mkdir -p "$tmp/g/.git"
+out=$(cd "$tmp/g" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "H1: absent .git/hooks gets an empty read-only placeholder" 0 "--ro-bind " "$tmp/g/.git/hooks"
+printf '%s' "$out" | grep -Eq -- "--ro-bind [^ ]*factory-sandbox-empty[^ ]* $tmp/g/\.git/hooks" && ok "H1: placeholder is an empty temp dir" || bad "H1 placeholder" "$out"
+out=$(cd "$tmp/g" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine docker --dry-run -- true 2>&1); rc=$?
+chk "H1: docker placeholder for .git/hooks" 0 ":/work/.git/hooks:ro"
+: > "$tmp/g/.git/commondir"
+out=$(cd "$tmp/g" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "H1: .git/commondir in a plain git dir refused" 2 "commondir"
+rm "$tmp/g/.git/commondir"; : > "$tmp/g/.git/config.worktree"
+out=$(cd "$tmp/g" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "H1: .git/config.worktree refused" 2 "config.worktree"
+rm "$tmp/g/.git/config.worktree"
+mkdir -p "$tmp/gf/real" "$tmp/gf/proj"; echo "gitdir: $tmp/gf/real" > "$tmp/gf/proj/.git"
+out=$(cd "$tmp/gf/proj" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "H1: a .git file is bound read-only" 0 "--ro-bind $tmp/gf/proj/.git $tmp/gf/proj/.git"
+# H1/M1: real runs against a fake engine (the child is not exec'd, the git dir is verified afterwards, the environment is airtight)
+mkdir -p "$tmp/fb"
+printf '#!/bin/sh\nexit 7\n' > "$tmp/fb/bwrap"; chmod +x "$tmp/fb/bwrap"
+out=$(cd "$tmp/g" && HOME="$fh" PATH="$tmp/fb:/usr/bin:/bin" bash "$S" --engine bwrap -- true 2>&1); rc=$?
+[ "$rc" = 7 ] && ok "H1: the engine's exit code is passed through (child, not exec)" || bad "H1 rc passthrough" "rc=$rc $out"
+printf '#!/bin/sh\ntouch "$PWD/.git/commondir"; exit 0\n' > "$tmp/fb/bwrap"
+out=$(cd "$tmp/g" && HOME="$fh" PATH="$tmp/fb:/usr/bin:/bin" bash "$S" --engine bwrap -- true 2>&1); rc=$?
+chk "H1: a commondir planted during the run is detected (exit 4)" 4 "ERROR" "commondir"
+rm -f "$tmp/g/.git/commondir"
+printf '#!/bin/sh\nmkdir -p "$PWD/.git/hooks"; echo x > "$PWD/.git/hooks/pre-commit"; exit 0\n' > "$tmp/fb/bwrap"
+out=$(cd "$tmp/g" && HOME="$fh" PATH="$tmp/fb:/usr/bin:/bin" bash "$S" --engine bwrap -- true 2>&1); rc=$?
+chk "H1: a hook planted during the run is detected (exit 4)" 4 "ERROR"
+rm -rf "$tmp/g/.git/hooks"
+mkdir -p "$tmp/gf2/real" "$tmp/gf2/proj"; echo "gitdir: $tmp/gf2/real" > "$tmp/gf2/proj/.git"
+printf '#!/bin/sh\necho "gitdir: /elsewhere" > "$PWD/.git"; exit 0\n' > "$tmp/fb/bwrap"
+out=$(cd "$tmp/gf2/proj" && HOME="$fh" PATH="$tmp/fb:/usr/bin:/bin" bash "$S" --engine bwrap -- true 2>&1); rc=$?
+chk "H1: a rewritten .git file is detected (exit 4)" 4 "ERROR"
+printf '#!/bin/sh\nenv > "%s"; exit 0\n' "$tmp/envout2" > "$tmp/fb/bwrap"
+mkdir -p "$tmp/e"
+out=$(cd "$tmp/e" && env 'db.password=hunter2' SB_SECRET=zzz KEEP_ME=1 HOME="$fh" PATH="$tmp/fb:/usr/bin:/bin" bash "$S" --engine bwrap --env KEEP_ME -- true 2>&1); rc=$?
+if [ "$rc" = 0 ] && [ -f "$tmp/envout2" ] && ! grep -q 'hunter2\|db.password\|zzz' "$tmp/envout2" && grep -q '^KEEP_ME=1' "$tmp/envout2" && grep -q '^PATH=' "$tmp/envout2"; then ok "M1: an env var named db.password (not unsettable) does not reach the engine; --env value kept"; else bad "M1 db.password" "rc=$rc $out $(cat "$tmp/envout2" 2>/dev/null | cut -d= -f1 | tr '\n' ' ')"; fi
 # a symlinked guard path is refused
 mkdir -p "$tmp/q/real"; ln -s real "$tmp/q/.github"; ln -s real "$tmp/q/.claude"
 out=$(cd "$tmp/q" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?

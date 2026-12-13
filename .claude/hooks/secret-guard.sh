@@ -657,7 +657,7 @@ strict_extra() {
   c=$(printf '%s\n' "$1" | tr '\n' ';')
   printf '%s\n' "$c" | grep -Eq '(^|[^A-Za-z0-9_./-])'"$2"'([^A-Za-z0-9_-]|$)' || return 0
   if printf '%s\n' "$c" | grep -Eq '\$\{?IFS([^A-Za-z0-9_]|$)'; then deny='$IFS used as a word separator'
-  elif printf '%s\n' "$c" | grep -Eq '(^|[^A-Za-z0-9_$.-])\.[A-Za-z0-9_-]*\{[^}[:space:]]*\}|(^|[[:space:]=;&|(])\{\.[^}[:space:]]*\}'; then deny='a brace-expansion word that joins a dot-prefixed name'
+  elif printf '%s\n' "$c" | sed -E 's/\{[0-9]*,?[0-9]*\}/Q/g' | grep -Eq '(^|[^A-Za-z0-9_$.^-])\.[A-Za-z0-9_-]*\{[^}[:space:]]*\}|(^|[[:space:]=;&|(])\{\.[^}[:space:]]*\}'; then deny='a brace-expansion word that joins a dot-prefixed name'
   fi
   if [ -z "$deny" ]; then
     # names set in this command: name=value (also export/declare/local, name+=), read [-opts] names, for name in
@@ -739,6 +739,15 @@ sg_match() { case "$1" in $2) return 0;; esac; return 1; }   # sg_match <name> <
 sg_excluded() { # sg_excluded <relative path of the file>: 0 when this command's own filters keep the search off it
   local rel=$1 base=${1##*/} comp g n e k last="" m dirs=""
   case "$rel" in */*) dirs=${rel%/*}; dirs=${dirs//\// };; esac
+  for e in ${SG_RS[@]+"${SG_RS[@]}"}; do   # rsync include/exclude rules: the FIRST rule that matches the file or a directory above it decides
+    k=${e%%|*}; g=${e#*|}; g=${g#./}; g=${g#\*\*/}; g=${g%/}; g=${g#/}
+    [ -n "$g" ] || continue
+    m=0
+    sg_match "$base" "$g" && m=1
+    [ "$m" = 1 ] || sg_match "$rel" "$g" && m=1
+    if [ "$m" = 0 ]; then set -f; for comp in $dirs; do sg_match "$comp" "$g" && m=1; done; set +f; fi
+    if [ "$m" = 1 ]; then [ "$k" = x ] && return 0; return 1; fi
+  done
   if [ "${#SG_FOPT[@]}" -gt 0 ]; then   # grep --include/--exclude: the last matching one wins; none matching: read unless the first is --include
     for e in "${SG_FOPT[@]}"; do k=${e%%:*}; g=${e#*:}; sg_match "$base" "$g" && last=$k; done
     if [ -n "$last" ]; then [ "$last" = x ] && return 0
@@ -748,6 +757,10 @@ sg_excluded() { # sg_excluded <relative path of the file>: 0 when this command's
     n=1; for g in "${SG_INCL[@]}"; do sg_match "$base" "$g" && n=0; done
     [ "$n" = 1 ] && return 0
   fi
+  for g in ${SG_ZX[@]+"${SG_ZX[@]}"}; do   # zip -x: the pattern is matched against the whole stored path, and * also crosses /
+    g=${g#./}; [ -n "$g" ] || continue
+    sg_match "${EX_PFX:+$EX_PFX/}$rel" "$g" && return 0
+  done
   for g in ${SG_XF[@]+"${SG_XF[@]}"}; do   # file exclusions
     g=${g#./}; g=${g#\*\*/}; g=${g%/}; g=${g#/}
     [ -n "$g" ] || continue
@@ -854,7 +867,8 @@ sg_strip_excl() {
     tool=""; sg_is_search_seg "$seg" || tool=$(ex_seg_tool "$seg")
     if [ -n "$tool" ]; then   # the operands of tar/rsync --exclude, zip -x, find -not -name, git archive pathspecs name what is NOT to be read
       case "$tool" in
-        tar|rsync) seg=$(printf '%s\n' "$seg" | sed -E -e "s/--exclude(-from)?(=| )$op/--exclude X/g" -e "s/(^|[[:space:]])-X[[:space:]]$op/\1-X X/g" -e "s/(--filter(=| )|(^|[[:space:]])-f[[:space:]])[\"']-[[:space:]]?[^\"']+[\"']?/\1X/g");;
+        tar) seg=$(printf '%s\n' "$seg" | sed -E -e "s/--exclude(-from)?(=| )$op/--exclude X/g" -e "s/(^|[[:space:]])-X[[:space:]]$op/\1-X X/g");;   # -X is tar's exclude-from only (rsync -X is xattrs)
+        rsync) seg=$(printf '%s\n' "$seg" | sed -E -e "s/--(exclude|include)(-from)?(=| )$op/--exclude X/g" -e "s/(--filter(=| )|(^|[[:space:]])-f[[:space:]])[\"'][-+][[:space:]]?[^\"']+[\"']?/\1X/g");;
         zip) seg=$(printf '%s\n' "$seg" | sed -E -e "s/(^|[[:space:]])(-x|--exclude)([[:space:]]+[^-[:space:];&|<>()\`\$][^[:space:];&|<>()\`\$]*)+/\1-x X/g");;
         find) seg=$(printf '%s\n' "$seg" | sed -E -e "s/(-not|!)[[:space:]]+-(i?name|i?path|i?wholename)[[:space:]]+$op/\1 -name X/g" -e "s/-(i?name|i?path)[[:space:]]+$op[[:space:]]+-prune/-name X -prune/g");;
         gitx) seg=$(printf '%s\n' "$seg" | sed -E -e "s/:\([^)]*exclude[^)]*\)$op/:X/g" -e "s/:[!^]$op/:X/g");;
@@ -1009,7 +1023,7 @@ SGEOF
 # covered, cpio, pax, rclone, scp -r), interpreters, a find that is only listed (find . -name x -print) or fed to a non-listed verb.
 EX_READERS=" cat tac less more head tail nl od xxd hexdump strings base64 grep egrep fgrep rg ag ack cp mv tar bsdtar zip rsync scp curl sed awk bat sort "
 ex_reader() { case "$EX_READERS" in *" ${1##*/} "*) return 0;; esac; return 1; }
-ex_clear() { SG_XF=(); SG_XD=(); SG_XP=(); SG_FOPT=(); SG_INCL=(); SG_ACKRE=(); }
+ex_clear() { SG_XF=(); SG_XD=(); SG_XP=(); SG_FOPT=(); SG_INCL=(); SG_ACKRE=(); SG_RS=(); SG_ZX=(); EX_PFX=""; }
 ex_cmd() { # sets EX_V (command word) and EX_I (index after it) from the array tk: assignments and wrappers are skipped
   local i=0 n=${#tk[@]} t w=0
   EX_V=""
@@ -1027,45 +1041,88 @@ ex_exfile() { # ex_exfile <file>: the lines of a tar/rsync exclude-from file bec
   local f=$1 l k=0
   case "$f" in /*) ;; *) f=$EX_CUR/$f;; esac
   [ -r "$f" ] && [ -f "$f" ] || return 0
-  while IFS= read -r l && [ "$k" -lt 200 ]; do k=$((k+1)); l=${l%$'\r'}; case "$l" in ''|'#'*) continue;; esac; SG_XF+=("$l"); SG_XD+=("$l"); done < "$f"
+  while IFS= read -r l && [ "$k" -lt 200 ]; do
+    k=$((k+1)); l=${l%$'\r'}; case "$l" in ''|'#'*) continue;; esac
+    if [ "${EX_RSYNC:-0}" = 1 ]; then
+      case "$l" in '+ '*) SG_RS+=("i|${l#+ }");; '- '*) SG_RS+=("x|${l#- }");; *) SG_RS+=("${EX_FROMKIND:-x}|$l");; esac
+    else SG_XF+=("$l"); SG_XD+=("$l"); fi
+  done < "$f"
 }
 ex_targets() { # ex_targets <base> <words...>: scans what each word names, as the shell would expand it
-  local b=$1 t m dirp; shift
+  local b=$1 t m dirp cnt; shift
   EX_WHAT=${EX_WHAT:-a whole-tree read}
   for t in "$@"; do
+    EX_PFX=""
     case "$t" in
       *'$'*|*$'\003'*) sg_scan "$b"; continue;;
       *[\*\?\[]*)
+        cnt=0
         while IFS= read -r m; do
           [ -n "$m" ] || continue
-          if [ -d "$b/$m" ]; then dirp=$(cg_resolve "$b" "$m") && sg_scan "$dirp"
+          cnt=$((cnt+1)); [ "$cnt" -le 1000 ] || { sg_scan "$b"; break; }   # a glob with more matches than this is judged as the whole directory
+          if [ -d "$b/$m" ]; then EX_PFX=${m#./}; EX_PFX=${EX_PFX%/}; dirp=$(cg_resolve "$b" "$m") && sg_scan "$dirp"; EX_PFX=""
           elif secret_path "$b/$m"; then sg_excluded "$m" || sg_deny "$m" "$b"; fi
         done < <(cd -P -- "$b" 2>/dev/null && compgen -G "$t")
         continue;;
     esac
+    EX_PFX=${t#./}; EX_PFX=${EX_PFX#/}; EX_PFX=${EX_PFX%/}; [ "$EX_PFX" = . ] && EX_PFX=""
     dirp=$(cg_resolve "$b" "$t") && sg_scan "$dirp"
   done
 }
-ex_find() { # words after find
-  local t nxt neg=0 last="" hasor=0 inroots=1 reading=0 x
-  local -a incl=()
+ex_find() { # words after find: the expression is split at top-level -o into branches; each branch keeps its own filters
+  local t nxt neg=0 inroots=1 x depth=0 ign=0 nb=0 i
+  local -a bp=() bn=() gs=() ap=() xf=() allp=()
+  local bpr=0 bex=0 brd=0 bany=0 allhave=1 nact=0 anyread=0
+  local -a rpr=() rrd=() rex=() rps=() rns=()   # per closed branch (patterns joined with \001)
   ex_clear; FD_ROOTS=(); FD_PEND=1
+  fd_close() {
+    if [ "$bany" = 1 ]; then
+      rps[nb]=$(IFS=$'\001'; printf '%s' "${bp[*]:-}"); rns[nb]=$(IFS=$'\001'; printf '%s' "${bn[*]:-}")
+      rpr[nb]=$bpr; rrd[nb]=$brd; rex[nb]=$bex; nb=$((nb+1))
+    fi
+    bp=(); bn=(); bpr=0; bex=0; brd=0; bany=0; neg=0
+  }
   while [ $# -gt 0 ]; do
     t=$1; shift
     if [ "$inroots" = 1 ]; then case "$t" in -*|'!'|'\('|'(') inroots=0;; *) FD_ROOTS+=("$t"); continue;; esac; fi
     case "$t" in
-      -not|'!') neg=1; continue;;
-      -name|-iname|-path|-ipath|-wholename|-iwholename) nxt=${1:-}; [ $# -gt 0 ] && shift; last=$nxt
-        if [ "$neg" = 1 ]; then SG_XF+=("$nxt"); else incl+=("$nxt"); fi;;
-      -prune) [ -n "$last" ] && { SG_XF+=("$last"); SG_XD+=("$last"); };;
-      -o|-or) hasor=1;;
-      -exec|-execdir|-ok|-okdir) ex_reader "${1:-x}" && reading=1
+      -not|'!') neg=$((1-neg)); continue;;
+      '\('|'(') gs[depth]=$neg; [ "$neg" = 1 ] && ign=$((ign+1)); depth=$((depth+1)); neg=0; bany=1; continue;;
+      '\)'|')') if [ "$depth" -gt 0 ]; then depth=$((depth-1)); [ "${gs[depth]:-0}" = 1 ] && ign=$((ign-1)); fi; neg=0; continue;;
+      -name|-iname|-path|-ipath|-wholename|-iwholename) nxt=${1:-}; [ $# -gt 0 ] && shift; bany=1
+        if [ "$ign" = 0 ]; then
+          if [ "$neg" = 1 ]; then [ "$depth" = 0 ] && bn+=("$nxt"); else bp+=("$nxt"); fi
+        fi;;
+      -prune) bpr=1; bany=1;;
+      -o|-or) if [ "$depth" = 0 ]; then fd_close; continue; fi;;
+      -exec|-execdir|-ok|-okdir) bex=1; bany=1; ex_reader "${1:-x}" && brd=1
         while [ $# -gt 0 ]; do x=$1; shift; case "$x" in $'\003'|+) break;; esac; done;;
+      *) bany=1;;
     esac
     neg=0
   done
-  [ "$hasor" = 1 ] || [ "${#incl[@]}" = 0 ] || SG_INCL=("${incl[@]}")
-  [ "$reading" = 1 ] || [ "$EX_SUBFIND" = 1 ] || return 0
+  fd_close
+  # a branch that only prunes (-name X -prune) keeps the files it matches out of the branches after it; a branch with a reading
+  # exec is an action branch; without one every other branch counts (its files are listed into xargs / a substitution).
+  # Positive name filters limit the search only when every action branch has one; -not -name counts for a single action branch.
+  for ((i=0;i<nb;i++)); do [ "${rrd[i]}" = 1 ] && anyread=1; done
+  for ((i=0;i<nb;i++)); do
+    if [ "${rpr[i]}" = 1 ] && [ "${rex[i]}" = 0 ] && [ -z "${rns[i]}" ]; then
+      if [ "$nact" = 0 ]; then
+        IFS=$'\001' read -r -a ap <<< "${rps[i]}"
+        for x in ${ap[@]+"${ap[@]}"}; do [ -n "$x" ] && { SG_XF+=("$x"); SG_XD+=("$x"); }; done
+      fi
+      continue
+    fi
+    if [ "$anyread" = 1 ]; then [ "${rrd[i]}" = 1 ] || continue; fi
+    nact=$((nact+1))
+    if [ -z "${rps[i]}" ]; then allhave=0; else IFS=$'\001' read -r -a ap <<< "${rps[i]}"; allp+=("${ap[@]}"); fi
+    IFS=$'\001' read -r -a xf <<< "${rns[i]}"
+  done
+  [ "$nact" -ge 1 ] || return 0
+  if [ "$allhave" = 1 ] && [ "${#allp[@]}" -gt 0 ]; then SG_INCL=("${allp[@]}"); fi
+  if [ "$nact" = 1 ]; then for x in ${xf[@]+"${xf[@]}"}; do [ -n "$x" ] && SG_XF+=("$x"); done; fi
+  [ "$anyread" = 1 ] || [ "$EX_SUBFIND" = 1 ] || return 0
   EX_WHAT="find (-exec or command substitution) reading files"
   [ "${#FD_ROOTS[@]}" -gt 0 ] || FD_ROOTS=(.)
   ex_targets "$EX_CUR" "${FD_ROOTS[@]}"
@@ -1124,7 +1181,7 @@ ex_zip() { # words after zip
       -i|--include) mode=i;;
       --recurse-paths) rec=1; mode="";;
       -?*) mode=""; case "${t#-}" in *[rR]*) rec=1;; esac;;
-      *) case "$mode" in x) SG_XF+=("$t"); SG_XD+=("$t");; i) ;; *) pos+=("$t");; esac;;
+      *) case "$mode" in x) SG_ZX+=("$t");; i) ;; *) pos+=("$t");; esac;;
     esac
   done
   [ "$rec" = 1 ] && [ "${#pos[@]}" -gt 1 ] || return 0
@@ -1151,21 +1208,20 @@ ex_cp() { # words after cp
   EX_WHAT="cp -r (cp has no exclude option)"; ex_targets "$EX_CUR" "${pos[@]}"
 }
 ex_rsync() { # words after rsync
-  local t rec=0 v
+  local t rec=0 v kind rule
   local -a pos=()
   ex_clear
   while [ $# -gt 0 ]; do
     t=$1; shift
     case "$t" in
       --recursive|--archive) rec=1;;
-      --exclude=*) SG_XF+=("${t#*=}"); SG_XD+=("${t#*=}");;
-      --exclude) SG_XF+=("${1:-}"); SG_XD+=("${1:-}"); [ $# -gt 0 ] && shift;;
-      --exclude-from=*) ex_exfile "${t#*=}";;
-      --exclude-from) ex_exfile "${1:-}"; [ $# -gt 0 ] && shift;;
-      --filter=*) v=${t#*=}; case "$v" in -*) v=${v#-}; v=${v# }; SG_XF+=("$v"); SG_XD+=("$v");; esac;;
-      --filter|-f) v=${1:-}; [ $# -gt 0 ] && shift
-        case "$v" in '- '*|-*) v=${v#-}; v=${v# }; SG_XF+=("$v"); SG_XD+=("$v");; esac;;
-      --rsh|--port|--include|--include-from|--files-from|--rsync-path|--log-file|--backup-dir|--suffix|--timeout|--bwlimit|--chmod|--out-format|-e|-M) [ $# -gt 0 ] && shift;;
+      --exclude-from=*) EX_RSYNC=1 EX_FROMKIND=x ex_exfile "${t#*=}";;
+      --exclude-from) EX_RSYNC=1 EX_FROMKIND=x ex_exfile "${1:-}"; [ $# -gt 0 ] && shift;;
+      --include-from=*) EX_RSYNC=1 EX_FROMKIND=i ex_exfile "${t#*=}";;
+      --include-from) EX_RSYNC=1 EX_FROMKIND=i ex_exfile "${1:-}"; [ $# -gt 0 ] && shift;;
+      --exclude=*|--include=*|--filter=*) ;;   # the rules are read in order from the raw command below
+      --exclude|--include|--filter|-f) [ $# -gt 0 ] && shift;;
+      --rsh|--port|--files-from|--rsync-path|--log-file|--backup-dir|--suffix|--timeout|--bwlimit|--chmod|--out-format|-e|-M) [ $# -gt 0 ] && shift;;
       --*) ;;
       -?*) case "${t#-}" in *[ra]*) rec=1;; esac; case "${t#-}" in *e) [ $# -gt 0 ] && shift;; esac;;
       *) pos+=("$t");;
@@ -1173,11 +1229,44 @@ ex_rsync() { # words after rsync
   done
   [ "$rec" = 1 ] && [ "${#pos[@]}" -gt 1 ] || return 0
   unset 'pos[${#pos[@]}-1]'
-  while IFS= read -r v; do [ -n "$v" ] && { SG_XF+=("$v"); SG_XD+=("$v"); }; done < <(printf '%s\n' "$EX_RAW" | grep -oE "(-f|--filter)[= ][\"']-[[:space:]]?[^\"']+" | sed -E "s/^(-f|--filter)[= ][\"']-[[:space:]]?//")   # quoted filter rules ('- .env*') are opaque after the quote pass
+  # include/exclude/filter rules: the first rule that matches a file decides, so their order matters (the quote pass hides quoted ones)
+  while IFS= read -r v; do
+    v=${v#"${v%%[![:space:]]*}"}; kind=${v%%[= ]*}; rule=${v#"$kind"}; rule=${rule#[= ]}; rule=${rule#"${rule%%[![:space:]]*}"}
+    case "$rule" in \"*\"|\'*\') rule=${rule:1:${#rule}-2};; esac
+    case "$kind" in
+      --exclude) SG_RS+=("x|$rule");;
+      --include) SG_RS+=("i|$rule");;
+      --filter|-f) case "$rule" in '+'*) rule=${rule#+}; SG_RS+=("i|${rule# }");; '-'*) rule=${rule#-}; SG_RS+=("x|${rule# }");; esac;;
+    esac
+  done < <(printf '%s\n' "$EX_RAW" | grep -oE "(^|[[:space:]])(--include|--exclude|--filter|-f)(=|[[:space:]]+)(\"[^\"]*\"|'[^']*'|[^[:space:];&|<>]+)")
   EX_WHAT="rsync"; ex_targets "$EX_CUR" "${pos[@]}"
 }
+ex_inscope() { # ex_inscope <path relative to the git directory>: 0 when one of the pathspec words in pos covers it (none: everything)
+  local p f=$1
+  [ "${#pos[@]}" -gt 0 ] || return 0
+  for p in "${pos[@]}"; do
+    p=${p#./}; p=${p%/}
+    case "$p" in ''|.) return 0;; esac
+    case "$f" in "$p"|"$p"/*) return 0;; esac
+    sg_match "$f" "$p" && return 0
+  done
+  return 1
+}
+ex_gitlist() { # ex_gitlist <git dir> <git args...>: a secret file in the NUL-separated file list is denied unless a filter keeps it out
+  local cb=$1 f out
+  shift
+  out=$(git -C "$cb" "$@" 2>/dev/null | tr '\0' '\001'; exit "${PIPESTATUS[0]}") || return 1
+  while IFS= read -r -d $'\001' f; do
+    case "${f##*/}" in .env|.env.*|*.env|.envrc) ;; *) continue;; esac
+    ex_inscope "$f" || continue
+    secret_path "$cb/$f" || continue
+    sg_excluded "$f" && continue
+    sg_deny "$f" "$cb"
+  done <<< "$out"$'\001'
+  return 0
+}
 ex_git() { # words after git
-  local t sub="" cb=$EX_CUR u=0 dd=0 treeish=1 r
+  local t sub="" cb=$EX_CUR u=0 all=0 dd=0 treeish="" r hadtree=0 save=0 push=0 letters ch
   local -a pos=()
   ex_clear
   while [ $# -gt 0 ]; do
@@ -1198,11 +1287,14 @@ ex_git() { # words after git
           -o|--output|--prefix|--format|--remote|--exec|--add-file) [ $# -gt 0 ] && shift;;
           -*) ;;
           :*) sg_pathspec "$t";;
-          *) if [ "$treeish" = 1 ]; then treeish=0; else pos+=("$t"); fi;;
+          *) if [ "$hadtree" = 0 ]; then hadtree=1; treeish=$t; else pos+=("$t"); fi;;
         esac
       done
+      EX_WHAT="git archive (no exclude option; use a pathspec like ':(exclude,glob)**/.env*')"
+      # an archive holds the tracked files of the tree-ish, not what is on disk: judge the files git lists for it
+      [ -n "$treeish" ] && case "$treeish" in *[\$\`]*) ;; *) ex_gitlist "$cb" ls-tree -r --name-only -z "$treeish" && return 0;; esac
       [ "${#pos[@]}" -gt 0 ] || pos=(.)
-      EX_WHAT="git archive (no exclude option; use a pathspec like ':(exclude,glob)**/.env*')"; ex_targets "$cb" "${pos[@]}";;
+      ex_targets "$cb" "${pos[@]}";;
     stash)
       while [ $# -gt 0 ]; do
         t=$1; shift
@@ -1210,16 +1302,26 @@ ex_git() { # words after git
         case "$t" in
           --) dd=1;;
           -m|--message) [ $# -gt 0 ] && shift;;
-          --*) r=${t#--}; r=${r%%=*}; [ -n "$r" ] && { case include-untracked in "$r"*) u=1;; esac; case all in "$r"*) u=1;; esac; };;
-          -?*) case "${t#-}" in *[ua]*) u=1;; esac;;
+          --message=*) ;;
+          --*) r=${t#--}; r=${r%%=*}; [ -n "$r" ] && { case include-untracked in "$r"*) u=1;; esac; case all in "$r"*) u=1; all=1;; esac; };;
+          -?*) letters=${t#-}   # -um MSG: letters after m are the message, a trailing m takes the next word
+            while [ -n "$letters" ]; do ch=${letters:0:1}; letters=${letters:1}
+              case "$ch" in u) u=1;; a) u=1; all=1;; m) [ -z "$letters" ] && [ $# -gt 0 ] && shift; break;; esac
+            done;;
           :*) sg_pathspec "$t";;
-          push|save|create|store) ;;
-          *) pos+=("$t");;
+          save) save=1;;
+          push) push=1;;
+          create|store) ;;
+          *) [ "$push" = 1 ] && pos+=("$t");;   # without "push" a bare word is the legacy stash message, not a pathspec
         esac
       done
       [ "$u" = 1 ] || return 0
+      EX_WHAT="git stash --include-untracked (stash pathspecs: git stash push -- <paths>)"
+      # untracked files are stashed, ignored ones only with -a: judge the files git lists
+      if [ "$all" = 1 ]; then ex_gitlist "$cb" ls-files -z --others && return 0
+      else ex_gitlist "$cb" ls-files -z --others --exclude-standard && return 0; fi
       [ "${#pos[@]}" -gt 0 ] || pos=(.)
-      EX_WHAT="git stash --include-untracked (stash pathspecs: git stash push -- <paths>)"; ex_targets "$cb" "${pos[@]}";;
+      ex_targets "$cb" "${pos[@]}";;
   esac
 }
 exfil_guard() {

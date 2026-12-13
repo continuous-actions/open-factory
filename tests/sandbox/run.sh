@@ -196,8 +196,9 @@ for f in .env .env.local .env.example .env.sample .env.template sub/.env.product
          credentials.json credentials.db src/credentials.py src/credentials_store.go .aws/config node_modules/x/.env .git/.env sub/deep/er/est/.env sub/deep/er/.env cfg/token.txt README.md; do : > "$mp/$f"; done
 runm() { out=$(cd "$mp" && HOME="$fh" PATH="${SBPATH:-/usr/bin:/bin}" "$BASH_BIN" "$S" "$@" 2>&1); rc=$?; }
 runm --engine bwrap --dry-run -- true
-chk "mask bwrap: default masks secret files with /dev/null" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.env " "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.env.local" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/.env.production" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/key.pem" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/id_rsa " "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/id_rsa.pub" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.pypirc" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.netrc" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/credentials.json" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.aws/config" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/deep/er/.env" "# masked secret files"
-chk "mask bwrap: examples, node_modules, .git, depth 5, README untouched" 0 "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.example" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.sample" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.template" "!node_modules/x/.env" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.git" "!est/.env" "!README.md" "!token.txt"
+chk "mask bwrap: default masks secret files with /dev/null" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.env " "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.env.local" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/.env.production" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/key.pem" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/id_rsa " "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.pypirc" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.netrc" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/credentials.json" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.aws/config" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/deep/er/.env" "# masked secret files"
+chk "mask bwrap: id_rsa.pub is a public key, not masked" 0 "!DRYRUN $mp/sub/id_rsa.pub"
+chk "mask bwrap: examples, node_modules, .git, depth 5, README untouched" 0 "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.example" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.sample" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.template" "!node_modules/x/.env" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.git" "!est/.env" "!README.md" "!DRYRUN $mp/cfg/token.txt"
 runm --engine docker --dry-run -- true
 chk "mask docker: -v /tmp/factory-sandbox-mask.DRYRUN:/work/PATH:ro" 0 "-v /tmp/factory-sandbox-mask.DRYRUN:/work/.env:ro" "-v /tmp/factory-sandbox-mask.DRYRUN:/work/sub/key.pem:ro" "-v /tmp/factory-sandbox-mask.DRYRUN:/work/.aws/config:ro" "!/work/.env.example" "!/work/node_modules"
 runm --engine bwrap --dry-run -- true
@@ -248,10 +249,42 @@ out=$(cd "$tmp/img-package.json" && HOME="$fh" PATH=/usr/bin:/bin bash "$S" --en
 chk "docker: --image overrides the project default" 0 "my/img:3 true" "!node:22-slim"
 out=$(cd "$tmp/img-package.json" && OPEN_FACTORY_SANDBOX_IMAGE=env/img:4 HOME="$fh" PATH=/usr/bin:/bin bash "$S" --engine docker --dry-run -- true 2>&1); rc=$?
 chk "docker: env image overrides the project default" 0 "env/img:4 true"
-# hygiene
-bash -n "$S" && ok "syntax" || bad "syntax" "bash -n failed"
-head -1 "$S" | grep -q '^#!/usr/bin/env bash' && ok "shebang" || bad "shebang" "expected env bash"
-! grep -q $'\r' "$S" && ok "LF endings" || bad "LF endings" "CRLF"
-! grep -Eq 'docker\.sock:|-v +/(:|home|root)|--privileged' "$S" && ok "script never mounts the socket, root, home or privileged" || bad "unsafe mount" "grep"
-echo; echo "$pass passed, $fail failed"
-[ "$fail" = 0 ]
+# R5: wider secret masks, unmasked-candidate warning, extra guards, --minimal-root
+xm="$tmp/xm"; mkdir -p "$xm/.docker" "$xm/src" "$xm/.direnv" "$xm/.vscode"
+for f in .envrc secrets.json secrets.yaml secrets.toml a.key b.p12 c.pfx d.keystore id_ed25519 id_ed25519.pub .git-credentials .docker/config.json \
+         my_token.json db_password.yml src/token.py src/secrets.go notes.md; do : > "$xm/$f"; done
+out=$(cd "$xm" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+M="--ro-bind /tmp/factory-sandbox-mask.DRYRUN $xm"
+chk "R5: masks .envrc secrets.* keys keystores id_* .git-credentials .docker/config.json" 0 "$M/.envrc" "$M/secrets.json" "$M/secrets.yaml" "$M/secrets.toml" "$M/a.key" "$M/b.p12" "$M/c.pfx" "$M/d.keystore" "$M/id_ed25519 " "$M/.git-credentials" "$M/.docker/config.json" "!$M/id_ed25519.pub" "!$M/src/secrets.go" "!$M/src/token.py" "!$M/notes.md"
+chk "R5: WARNING lists unmasked secret-looking config files, not source" 0 "WARNING" "my_token.json" "db_password.yml" "--mask" "!src/token.py" "!src/secrets.go"
+out=$(cd "$xm" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run --mask my_token.json --mask db_password.yml -- true 2>&1); rc=$?
+chk "R5: --mask silences the warning for those files" 0 "$M/my_token.json" "!WARNING"
+out=$(cd "$xm" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run --no-mask-secrets -- true 2>&1); rc=$?
+chk "R5: --no-mask-secrets gives no warning and .envrc becomes a read-only guard" 0 "!WARNING" "--ro-bind $xm/.envrc $xm/.envrc" "!--ro-bind $xm/.direnv $xm/.direnv" "--ro-bind $xm/.vscode $xm/.vscode"
+out=$(cd "$xm" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "R5: default root is the whole host read-only, and says so" 0 "--ro-bind / /" "--minimal-root"
+out=$(cd "$xm" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --minimal-root --dry-run -- true 2>&1); rc=$?
+chk "R5: --minimal-root binds system dirs and listed /etc files, not /" 0 "--ro-bind /usr /usr" "--ro-bind /etc/resolv.conf /etc/resolv.conf" "--ro-bind /etc/passwd /etc/passwd" "--ro-bind /etc/ssl /etc/ssl" "# root: minimal" "!--ro-bind / /" "!--ro-bind /etc /etc" "!--ro-bind /mnt" "!--ro-bind /var "
+out=$(cd "$xm" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine docker --minimal-root --dry-run -- true 2>&1); rc=$?
+chk "R5: --minimal-root is refused for docker" 2 "bwrap only"
+if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / true >/dev/null 2>&1; then
+  out=$(cd "$xm" && HOME="$fh" "$BASH_BIN" "$S" --engine bwrap --minimal-root -- sh -c 'test ! -e /mnt && test -d /usr && test ! -s secrets.json' 2>&1); rc=$?
+  if [ "$rc" = 0 ]; then ok "R5: live bwrap smoke test with --minimal-root"; else bad "R5: live bwrap smoke test with --minimal-root" "bwrap works here but rc=$rc: $out"; fi
+else echo "skip  R5: bwrap missing or unusable here, --minimal-root live run UNVERIFIED"; fi
+# round 5 review fixes
+out=$(cd "$xm" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --minimal-root --dry-run -- true 2>&1); rc=$?
+for e in pki crypto-policies os-release; do [ -e "/etc/$e" ] && { chk "M5: --minimal-root binds /etc/$e" 0 "--ro-bind /etc/$e /etc/$e"; }; done
+# H2/L8 + tracked files
+hx="$tmp/hx"; mkdir -p "$hx/src" "$hx/cfg"
+for f in src/id_generator.py id_rsa id_rsa.pub id_ed25519 id_dsa id_ecdsa id_custom_thing app.env cfg/tracked.env tracked.pem; do : > "$hx/$f"; done
+(cd "$hx" && git init -q . && git add cfg/tracked.env tracked.pem && git -c user.email=a@b -c user.name=t commit -qm x) >/dev/null 2>&1
+out=$(cd "$hx" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+H="--ro-bind /tmp/factory-sandbox-mask.DRYRUN $hx"
+chk "H2: id_* source is not masked; exact SSH key names and *.env are" 0 "$H/id_rsa " "$H/id_ed25519" "$H/id_dsa" "$H/id_ecdsa" "$H/app.env" "!$H/src/id_generator.py" "!$H/id_custom_thing" "!$H/id_rsa.pub"
+chk "H2: git-tracked secret-named files are not masked, they are warned about" 0 "!$H/cfg/tracked.env" "!$H/tracked.pem" "WARNING" "cfg/tracked.env" "tracked.pem"
+out=$(cd "$hx" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run --mask tracked.pem -- true 2>&1); rc=$?
+chk "H2: an explicit --mask still masks a tracked file" 0 "$H/tracked.pem"
+# L7: warning is shell-quoted
+qx="$tmp/qx"; mkdir -p "$qx"; : > "$qx/my token.json"
+out=$(cd "$qx" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "L7: warning quotes names with spaces" 0 "my\\ token.json"

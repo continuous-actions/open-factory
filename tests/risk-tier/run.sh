@@ -20,6 +20,14 @@ out=$(printf 'web/src/a.test.ts\n' | bash "$RT" --files-from - --explain); echo 
 want "ordinary source T1"          T1 crates/core/src/lib_helper.rs
 want "CMakeLists.txt not doc T2"   T2 CMakeLists.txt
 want "Makefile T2"                 T2 Makefile
+want ".envrc at root T2"           T2 .envrc
+want ".tool-versions at root T2"   T2 .tool-versions
+want "mise.toml at root T2"        T2 mise.toml
+out=$(printf '.envrc\n' | bash "$RT" --files-from - --explain); echo "$out" | grep -q "auto-run on cd" && ok ".envrc reason is auto-run on cd" || bad ".envrc reason" "$out"
+want "nested .envrc T2"            T2 services/api/.envrc
+want "nested .tool-versions T2"    T2 services/api/.tool-versions
+want "nested mise.toml T2"         T2 a/b/mise.toml
+want "nested .mise.toml T2"        T2 a/.mise.toml
 want "justfile T2"                 T2 justfile
 want "cmake file T2"               T2 cmake/x.cmake
 want "Dockerfile T2"               T2 Dockerfile

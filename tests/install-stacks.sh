@@ -377,6 +377,10 @@ instq --tool claude --commit "$T/cms"; rc=$?
 { [ "$rc" != 0 ] && grep -q 'staged changes' "$T/out" && [ ! -e "$T/cms/AGENTS.md" ] && [ -z "$(git -C "$T/cms" log --oneline 2>/dev/null)" ]; } && ok "commit: refuses with other staged changes, installs nothing" || bad "commit: staged-changes refusal (rc=$rc)"
 mkdir -p "$T/cmn"; instq --tool claude --commit "$T/cmn"; rc=$?
 { [ "$rc" = 0 ] && grep -q 'not a git repository' "$T/out" && [ -e "$T/cmn/AGENTS.md" ]; } && ok "commit: non-git target installs and says it did not commit" || bad "commit: non-git target (rc=$rc)"
+fk="$T/fakegit"; mkdir -p "$fk"; rg=$(command -v git)
+printf '#!/bin/sh\ncase "$*" in *rev-parse*) echo "fatal: detected dubious ownership in repository at x" >&2; exit 128;; esac\nexec %s "$@"\n' "$rg" > "$fk/git"; chmod +x "$fk/git"
+mkdir -p "$T/cmd"; PATH="$fk:$PATH" instq --tool claude --commit "$T/cmd"; rc=$?
+{ [ "$rc" = 0 ] && grep -q 'dubious ownership' "$T/out" && grep -q 'safe.directory' "$T/out" && ! grep -q 'is not a git repository' "$T/out"; } && ok "commit: git error text and safe.directory hint shown" || bad "commit: dubious ownership message (rc=$rc)"
 mk cmu; instq --tool claude "$T/cmu"; instq --tool claude --uninstall --commit "$T/cmu"; rc=$?
 [ "$rc" != 0 ] && ok "commit: refused together with --uninstall" || bad "commit with --uninstall must fail"
 grep -q -- '--commit' "$kit/install.ps1" && ok "install.ps1 mentions --commit is install.sh only" || bad "install.ps1 --commit note"

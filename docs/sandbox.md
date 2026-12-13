@@ -4,7 +4,7 @@ The secret guard and the other hooks are regex guardrails for honest mistakes. T
 
 ```
 scripts/factory-sandbox.sh [--engine auto|docker|bwrap] [--net none|default] [--env NAME]...
-                           [--guards ro|rw] [--image IMAGE] [--project DIR] [--bin DIR]... [--no-mask-secrets] [--mask GLOB]...
+                           [--guards ro|rw] [--image IMAGE] [--project DIR] [--bin DIR]... [--no-mask-secrets] [--mask GLOB]... [--minimal-root]
                            [--dry-run] -- CMD [ARG...]
 
 scripts/factory-sandbox.sh --net default --env ANTHROPIC_API_KEY -- claude
@@ -35,6 +35,10 @@ The guard list follows the paths `scripts/pr-guard-paths.sh` treats as protected
 
 The script refuses to use `/`, your home directory, or any directory that contains your home or `~/.ssh ~/.aws ~/.config/gcloud ~/.kube ~/.docker ~/.gnupg` as the project. It never mounts the home directory, those directories or a container socket, and never passes `--privileged` or host networking. Tests assert this on the dry-run output (`tests/sandbox/run.sh`).
 
+## Recommended: `--minimal-root` (bwrap)
+
+By default bwrap binds the whole host root read-only (`--ro-bind / /`), so everything on the host that is not under a hidden home or `/run` stays **readable** to the agent: `/mnt`, `/media`, `/srv`, `/var`, most of `/etc`, other users' world-readable files. `--minimal-root` replaces that bind with only what a command needs to run: `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64` (bound, or recreated as symlinks when the host uses merged `/usr`), these `/etc` entries when present (`resolv.conf ssl ca-certificates passwd group hosts nsswitch.conf alternatives ld.so.cache ld.so.conf ld.so.conf.d localtime`), and `/opt` (toolchains) when present. Toolchains installed elsewhere (`/usr/local` is inside `/usr`; `~/.cargo`, `~/.nvm` are in the hidden home) need `--bin DIR`. The default is unchanged to avoid breaking existing setups, but prefer `--minimal-root` for anything you do not fully trust. bwrap only: with Docker the container already sees only its image and the project, and the option is refused. `--dry-run` asserts the exact argument list (`tests/sandbox/run.sh`). A live `--minimal-root -- sh -c ...` smoke test passed with bubblewrap 0.9.0 in the test container; other engines and hosts are UNVERIFIED.
+
 ## Secret masking: the real boundary for secret files
 
 The secret guard hook is a regex over the command text. It stops honest mistakes, and it cannot stop `f=.e; g=nv; cat $f$g`, `set -- .e nv; cat "$1$2"`, or `python -c` / `node -e` building the name from pieces (see [`security.md`](security.md)). A file that is not readable cannot be read however the name is built, so the sandbox hides the secret files themselves.
@@ -42,10 +46,14 @@ The secret guard hook is a regex over the command text. It stops honest mistakes
 By default, before starting the engine the script scans the project tree (depth 4 or less, `node_modules` and `.git` skipped, regular files only) and binds an empty read-only regular file over every match (not `/dev/null`, so a read returns empty content rather than an error), so inside the sandbox they exist but are empty and read-only:
 
 - `.env` and `.env.*` (not names ending `.example`, `.sample`, `.template`)
-- `*.pem`, `id_rsa*`, `.pypirc`, `.netrc`, the exact names `credentials`, `credentials.json` and `credentials.db` (not `credentials*`, so a source file such as `credentials.py` stays readable), and any file under a `.aws` directory
+- `*.pem`, `*.env`, the exact SSH key names `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.pypirc`, `.netrc`, the exact names `credentials`, `credentials.json` and `credentials.db` (not `credentials*`, so a source file such as `credentials.py` stays readable), and any file under a `.aws` directory
+- also: `.envrc`, `secrets.env|json|yaml|yml|toml`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `.git-credentials` and `.docker/config.json`
+- **Git-tracked files are never masked** (a committed `.env.test` or `config/dev.env` is source): they are listed in the unmasked WARNING instead, and an explicit `--mask` still forces masking.
 - `.npmrc` is **not** masked by default (it often holds only registry settings and masking breaks installs); add `--mask .npmrc` when it holds a token
 
 `--mask GLOB` adds more (repeatable): a name glob such as `'*.p12'` matches that file name anywhere in the tree, a glob with a slash such as `'config/*.key'` is relative to the project root (absolute paths and `..` are refused). `--no-mask-secrets` turns the default list off (explicit `--mask` globs still apply). `--dry-run` prints a `# masked secret files (N, bound to /dev/null): ...` line so you can check what is hidden.
+
+**Unmasked candidates.** After the scan the script prints `WARNING: N secret-looking file(s) are NOT masked ...` to stderr, listing files whose name contains `secret`, `token`, `password`, `credential` or `apikey` and which end in a config extension (`.env .json .yaml .yml .toml .ini .cfg .conf .properties .txt .xml`) but were not masked. Ordinary source files (`token.py`, `secrets.go`) are never listed or masked. Check the list and add `--mask NAME_OR_PATH` for each real secret.
 
 Limits: the scan runs once at start, so a secret created later in the run is not masked, and a secret the agent writes elsewhere is not either. Symlinks are not masked (a link named `.env` is skipped; do not keep links to secrets in the project). Depth is 4, so `a/b/c/d/e/.env` is not found; add a `--mask` for deeper layouts. `.pem` caveat: every `*.pem` is masked, including public certificates and CA bundles a build may need (use `--no-mask-secrets` plus explicit `--mask` globs if that breaks a build). With Docker, paths containing spaces, colons or commas cannot be mounted and the script refuses to start rather than skip them. Masking protects the files, not their contents once copied: a secret already in an environment variable or passed with `--env` is still readable. Like the rest of this script it is UNVERIFIED on a live engine here (dry-run assertions only).
 
@@ -59,6 +67,23 @@ Limits: the scan runs once at start, so a secret created later in the run is not
 - **Lane worktrees:** a git worktree whose git dir lives outside the project is not reachable inside the sandbox (only the project is writable and `.git` points outside it), so `fan-out` lanes created outside the project do not work sandboxed.
 - **`.env` as a directory** is not masked (only regular files are); keep secrets as files or add `--mask`.
 
+## Write protection and host-run risks
+
+Besides the factory's own files, `--guards ro` binds `.envrc`, `.vscode`, `.devcontainer`, `.githooks`, `.husky`, `.cargo`, `.git/hooks`, `.git/config` and `.git/info` read-only when they exist (a masked `.envrc` is already an empty read-only file). **Not** protected, because projects legitimately edit them: `.direnv` (direnv's `layout python`/`layout node` write their environments there; a change made there only matters when you `cd` in with direnv allowed), `.gitignore`, `Makefile`, `package.json` scripts, `pyproject.toml`, `build.rs` and any source. A change the agent makes to those runs later **on the host** when you build, test or `cd` into the project. That is a host-run risk, which is why [risk tiers](risk-tiers.md) grade `Makefile`/build files T2 and `.envrc`, `.tool-versions`, `mise.toml` at the root T2 ("auto-run on cd"), and guard paths T3. Tiers are path-based: read the diff of new source files yourself.
+
+## A sandboxed run cannot deliver: finalize on the host
+
+Inside the sandbox there is no home, so no SSH key, git credential helper or `gh` login, and with `--net none` no network at all. A sandboxed run therefore **cannot push or open a pull request**. It leaves commits on its branch in the project, and delivery is a host step you run after reading the result:
+
+```sh
+git switch factory/<run id>          # the branch the run printed (see .factory/runs/<id>.json, field "branch")
+git log --oneline -5 && bash scripts/risk-tier.sh --explain   # read what the agent did first
+git push -u origin HEAD
+gh pr create --draft --fill          # on the host, with your own gh login
+```
+
+Do this from the host shell, not from inside the sandbox. (The runner prints the branch name; there is no `--finalize` command on purpose, so the push stays an explicit human action.)
+
 ## Default Docker image
 
 With `--engine docker` the image defaults to the first match in the project directory: `package.json` gives `node:22-slim`, `pyproject.toml` or `requirements*.txt` gives `python:3.12-slim`, `go.mod` gives `golang:1.23`, `pom.xml` gives `maven:3-eclipse-temurin-21`, anything else `ubuntu:24.04`. `--image IMAGE` or `OPEN_FACTORY_SANDBOX_IMAGE` overrides the choice. The image must contain the tools your command needs (the slim images have no `git`, `curl` or `claude`), so build your own image for an agent run. bwrap uses the host's tools and ignores the image.
@@ -69,7 +94,7 @@ With `--engine docker` the image defaults to the first match in the project dire
 - **Cloud metadata and host services with `--net default`.** bwrap `--net default` is the host network, not a private one: processes inside reach loopback services on the host and, on a cloud VM, the instance metadata endpoint (169.254.169.254, `metadata.google.internal`), which hands out instance credentials. Docker bridge mode usually reaches it too. The script has no flag to block it (a reliable block needs firewall rules or an egress proxy, below). On a cloud host, enforce IMDSv2 with hop limit 1 or disable the metadata service for the machine, or use `--net none`.
 - **Network egress with `--net default`.** The model API needs the network, so a run that calls `claude` cannot use `--net none`. With the network on, a prompt-injected agent can send anything it can read to any host. `--net none` fits only offline work (tests, builds, `factory-run.sh --dry-run`, a local model).
 - **Credentials you pass in.** `--env ANTHROPIC_API_KEY` hands that key to everything in the sandbox (the value stays off command lines, but the process and its children can read it). Use a key scoped to the run, with a spend cap, and pass nothing else.
-- **Other mounts.** bwrap exposes the rest of the host read-only (`/etc`, `/usr`, `/mnt`, `/media`, `/opt`). Do not keep secrets there. Docker only sees its image plus the project.
+- **Other mounts.** By default bwrap exposes the rest of the host read-only (`/etc`, `/usr`, `/mnt`, `/media`, `/opt`); `--minimal-root` narrows that to system directories. Do not keep secrets there. Docker only sees its image plus the project.
 - **Kernel and engine escapes.** bubblewrap relies on user namespaces; Docker shares the host kernel. Neither is a VM. For hostile code use a VM or a throwaway machine.
 - **Hooks and Stop checks.** They run inside the Claude Code process. They are contained only if you start Claude itself in the sandbox (`-- claude`); sandboxing just a build command leaves them on the host.
 - **Docker on the host.** If the Docker daemon is rootful, anyone who can run `docker` can already become root on the host; this script limits what the container sees, not who may call Docker.

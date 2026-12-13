@@ -13,13 +13,13 @@
 # or a default picked from the project: node:22-slim for package.json, python:3.12-slim for pyproject.toml/requirements*.txt,
 # golang:1.23 for go.mod, maven:3-eclipse-temurin-21 for pom.xml, else ubuntu:24.04; it must contain the tools CMD needs).
 # Secret masking (default on): secret-looking files inside the project (.env and .env.* but not .env.example/.sample/.template,
-# *.pem, id_rsa*, .pypirc, .netrc, the exact names credentials credentials.json credentials.db, files under .aws; .npmrc is not masked by default (use --mask .npmrc); depth <= 4, node_modules and .git skipped) are hidden by
+# *.pem, *.env, the exact SSH key names id_rsa id_dsa id_ecdsa id_ed25519, .pypirc, .netrc, the exact names credentials credentials.json credentials.db, files under .aws; .npmrc is not masked by default (use --mask .npmrc); depth <= 4, node_modules and .git skipped) are hidden by
 # binding an empty read-only file over them, so the agent reads an empty file. --no-mask-secrets turns that off; --mask GLOB adds a pattern
 # (a name glob such as '*.p12', or a path glob such as 'config/*.key'). --dry-run lists the masked paths. See docs/sandbox.md for what this does and does not protect.
 # --minimal-root (bwrap only; recommended): bind only /usr /bin /sbin /lib /lib64, a short list of /etc files and /opt instead of the whole
 # host root, so the rest of the host filesystem (/mnt /media /srv /var, other /etc files) is not readable. Default stays --ro-bind / /.
-# Also masked: .envrc, secrets.{env,json,yaml,yml,toml}, *.key *.p12 *.pfx *.keystore, id_* (not id_*.pub), .git-credentials,
-# .docker/config.json. A WARNING lists secret-looking config files that stay unmasked (add --mask). .envrc and .direnv are guards.
+# Also masked: .envrc, secrets.{env,json,yaml,yml,toml}, *.key *.p12 *.pfx *.keystore, (git-tracked files are never masked, only warned about; --mask still forces), .git-credentials,
+# .docker/config.json. A WARNING lists secret-looking config files that stay unmasked (add --mask). .envrc is a guard; .direnv stays writable (direnv layout writes there).
 # Bash 3.2 compatible. Exit 2 on a usage error or when no engine is available; otherwise the command's own exit code.
 set -u
 orig_args=("$@")
@@ -91,13 +91,21 @@ if [ -z "$image" ]; then
 fi
 
 # secret masking: files found in the project tree that get /dev/null bound over them (see the header)
-mpaths=()
+mpaths=(); tracked_skip=(); tracked=""
+explicit_mask() { # explicit_mask <rel>: true when a user --mask glob names this file
+  local m; for m in ${masks[@]+"${masks[@]}"}; do
+    case "$m" in */*) case "$1" in ${m#./}) return 0;; esac;; *) case "${1##*/}" in $m) return 0;; esac;; esac
+  done; return 1
+}
+if [ "$mask" = 1 ] && have git && [ -e "$proj/.git" ]; then
+  tracked=$'\n'$(git -C "$proj" ls-files 2>/dev/null)$'\n'
+fi
 if [ "$mask" = 1 ] || [ ${#masks[@]} -gt 0 ]; then
   fargs=()
   if [ "$mask" = 1 ]; then
-    fargs+=(-name .env -o -name '.env.*' -o -name '*.pem' -o -name 'id_rsa*' -o -name .pypirc -o -name .netrc -o -name credentials -o -name credentials.json -o -name credentials.db -o -path '*/.aws/*'
+    fargs+=(-name .env -o -name '.env.*' -o -name '*.pem' -o -name id_rsa -o -name id_dsa -o -name id_ecdsa -o -name id_ed25519 -o -name '*.env' -o -name .pypirc -o -name .netrc -o -name credentials -o -name credentials.json -o -name credentials.db -o -path '*/.aws/*'
          -o -name .envrc -o -name 'secrets.env' -o -name 'secrets.json' -o -name 'secrets.yaml' -o -name 'secrets.yml' -o -name 'secrets.toml'
-         -o -name '*.key' -o -name '*.p12' -o -name '*.pfx' -o -name '*.keystore' -o -name 'id_*' -o -name .git-credentials -o -path '*/.docker/config.json')
+         -o -name '*.key' -o -name '*.p12' -o -name '*.pfx' -o -name '*.keystore' -o -name .git-credentials -o -path '*/.docker/config.json')
   fi
   for m in ${masks[@]+"${masks[@]}"}; do
     [ ${#fargs[@]} -gt 0 ] && fargs+=(-o)
@@ -106,7 +114,8 @@ if [ "$mask" = 1 ] || [ ${#masks[@]} -gt 0 ]; then
   while IFS= read -r -d '' mf; do
     mrel=${mf#"$proj"/}
     case "$mrel" in *.example|*.sample|*.template) continue;; esac
-    case "${mrel##*/}" in id_rsa*) ;; id_*.pub) continue;; esac   # public keys are not secret (id_rsa* keeps its older, wider match)
+    # git-tracked files are source, not local secrets: never hidden by a default pattern (an explicit --mask still wins); warned instead
+    if [ -n "${tracked:-}" ] && ! explicit_mask "$mrel" && case "$tracked" in *$'\n'"$mrel"$'\n'*) true;; *) false;; esac; then tracked_skip+=("$mrel"); continue; fi
     if [ "$engine" = docker ]; then
       case "$mrel" in *[[:space:]]*|*:*|*,*) die "cannot mask $mrel: docker mount paths must not contain spaces, colons or commas (rename it or use --engine bwrap)";; esac
     fi
@@ -116,17 +125,18 @@ if [ "$mask" = 1 ] || [ ${#masks[@]} -gt 0 ]; then
 fi
 
 # WARNING: secret-looking config files that are NOT masked (name says secret/token/password/credential/apikey + a config extension)
-if [ "$mask" = 1 ] && true; then
-  cands=()
+if [ "$mask" = 1 ]; then
+  cands=("${tracked_skip[@]+"${tracked_skip[@]}"}")
   while IFS= read -r -d '' cf; do
     crel=${cf#"$proj"/}
     case "$crel" in *.example|*.sample|*.template) continue;; esac
     case " ${mpaths[*]-} " in *" $crel "*) continue;; esac
+    case " ${cands[*]-} " in *" $crel "*) continue;; esac
     cands+=("$crel")
   done < <(find "$proj" -maxdepth 4 \( -name node_modules -o -name .git \) -prune -o -type f \( -iname '*secret*' -o -iname '*token*' -o -iname '*password*' -o -iname '*credential*' -o -iname '*apikey*' -o -iname '*api_key*' -o -iname '*api-key*' \) \( -iname '*.env' -o -iname '*.json' -o -iname '*.yaml' -o -iname '*.yml' -o -iname '*.toml' -o -iname '*.ini' -o -iname '*.cfg' -o -iname '*.conf' -o -iname '*.properties' -o -iname '*.txt' -o -iname '*.xml' \) -print0 2>/dev/null | LC_ALL=C sort -z)
   if [ ${#cands[@]} -gt 0 ]; then
     printf 'factory-sandbox: WARNING: %s secret-looking file(s) are NOT masked and stay readable in the sandbox:' "${#cands[@]}" >&2
-    for g in "${cands[@]}"; do printf ' %s' "$g" >&2; done
+    for g in "${cands[@]}"; do printf ' %q' "$g" >&2; done
     printf '\nfactory-sandbox: add --mask NAME_OR_PATH for any that hold real secrets (repeatable).\n' >&2
   fi
 fi
@@ -148,7 +158,7 @@ gadd() { # gadd <path relative to the project>
 }
 placeholders=(); gdirs=""
 if [ "$guards" = ro ]; then
-  for g in .claude .agents scripts AGENTS.md CLAUDE.md .github .codex .cursor .gemini .vscode .devcontainer .envrc .direnv \
+  for g in .claude .agents scripts AGENTS.md CLAUDE.md .github .codex .cursor .gemini .vscode .devcontainer .envrc \
            .cargo .githooks .husky .mcp.json GEMINI.md .cursorrules .gitattributes .gitmodules rules-src; do gadd "$g"; done
   # .factory and .open-factory are NOT bound as a whole: the runner needs .factory/runs and .factory/lanes writable. Only the
   # protective children that exist are read-only (a missing one cannot be bound; create it before the run).
@@ -199,10 +209,10 @@ if [ "$engine" = bwrap ]; then
     for d in /usr /bin /sbin /lib /lib64 /lib32 /libx32; do
       if [ -L "$d" ]; then cmd+=(--symlink "$(readlink "$d")" "$d"); elif [ -d "$d" ]; then cmd+=(--ro-bind "$d" "$d"); fi
     done
-    for d in resolv.conf ssl ca-certificates passwd group hosts nsswitch.conf alternatives ld.so.cache ld.so.conf ld.so.conf.d localtime; do
+    for d in resolv.conf ssl pki crypto-policies os-release ca-certificates passwd group hosts nsswitch.conf alternatives ld.so.cache ld.so.conf ld.so.conf.d localtime; do
       [ -e "/etc/$d" ] && cmd+=(--ro-bind "/etc/$d" "/etc/$d")
     done
-    [ -d /opt ] && [ ! -L /opt ] && cmd+=(--ro-bind /opt /opt)
+    if [ -L /opt ]; then cmd+=(--symlink "$(readlink /opt)" /opt); elif [ -d /opt ]; then cmd+=(--ro-bind /opt /opt); fi
   else
     cmd+=(--ro-bind / /)
   fi

@@ -46,8 +46,9 @@ The secret guard hook is a regex over the command text. It stops honest mistakes
 By default, before starting the engine the script scans the project tree (depth 4 or less, `node_modules` and `.git` skipped, regular files only) and binds an empty read-only regular file over every match (not `/dev/null`, so a read returns empty content rather than an error), so inside the sandbox they exist but are empty and read-only:
 
 - `.env` and `.env.*` (not names ending `.example`, `.sample`, `.template`)
-- `*.pem`, `id_rsa*`, `.pypirc`, `.netrc`, the exact names `credentials`, `credentials.json` and `credentials.db` (not `credentials*`, so a source file such as `credentials.py` stays readable), and any file under a `.aws` directory
-- also: `.envrc`, `secrets.env|json|yaml|yml|toml`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `id_*` (but not `id_*.pub`; `id_rsa*` still includes `id_rsa.pub`), `.git-credentials` and `.docker/config.json`
+- `*.pem`, `*.env`, the exact SSH key names `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.pypirc`, `.netrc`, the exact names `credentials`, `credentials.json` and `credentials.db` (not `credentials*`, so a source file such as `credentials.py` stays readable), and any file under a `.aws` directory
+- also: `.envrc`, `secrets.env|json|yaml|yml|toml`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `.git-credentials` and `.docker/config.json`
+- **Git-tracked files are never masked** (a committed `.env.test` or `config/dev.env` is source): they are listed in the unmasked WARNING instead, and an explicit `--mask` still forces masking.
 - `.npmrc` is **not** masked by default (it often holds only registry settings and masking breaks installs); add `--mask .npmrc` when it holds a token
 
 `--mask GLOB` adds more (repeatable): a name glob such as `'*.p12'` matches that file name anywhere in the tree, a glob with a slash such as `'config/*.key'` is relative to the project root (absolute paths and `..` are refused). `--no-mask-secrets` turns the default list off (explicit `--mask` globs still apply). `--dry-run` prints a `# masked secret files (N, bound to /dev/null): ...` line so you can check what is hidden.
@@ -68,7 +69,7 @@ Limits: the scan runs once at start, so a secret created later in the run is not
 
 ## Write protection and host-run risks
 
-Besides the factory's own files, `--guards ro` binds `.envrc`, `.direnv`, `.vscode`, `.devcontainer`, `.githooks`, `.husky`, `.cargo`, `.git/hooks`, `.git/config` and `.git/info` read-only when they exist (a masked `.envrc` is already an empty read-only file). **Not** protected, because projects legitimately edit them: `.gitignore`, `Makefile`, `package.json` scripts, `pyproject.toml`, `build.rs` and any source. A change the agent makes to those runs later **on the host** when you build, test or `cd` into the project. That is a host-run risk, which is why [risk tiers](risk-tiers.md) grade `Makefile`/build files T2 and `.envrc`, `.tool-versions`, `mise.toml` at the root T2 ("auto-run on cd"), and guard paths T3. Tiers are path-based: read the diff of new source files yourself.
+Besides the factory's own files, `--guards ro` binds `.envrc`, `.vscode`, `.devcontainer`, `.githooks`, `.husky`, `.cargo`, `.git/hooks`, `.git/config` and `.git/info` read-only when they exist (a masked `.envrc` is already an empty read-only file). **Not** protected, because projects legitimately edit them: `.direnv` (direnv's `layout python`/`layout node` write their environments there; a change made there only matters when you `cd` in with direnv allowed), `.gitignore`, `Makefile`, `package.json` scripts, `pyproject.toml`, `build.rs` and any source. A change the agent makes to those runs later **on the host** when you build, test or `cd` into the project. That is a host-run risk, which is why [risk tiers](risk-tiers.md) grade `Makefile`/build files T2 and `.envrc`, `.tool-versions`, `mise.toml` at the root T2 ("auto-run on cd"), and guard paths T3. Tiers are path-based: read the diff of new source files yourself.
 
 ## A sandboxed run cannot deliver: finalize on the host
 

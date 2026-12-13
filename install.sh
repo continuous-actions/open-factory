@@ -48,7 +48,7 @@ if [ "$do_commit" = 1 ]; then
     case "$_gerr" in
       *"not a git repository"*) echo "--commit: $dst is not a git repository; installing without committing." >&2;;
       *) echo "--commit: git could not read the repository in $dst; installing without committing. git said: ${_gerr:-no output}" >&2
-         case "$_gerr" in *dubious*|*safe.directory*) echo "  If this is a dubious-ownership error and you trust the directory, run: git config --global --add safe.directory $dst" >&2;; esac;;
+         case "$_gerr" in *dubious*|*safe.directory*) printf '  If this is a dubious-ownership error and you trust the directory, run: git config --global --add safe.directory %q\n' "$dst" >&2;; esac;;
     esac
     do_commit=0
   fi

@@ -1,6 +1,6 @@
 # Plan: pdd-kit-style verification and skills
 
-Status: draft
+Status: built
 
 Adapted from ideas in [githubnext/pdd-kit](https://github.com/githubnext/pdd-kit) (MIT, Copyright GitHub, Inc.), studied at commit `da04251`. No pdd-kit code is copied; the formats below are open-factory's own, in bash and stdlib Python.
 
@@ -57,7 +57,7 @@ Given a must-keep rule whose pattern no longer matches the skill text
 When `factory-skills.py rules` runs
 Then it fails and names the rule
 
-### Every plan in docs/plans passes in the gate @planned
+### Every plan in docs/plans passes in the gate @test(tests/verify/run.sh::factory-check runs the plans step (pass))
 Given `docs/plans/*.md` exist
 When `scripts/factory-check.sh` runs
 Then it runs plan-check on them and fails the gate on fail or unchecked

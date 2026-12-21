@@ -77,7 +77,10 @@ BANNER_P
       echo "  gate: RED (rc $grc): that is your project's own result; it is reported, not treated as a demo failure"
       echo "  $gwarn"
       case "$gcause" in *tool-missing*) echo "  hint: a tool is missing; activate the project's virtualenv (. .venv/bin/activate) or install the tool, then re-run";; esac
-      echo "  hint: failures that already existed before your change can be set aside with: bash scripts/factory-check.sh --baseline-ref <default-branch>"
+      # only when EVERY failed check is a built-in lint/format check (the only kind --baseline-ref can excuse)
+      hl=1; [ -n "$gcause" ] || hl=0
+      for gn in $(printf '%s' "$gcause" | tr ',' ' '); do case "${gn%%:*}" in rust-fmt|cargo-fmt|node-lint|node-format-check|python-ruff|go-fmt) ;; *) hl=0;; esac; done
+      [ "$hl" = 0 ] || echo "  hint: failures that already existed before your change can be set aside with: bash scripts/factory-check.sh --baseline-ref <default-branch>"
     fi
   else echo "  scripts/factory-check.sh not installed: skipped"; fi
   h "3. risk tier of the current diff (scripts/risk-tier.sh)"

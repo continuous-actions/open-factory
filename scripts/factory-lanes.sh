@@ -567,6 +567,9 @@ start_rollback() { # remove what this start created
 
 # The plan name names the integration branch lanes/<plan>: --name, else the manifest's file name
 # without its extension, lower-cased, other characters turned into '-'.
+man_phys() { # man_phys FILE: the physical absolute path of a manifest file
+  local d b; d=$(dirname -- "$1"); b=$(basename -- "$1"); d=$(cd -- "$d" 2>/dev/null && pwd -P) || d=$(dirname -- "$1"); printf '%s/%s' "${d%/}" "$b"
+}
 plan_name() {
   local n
   if [ -n "$ARG_NAME" ]; then
@@ -639,6 +642,7 @@ cmd_start() {
   done
   state_put "$RUN" "$base" "$base"
   state_add plan "$plan"; state_add branch "$startbr"; state_add isolate "$ARG_ISO"
+  state_add manifest "$(man_phys "$manifest")"
   ex="$GC/info/exclude"
   mkdir -p "$(dirname "$ex")"
   grep -qxF '/.factory/lanes/' "$ex" 2>/dev/null || echo '/.factory/lanes/' >> "$ex"
@@ -1142,8 +1146,16 @@ cmd_merge() {
     else largs+=("$a"); fi
   done
   if [ -n "$mf" ]; then
-    ARG_NAME=""; RUN=${RUN:-$(state_get run)}; mname=$(plan_name "$mf") || exit 1
-    [ "$mname" = "$(state_get plan)" ] || echo "factory-lanes: note: manifest $mf is named '$mname' but this run's plan is '$(state_get plan)'; merging this run anyway" >&2
+    # the file must be THE manifest this run was started from (its recorded physical path); a run recorded without one
+    # (an older start) falls back to the derived plan name. Anything else is an error, never a silent merge of every lane.
+    local rec mnow; rec=$(state_get manifest); mnow=$(man_phys "$mf")
+    if [ -n "$rec" ]; then
+      [ "$mnow" = "$rec" ] || die "manifest $mf is not the manifest this run was started from ($rec); merging nothing. Name the lanes to merge instead, or pass the original manifest"
+    else
+      ARG_NAME=""; mname=$(plan_name "$mf") || exit 1
+      [ "$mname" = "$(state_get plan)" ] || die "manifest $mf (plan '$mname') does not match this run's plan '$(state_get plan)'; merging nothing. Name the lanes to merge instead, or pass the original manifest"
+    fi
+    RUN=${RUN:-$(state_get run)}
   fi
   select_lanes ${largs[@]+"${largs[@]}"}
   sync_lanes lenient

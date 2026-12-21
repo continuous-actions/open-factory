@@ -723,6 +723,40 @@ out=$(rchk); eq rb-fullfmt-rc $? 0
 rkit "rb-unparse"; printf 'something went wrong\n' > "$p/ruff.out"; cm next
 out=$(rchk); eq rb-unparse-rc $? 1; has rb-unparse "$out" "could not parse"
 
+# R7 (round 6 review): baseline compares complete, per-check, multiset findings
+bkit() { kit "$1"; git -C "$p" init -q; mkdir -p "$p/.factory"
+  printf 'lint-a=cat a.out; exit 1\nlint-b=cat b.out; exit 1\nbaseline-excusable=lint-a,lint-b\n' > "$p/.factory/stack.conf"; printf 'src/x.js:1:1: E1 bad\n' > "$p/a.out"; printf 'src/y.js:1:1: E2 worse\n' > "$p/b.out"; }
+bchk() { (cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); }
+# H1: >60 findings (output capped at 10+15 lines by default), a new one in the middle
+bkit "bh1"; : > "$p/a.out"; for n in $(seq 1 80); do printf 'src/f%03d.js:1:1: E1 bad\n' "$n" >> "$p/a.out"; done; cm base
+{ for n in $(seq 1 40); do printf 'src/f%03d.js:1:1: E1 bad\n' "$n" ; done; printf 'src/NEW.js:1:1: E9 new in the middle\n'; for n in $(seq 41 80); do printf 'src/f%03d.js:1:1: E1 bad\n' "$n"; done; } > "$p/a.out"; cm next
+out=$(bchk); eq bh1-mid-rc $? 1; has bh1-mid "$out" "src/NEW.js"
+bkit "bh1b"; : > "$p/a.out"; for n in $(seq 1 80); do printf 'src/f%03d.js:1:1: E1 bad\n' "$n" >> "$p/a.out"; done; cm base; printf 'x\n' > "$p/touch"; cm next
+out=$(bchk); eq bh1-same-rc $? 0; has bh1-same "$out" "PRE-EXISTING"
+# H2: a new TS-style line in a second check that already has a parsed finding; prettier [error]; unrecognised line
+bkit "bh2a"; cm base; printf 'src/y.js:1:1: E2 worse\nsrc/a.ts(3,5): error TS2322: Type bad\n' > "$p/b.out"; cm next
+out=$(bchk); eq bh2-ts-rc $? 1; has bh2-ts "$out" "src/a.ts"
+bkit "bh2b"; cm base; printf 'src/y.js:1:1: E2 worse\n[error] b.js: SyntaxError: Unexpected token (3:5)\n' > "$p/b.out"; cm next
+out=$(bchk); eq bh2-prettier-rc $? 1; has bh2-prettier "$out" "b.js"
+bkit "bh2c"; cm base; printf 'src/y.js:1:1: E2 worse\nsomething unrecognised blew up\n' > "$p/b.out"; cm next
+out=$(bchk); eq bh2-unrec-rc $? 1; has bh2-unrec "$out" "something unrecognised"
+bkit "bh2d"; cm base; printf 'src/y.js:9:9: E2 worse\nsrc/x.js:4:4: E1 bad\n' > "$p/b.out"; cm next   # same finding in lint-b masked by lint-a at the baseline
+out=$(bchk); eq bh2-mask-rc $? 1; has bh2-mask "$out" "lint-b|F|src/x.js"
+bkit "bh2e"; printf 'weird\n' > "$p/b.out"; cm base; printf 'weird\n' > "$p/b.out"; printf 'x\n' > "$p/touch"; cm next   # no parsed finding in a failed check: never excused
+out=$(bchk); eq bh2-noparse-rc $? 1; has bh2-noparse "$out" "could not parse"
+# M1: a second identical finding in the same file is new
+bkit "bm1"; cm base; printf 'src/x.js:1:1: E1 bad\nsrc/x.js:5:2: E1 bad\n' > "$p/a.out"; cm next
+out=$(bchk); eq bm1-dup-rc $? 1; has bm1-dup "$out" "new finding(s)"
+# M2: absolute-path eslint-style output through a symlinked project root, with // and /./
+bkit "bm2"; printf 'lint-a=printf "%%s/./src//x.js\\n  1:1  error  no-undef\\n" "$PWD"; exit 1\nbaseline-excusable=lint-a\n' > "$p/.factory/stack.conf"; cm base; printf 'x\n' > "$p/touch"; cm next
+ln -s "$p" "$tmp/bm2-link"
+out=$(cd "$tmp/bm2-link" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq bm2-abs-rc $? 0; has bm2-abs "$out" "PRE-EXISTING"
+# L9: the Rust fmt check (cargo-fmt) is baseline-excusable, and a worse state still fails
+rfk() { kit "$1"; git -C "$p" init -q; printf '[package]\nname="x"\nversion="0.1.0"\n' > "$p/Cargo.toml"; mkdir -p "$p/src"; printf 'fn main() {}\n' > "$p/src/main.rs"
+  rs2=$(mktemp -d "$tmp/cstub.XXXXXX"); printf '#!/bin/bash\ncase "$1" in fmt) printf "Diff in %%s/src/main.rs:%%s:\\n" "$PWD" "$(cat fmt.out)"; exit 1;; esac\nexit 0\n' > "$rs2/cargo"; chmod +x "$rs2/cargo"; printf '1\n' > "$p/fmt.out"; cm base; }
+rfk "bl9"; printf '5\n' > "$p/fmt.out"; cm next
+out=$(cd "$p" && PATH="$rs2:$PATH" bash scripts/factory-check.sh --quick --baseline-ref HEAD~1 2>&1); eq bl9-rc $? 0; has bl9 "$out" "PRE-EXISTING"
+
 # R6 #5: the go-fmt listing row is a short readable command, not a 700-char one-liner
 p=$(newproj gofmt-short); echo 'module x' > "$p/go.mod"
 [ "$(cd "$p" && stack --list | awk -F'\t' '$2=="go-fmt"{print length($3)}')" -lt 160 ] && ok || bad "go-fmt listing row still long"

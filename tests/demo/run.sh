@@ -57,6 +57,12 @@ cp -R "$T/shell/project" "$T/red"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/
 [ "$rc" = 0 ] && has "$T/out-red" 'gate: RED' && [ "$(snap "$T/red")" = "$s0" ] && ok "project: default DIR is '.', a red gate is reported, nothing changed" || { bad "project red gate (rc=$rc)"; tail -15 "$T/out-red"; }
 # missing guard hook, allow-all hook, no kit, not a directory: all fail
 has "$T/out-red" 'WARN: your project.s own gate is RED' && has "$T/out-red" 'PASS: the installed guards behaved.*WARN' && ok "project: red gate prints a WARN naming the cause, and the final PASS line carries it" || { bad "project red gate WARN"; tail -15 "$T/out-red"; }
+# L8: the --baseline-ref hint only when every failed check is lint/format; never for a red test
+! has "$T/out-red" 'baseline-ref' && ok "project: no --baseline-ref hint when the failed check is a test" || bad "project: baseline hint shown for a non-lint failure"
+cp -R "$T/shell/project" "$T/lintred"; rm -f "$T/lintred/test.sh" "$T/lintred/.factory/stack.conf"; printf '{"scripts":{"lint":"x"}}\n' > "$T/lintred/package.json"; : > "$T/lintred/package-lock.json"
+mkdir -p "$T/npmstub"; printf '#!/bin/bash\necho "src/a.js:1:1: error stub"; exit 1\n' > "$T/npmstub/npm"; chmod +x "$T/npmstub/npm"
+( cd "$T/lintred" && PATH="$T/npmstub:$PATH" bash "$kit/scripts/factory-demo.sh" --project >"$T/out-lintred" 2>&1 )
+has "$T/out-lintred" 'failed: node-lint' && has "$T/out-lintred" 'hint: failures that already existed.*--baseline-ref' && ok "project: lint-only red gate gets the --baseline-ref hint" || { bad "project: lint-only hint"; grep -n "FAILED\|hint" "$T/out-lintred"; }
 # R6 #3: the project's own virtualenv is used when present (.venv/bin on PATH, VIRTUAL_ENV set)
 cp -R "$T/shell/project" "$T/venvp"; mkdir -p "$T/venvp/.venv/bin" "$T/venvp/.factory"
 printf '#!/usr/bin/env bash\n[ "${VIRTUAL_ENV:-}" = "$(dirname "$(dirname "$0")")" ] && exit 0; exit 1\n' > "$T/venvp/.venv/bin/vtool"; chmod +x "$T/venvp/.venv/bin/vtool"

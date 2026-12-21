@@ -313,6 +313,15 @@ expect_ok "--into-default merges into main" lc "$R" merge --into-default
 grep -q 'merging into the default branch main' "$T/out" && [ "$(git -C "$R" log --merges --oneline main | wc -l | tr -d ' ')" = 1 ] && ok "--into-default says so and merges into main" || bad "--into-default" "$(tr '\n' '|' <"$T/out")"
 expect_fail "start --name rejects bad names" '--name' lc "$(newrepo g3b)" start --name 'Bad_Name' "$(m g3b 'p: a/')"
 
+# merge FILE must be the manifest recorded at start (also for --name runs); anything else is an error and merges nothing
+R=$(newrepo g3m); MF=$(m g3m 'p: a/'); OTHER=$(m g3m-other 'p: a/')
+expect_ok "start g3m (--name)" lc "$R" start --name feat-m "$MF"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+expect_fail "merge with a different manifest file is refused" 'not the manifest this run was started from' lc "$R" merge --no-checks "$OTHER"
+! git -C "$R" show-ref --quiet --verify refs/heads/lanes/feat-m && ok "refused manifest merged nothing" || bad "refused manifest merged nothing"
+expect_ok "merge with the recorded manifest (--name run) works" lc "$R" merge --no-checks "$MF"
+git -C "$R" show-ref --quiet --verify refs/heads/lanes/feat-m && ok "recorded manifest merged the lane" || bad "recorded manifest merged the lane"
+
 # no factory-check.sh in the main checkout: refused unless --no-checks
 R=$(newrepo g4); git -C "$R" rm -q scripts/factory-check.sh; git -C "$R" commit -qm nocheck
 expect_ok "start g4" lc "$R" start "$(m g4 'p: a/')"

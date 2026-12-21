@@ -29,11 +29,12 @@
 # --check`, `cargo clippy -D warnings` and `cargo test --workspace` (the workspace `[workspace.lints.clippy]` table is the real gate), printed only
 # when Rust files are in scope; for other stacks, the checks scripts/factory-stack.sh detects.
 set -u
-mode=all; quick=0; maxallow=""; base=""; reqchecks=0; bootstrap=0; baseref=""; only=""; fnfile=""; nowalk=0
+mode=all; quick=0; maxallow=""; base=""; reqchecks=0; bootstrap=0; baseref=""; only=""; fnfile=""; nowalk=0; fullout=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --staged) mode=staged;; --all) mode=all;; --quick) quick=1;; --require-checks) reqchecks=1;; --bootstrap) bootstrap=1;;
     --baseline-ref) [ -n "${2:-}" ] || { echo "--baseline-ref needs a git ref" >&2; exit 1; }; baseref="$2"; shift;;
+    --full-output) fullout=1;;   # internal: print failing checks' whole output (used by --baseline-ref)
     --no-walk) nowalk=1;;   # internal: do not re-root (the baseline run is already in place)
     --only) only="${2:-}"; shift;;   # internal: run only these check names (used by --baseline-ref)
     --failed-names-file) fnfile="${2:-}"; shift;;   # internal: write the failed check names here
@@ -197,6 +198,7 @@ if [ -f "$stk" ]; then
   stkargs="--no-rust"; [ "$quick" = 1 ] && stkargs="--no-rust --quick"
   # shellcheck disable=SC2086  # fixed flags, word splitting intended
   rcflag=""; [ "$reqchecks" = 1 ] && rcflag="--require-complete"
+  [ "$fullout" = 1 ] && stkargs="$stkargs --full-output"
   rows=$(bash "$stk" --list --no-root $stkargs ${only:+--only "$only"} $rcflag); src=$?
   if [ "$src" = 3 ]; then echo "FAIL: stack detection incomplete (--require-checks): projects were skipped or dropped, see warnings" >&2; mark stack-detection
   elif [ "$src" != 0 ]; then echo "FAIL: factory-stack.sh could not read its configuration" >&2; mark stack-config; rows=""; fi
@@ -267,26 +269,52 @@ elif [ "$fail" = 0 ] && [ "$stkmissing" = 0 ]; then echo "factory-check: ok"; fi
 excusable() { # exact allowlist of the builtin formatting/lint check names (sub-project suffix after the first ':' is ignored); custom stack.conf names are never excusable
   local b=${1%%:*}
   case "$b" in
-    rust-fmt|node-lint|node-format-check|python-ruff|go-fmt) return 0;;
+    rust-fmt|cargo-fmt|node-lint|node-format-check|python-ruff|go-fmt) return 0;;
   esac
   case ",$bexc," in *",$b,"*) return 0;; esac
   return 1; }
 bexc=""   # custom names the REF's stack.conf opted in (filled below, once REF is resolved)
-# bfind ROOT FILE...: print the sorted unique findings in the check output (file + rule/message, never line/column); exit 1 when none could be parsed
+# bfind ROOT1 ROOT2 FILE...: print the sorted findings (a multiset: a repeated finding is printed as many times as it occurs) of the check output,
+# one per line as "check|F|file|message" (recognised, line/column ignored) or "check|U|text" (an unrecognised non-blank line, digits folded to N).
+# The check name (which carries the sub-project dir) comes from the "== stack: name" section headers. ROOT1/ROOT2 are the logical and physical project roots.
 bfind() {
-  local root=$1; shift
-  sed 's/\x1b\[[0-9;]*[A-Za-z]//g' "$@" 2>/dev/null | awk -v root="$root/" '
-    function rel(p) { if (root != "/" && index(p, root) == 1) p = substr(p, length(root) + 1); sub(/^\.\//, "", p); return p }
-    /^[A-Z]+[0-9]+ / { hdr = $0; next }
-    /^[ \t]*--> / { if (hdr != "") { q = $0; sub(/^[ \t]*--> /, "", q); sub(/:[0-9]+(:[0-9]+)?$/, "", q); print rel(q) "|" hdr; hdr = "" } next }
-    /^Diff in / { q = $0; sub(/^Diff in /, "", q); sub(/:[0-9]+:?$/, "", q); print rel(q) "|fmt-diff"; next }
-    /^\[warn\] [^ ]+$/ { q = $0; sub(/^\[warn\] /, "", q); print rel(q) "|prettier"; next }
-    /^[^ \t:]+\.go$/ { print rel($0) "|gofmt"; next }
-    /^[^ \t:]+:[0-9]+(:[0-9]+)?: / { q = $0; m = $0; sub(/:[0-9]+(:[0-9]+)?: .*$/, "", q); sub(/^[^ \t:]+:[0-9]+(:[0-9]+)?: /, "", m); print rel(q) "|" m; next }
+  local r1=$1 r2=$2; shift 2
+  sed 's/\x1b\[[0-9;]*[A-Za-z]//g' "$@" 2>/dev/null | awk -v r1="$r1" -v r2="$r2" '
+    function norm(p) { while (index(p, "//")) sub(/\/\//, "/", p); while (index(p, "/./")) sub(/\/\.\//, "/", p); return p }
+    function strip(p,   i, r, k) {
+      p = norm(p)
+      for (k = 1; k <= 2; k++) { r = (k == 1 ? R1 : R2); if (r == "" || r == "/") continue
+        while ((i = index(p, r "/")) > 0) p = substr(p, 1, i - 1) substr(p, i + length(r) + 1) }
+      sub(/^\.\//, "", p); return p }
+    function emitF(f, m) { print nm "|F|" strip(f) "|" m }
+    function emitU(t) { t = strip(t); gsub(/[0-9]+/, "N", t); gsub(/^[ \t]+|[ \t]+$/, "", t); print nm "|U|" t }
+    function flush() { if (hdr != "") { emitU(hdr); hdr = "" } }
+    BEGIN { R1 = norm(r1); R2 = norm(r2); sub(/\/+$/, "", R1); sub(/\/+$/, "", R2); nm = "" }
+    /^== / { flush(); cur = ""; q = $0
+      if (q ~ /^== cargo fmt$/) nm = "cargo-fmt"
+      else if (q ~ /^== [A-Za-z0-9_-]+: /) { sub(/^== [A-Za-z0-9_-]+: /, "", q); sub(/  \[runner:.*$/, "", q); nm = q }
+      else nm = ""
+      next }
+    nm == "" { next }
+    /^[ \t]*$/ { next }
+    /^(FAIL|HINT|NOTE): / || /^factory-(check|stack):/ || /^::(end)?group::/ { next }
+    /^[A-Z]+[0-9]+ / { flush(); hdr = $0; next }
+    /^[ \t]*--> / && hdr != "" { q = $0; sub(/^[ \t]*--> /, "", q); sub(/:[0-9]+(:[0-9]+)?$/, "", q); emitF(q, hdr); hdr = ""; next }
+    { flush() }
+    /^Diff in / { q = $0; sub(/^Diff in /, "", q); sub(/:[0-9]+:?$/, "", q); emitF(q, "fmt-diff"); next }
+    /^\[warn\] [^ ]+$/ { q = $0; sub(/^\[warn\] /, "", q); emitF(q, "prettier"); next }
+    /^\[error\] [^ :]+: / { q = $0; m = $0; sub(/^\[error\] /, "", q); sub(/: .*$/, "", q); sub(/^\[error\] [^ :]+: /, "", m); sub(/ \([0-9]+:[0-9]+\)$/, "", m); emitF(q, m); next }
+    /^[^ \t:]+\.go$/ { emitF($0, "gofmt"); next }
+    /^[^ \t(:]+\([0-9]+,[0-9]+\): / { q = $0; m = $0; sub(/\([0-9]+,[0-9]+\): .*$/, "", q); sub(/^[^ \t(:]+\([0-9]+,[0-9]+\): /, "", m); emitF(q, m); next }
+    /^[^ \t:]+:[0-9]+(:[0-9]+)?: / { q = $0; m = $0; sub(/:[0-9]+(:[0-9]+)?: .*$/, "", q); sub(/^[^ \t:]+:[0-9]+(:[0-9]+)?: /, "", m); emitF(q, m); next }
     /^[^ \t:]+\.[A-Za-z]+$/ { cur = $0; next }
-    /^[ \t]+[0-9]+:[0-9]+[ \t]+(error|warning)/ { if (cur != "") { m = $0; sub(/^[ \t]+[0-9]+:[0-9]+[ \t]+/, "", m); print rel(cur) "|" m } next }
-  ' | LC_ALL=C sort -u | { local x; x=$(cat); [ -n "$x" ] || return 1; printf '%s\n' "$x"; }
+    /^[ \t]+[0-9]+:[0-9]+[ \t]+(error|warning)/ && cur != "" { m = $0; sub(/^[ \t]+[0-9]+:[0-9]+[ \t]+/, "", m); emitF(cur, m); next }
+    { emitU($0) }
+    END { flush() }
+  ' | LC_ALL=C sort | { local x; x=$(cat); [ -n "$x" ] || return 1; printf '%s\n' "$x"; }
 }
+# bphys DIR: the physical (symlink-free) form of DIR
+bphys() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
 if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]; then
   bl=""; bw=""; bwt=""; blok=0; bnote=""; allx=1; bgo=0; notdet=""
   if ! git rev-parse --git-dir >/dev/null 2>&1; then echo "factory-check: --baseline-ref needs a git repository; failing as usual" >&2
@@ -331,6 +359,7 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
           changed) bsha=""; [ -n "$base" ] && bsha=$(git rev-parse --verify -q "$base^{commit}" 2>/dev/null); bargs="--changed ${bsha:-${mb:-}}";;
           *) bargs="--all";;
         esac
+        bargs="$bargs --full-output"   # never compare the capped (head+tail) output: a finding in the middle would be hidden
         [ "$quick" = 1 ] && bargs="$bargs --quick"
         [ -n "$maxallow" ] && bargs="$bargs --max-allow $maxallow"
         # the current tree's own findings, from the same failed checks run again with the same flags
@@ -347,13 +376,29 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
         fi
         if [ "$blok" = 1 ]; then
           # excuse by finding, not by check name: every finding now (file + rule + message, line/column ignored) must already exist at REF
-          curf=$(bfind "$PWD" "$bw/cur/out" "$bw/cur/err"); crc=$?
-          basef=$(bfind "$bwt/${subp:-.}" "$bw/out" "$bw/err"); brc2=$?
-          if [ "$crc" != 0 ] || [ "$brc2" != 0 ]; then
-            blok=0; bnote=1; echo "factory-check: --baseline-ref: could not parse the failing check output into findings ($([ "$crc" != 0 ] && echo 'current tree' || echo "$baseref")); cannot tell whether they are pre-existing; failing as usual" >&2
-          else
-            newf=$(comm -23 <(printf '%s\n' "$curf") <(printf '%s\n' "$basef"))
-            if [ -n "$newf" ]; then blok=0; bnote=1; echo "factory-check: --baseline-ref: new finding(s) not present at $baseref (failing as usual):" >&2; printf '%s\n' "$newf" | head -n 10 | sed 's/^/  /' >&2; fi
+          croot=$PWD; cphys=$(bphys "$PWD"); bdir="$bwt/${subp:-.}"; bphy=$(bphys "$bdir")
+          # fail closed when any capped-output marker is present on either side (the comparison would be of truncated text)
+          if cat "$bw/cur/out" "$bw/cur/err" "$bw/out" "$bw/err" 2>/dev/null | grep -q 'line(s) omitted; full log'; then
+            blok=0; bnote=1; echo "factory-check: --baseline-ref: check output was truncated (omitted marker); cannot compare findings; failing as usual" >&2
+          fi
+          if [ "$blok" = 1 ]; then
+            curf=$(bfind "$croot" "$cphys" "$bw/cur/out" "$bw/cur/err"); crc=$?
+            basef=$(bfind "$bdir" "$bphy" "$bw/out" "$bw/err"); brc2=$?
+            # every failed check must yield at least one recognised finding on both sides (an unparseable check is never excused)
+            if [ "$crc" != 0 ] || [ "$brc2" != 0 ]; then blok=0; echo "factory-check: --baseline-ref: could not parse the failing check output into findings ($([ "$crc" != 0 ] && echo 'current tree' || echo "$baseref")); cannot tell whether they are pre-existing; failing as usual" >&2; fi
+            for nmf in $(printf '%s' "$fnames" | tr ',' ' '); do
+              [ "$blok" = 1 ] || break
+              for side in cur base; do
+                if [ "$side" = cur ]; then sf=$curf; else sf=$basef; fi
+                printf '%s\n' "$sf" | awk -F'|' -v n="$nmf" '$1==n && $2=="F" { f=1 } END { exit !f }' || { blok=0; echo "factory-check: --baseline-ref: could not parse the failing output of $nmf into findings ($([ "$side" = cur ] && echo 'current tree' || echo "$baseref")); cannot tell whether they are pre-existing; failing as usual" >&2; break; }
+              done
+            done
+            if [ "$blok" = 0 ]; then bnote=1
+            else
+              # multiset difference: a second identical finding (or any line the baseline does not have as many times) is new
+              newf=$(comm -23 <(printf '%s\n' "$curf") <(printf '%s\n' "$basef"))
+              if [ -n "$newf" ]; then blok=0; bnote=1; echo "factory-check: --baseline-ref: new finding(s) not present at $baseref (failing as usual):" >&2; printf '%s\n' "$newf" | head -n 10 | sed 's/^/  /' >&2; fi
+            fi
           fi
         fi
         if [ "$blok" = 1 ]; then
@@ -363,7 +408,7 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
           for nmf in $(printf '%s' "$fnames" | tr ',' ' '); do
             [ -f "$bl" ] && grep -qxF -- "$nmf" "$bl" && continue
             det=0
-            case "${nmf%%:*}" in rust-fmt) [ -f "$bwt/${subp:-.}/Cargo.toml" ] && det=1;; *) [ -n "$(cd "$bwt/${subp:-.}" && bash "$here/factory-stack.sh" --list --no-root --only "$nmf" 2>/dev/null)" ] && det=1;; esac
+            case "${nmf%%:*}" in rust-fmt|cargo-fmt) [ -f "$bwt/${subp:-.}/Cargo.toml" ] && det=1;; *) [ -n "$(cd "$bwt/${subp:-.}" && bash "$here/factory-stack.sh" --list --no-root --only "$nmf" 2>/dev/null)" ] && det=1;; esac
             if [ "$det" = 0 ]; then echo "factory-check: --baseline-ref: check $nmf not detected at $baseref" >&2; else echo "factory-check: --baseline-ref: check $nmf passes at $baseref" >&2; fi
           done
           if [ -z "$bnote" ]; then echo "factory-check: baseline run at $baseref did not reproduce every failure (exit $brc); failing as usual" >&2; tail -n 5 "$bw/err" >&2; fi; fi

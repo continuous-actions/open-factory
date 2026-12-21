@@ -198,7 +198,7 @@ runm() { out=$(cd "$mp" && HOME="$fh" PATH="${SBPATH:-/usr/bin:/bin}" "$BASH_BIN
 runm --engine bwrap --dry-run -- true
 chk "mask bwrap: default masks secret files with /dev/null" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.env " "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.env.local" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/.env.production" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/key.pem" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/id_rsa " "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.pypirc" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.netrc" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/credentials.json" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/.aws/config" "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/deep/er/.env" "# masked secret files"
 chk "mask bwrap: id_rsa.pub is a public key, not masked" 0 "!DRYRUN $mp/sub/id_rsa.pub"
-chk "mask bwrap: examples, node_modules, .git, depth 5, README untouched" 0 "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.example" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.sample" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.template" "!node_modules/x/.env" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.git" "!est/.env" "!README.md" "!DRYRUN $mp/cfg/token.txt"
+chk "mask bwrap: examples, node_modules, .git, README untouched" 0 "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.example" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.sample" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.env.template" "!node_modules/x/.env" "!/tmp/factory-sandbox-mask.DRYRUN $mp/.git" "!README.md" "!DRYRUN $mp/cfg/token.txt"
 runm --engine docker --dry-run -- true
 chk "mask docker: -v /tmp/factory-sandbox-mask.DRYRUN:/work/PATH:ro" 0 "-v /tmp/factory-sandbox-mask.DRYRUN:/work/.env:ro" "-v /tmp/factory-sandbox-mask.DRYRUN:/work/sub/key.pem:ro" "-v /tmp/factory-sandbox-mask.DRYRUN:/work/.aws/config:ro" "!/work/.env.example" "!/work/node_modules"
 runm --engine bwrap --dry-run -- true
@@ -336,4 +336,35 @@ if [ "$(id -u)" = 0 ] && command -v setpriv >/dev/null 2>&1; then
     chk "R6: live bwrap: --git-readonly blocks .git writes, project stays writable" 0 "Read-only" "w=0"
   fi
 else echo "skip  R6: needs root and setpriv for the foreign-owner test"; fi
+# R7: mask depth 8 with a bounded find, a WARNING for deeper secrets; preflight for mixed ownership
+runm --engine bwrap --dry-run -- true
+chk "R7: depth-5 secret (deep/a/b/c/d/e/.env style) is masked now" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $mp/sub/deep/er/est/.env" "!WARNING: 1 secret-looking file(s) deeper"
+dp="$tmp/dp"; mkdir -p "$dp/deep/a/b/c/d/e/f/g" "$dp/x1/x2/x3/x4/x5/x6/x7/x8/x9" "$dp/.venv/lib/a/b/c" "$dp/node_modules/n/a/b/c/d/e/f/g/h/i"
+: > "$dp/deep/a/b/c/d/e/.env"; : > "$dp/deep/a/b/c/d/e/f/g/.env"; : > "$dp/x1/x2/x3/x4/x5/x6/x7/x8/x9/.env"; : > "$dp/x1/x2/x3/x4/x5/x6/x7/x8/x9/.env.example"
+: > "$dp/.venv/lib/a/b/c/.env"; : > "$dp/node_modules/n/a/b/c/d/e/f/g/h/i/.env"
+out=$(cd "$dp" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "R7: depth 7 secret is masked" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $dp/deep/a/b/c/d/e/.env"
+chk "R7: deeper secrets (depth 9 and 10) are not masked and the WARNING names the count 2 (.env.example, .venv and node_modules files are not counted)" 0 "WARNING: 2 secret-looking file(s) deeper than 8" "--mask" "!DRYRUN $dp/x1/x2/x3/x4/x5/x6/x7/x8/x9/.env" "!.venv/lib"
+mv "$dp/deep/a/b/c/d/e/f/g/.env" "$dp/x1/g.env"
+out=$(cd "$dp" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "R7: depth 9 secret alone: still 1 warned" 0 "WARNING: 1 secret-looking file(s) deeper than 8"
+rm -f "$dp/x1/x2/x3/x4/x5/x6/x7/x8/x9/.env"
+out=$(cd "$dp" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "R7: no deeper secret, no depth warning" 0 "!deeper than 8"
+if [ "$(id -u)" = 0 ] && command -v setpriv >/dev/null 2>&1; then
+  mo="$tmp/mo"; mkdir -p "$mo/.git/objects" "$mo/.git/refs"; chown 1234:1234 "$mo"; chmod 755 "$mo/.git"
+  out=$(cd "$mo" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  chk "R7: project owned by 1234, .git owned by root: preflight WARNING with the chown fix" 0 "WARNING: the sandbox runs as uid 1234, which cannot write to:" "$mo/.git (owner uid 0)" "sudo chown -R 1234 $mo"
+  mo2="$tmp/mo2"; mkdir -p "$mo2/.git/objects" "$mo2/.git/refs"; chown -R 1234:1234 "$mo2"
+  out=$(cd "$mo2" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  chk "R7: consistent ownership: no preflight warning" 0 "!cannot write to"
+  mo3="$tmp/mo3"; mkdir -p "$mo3/.git"; chown 1234:1234 "$mo3"; chmod 777 "$mo3/.git"
+  out=$(cd "$mo3" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  chk "R7: a world-writable .git is writable: no warning" 0 "!cannot write to"
+  mo4="$tmp/mo4"; mkdir -p "$mo4/.git"; chown 1234:1234 "$mo4" "$mo4/.git"; chmod 555 "$mo4"
+  out=$(cd "$mo4" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  chk "R7: a read-only project dir warns" 0 "cannot write to:" "$mo4 (owner uid 1234)"
+  out=$(cd "$mo" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine docker --dry-run -- true 2>&1); rc=$?
+  chk "R7: docker (uid 1000) with a project owned by 1234 warns for the project too" 0 "runs as uid 1000" "$mo (owner uid 1234)"
+else echo "skip  R7: ownership preflight test needs root and setpriv"; fi
 echo "sandbox tests: $pass passed, $fail failed"; [ "$fail" = 0 ]

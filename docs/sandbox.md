@@ -43,7 +43,7 @@ By default bwrap binds the whole host root read-only (`--ro-bind / /`), so every
 
 The secret guard hook is a regex over the command text. It stops honest mistakes, and it cannot stop `f=.e; g=nv; cat $f$g`, `set -- .e nv; cat "$1$2"`, or `python -c` / `node -e` building the name from pieces (see [`security.md`](security.md)). A file that is not readable cannot be read however the name is built, so the sandbox hides the secret files themselves.
 
-By default, before starting the engine the script scans the project tree (depth 4 or less, `node_modules` and `.git` skipped, regular files only) and binds an empty read-only regular file over every match (not `/dev/null`, so a read returns empty content rather than an error), so inside the sandbox they exist but are empty and read-only:
+By default, before starting the engine the script scans the project tree (depth 8 or less, `node_modules`, `.git` and `.venv` skipped, regular files only; secret-looking files deeper than 8 levels (searched down to 16) are not masked, and a `WARNING` names how many, so move them up or add `--mask PATH_GLOB`) and binds an empty read-only regular file over every match (not `/dev/null`, so a read returns empty content rather than an error), so inside the sandbox they exist but are empty and read-only:
 
 - `.env` and `.env.*` (not names ending `.example`, `.sample`, `.template`)
 - `*.pem`, `*.env`, the exact SSH key names `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.pypirc`, `.netrc`, the exact names `credentials`, `credentials.json` and `credentials.db` (not `credentials*`, so a source file such as `credentials.py` stays readable), and any file under a `.aws` directory
@@ -157,3 +157,7 @@ Claude Code's own sandbox settings (`docs/unattended.md`) can enforce a domain a
 ## Relation to the strict shell mode
 
 The guard's strict shell mode (`OPEN_FACTORY_STRICT_SHELL=1`, [`security.md`](security.md#strict-shell-mode)) narrows the cheap bypasses such as `cat $(printf ".e%s" nv)`. It is still a regex over text. The sandbox is the control that holds when the text trick is one nobody thought of: a file that is not mounted cannot be read.
+
+## Ownership preflight (round 7)
+
+The sandbox runs as one uid: the invoking user, the project owner when launched as root on a foreign-owned project (via `setpriv`), or 1000 for Docker as root. If the project directory, `.git`, `.git/objects` or `.git/refs` is not writable for that uid (typically the project belongs to you but `.git` was created by root or another user), every write and `git add`/`commit` inside fails with a bare "Permission denied". The script now prints a `WARNING` before starting, naming each path and its owner uid, with the fix (`sudo chown -R UID PROJECT`). It is a warning, not a refusal (the run still starts); group permissions are not modelled, so a group-writable directory owned by someone else may be warned about needlessly.

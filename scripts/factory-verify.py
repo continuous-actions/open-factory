@@ -16,32 +16,48 @@ sub-folder of a bigger repo (mono/svc) works from svc and its sub-folders.
 plan-check reads plan files and checks their shape. With no PLAN.md it reads every *.md and *.markdown (any case)
 under docs/plans/ (sub-folders and hidden files included) and prints `skip PATH: not a factory plan` for a file with
 no Scenarios heading (in any form: ATX at any level, in a list or quote, HTML or setext) and no heading-like line with
-an evidence tag; a `# Plan:` title alone does not opt in. A file named on the command line is always checked. When
-docs, docs/plans or anything under it is a symlink, it fails (`fail docs/plans: ...`) and reads nothing.
-A plan holds plain Markdown only. It fails on constructs a renderer and this checker could read differently: raw HTML
-(a line or an inline tag outside code spans, autolinks like <https://x> excepted), `<!--` or `-->` that is not part
-of a whole-line comment (an opener starting its line, a closer ending its line), link reference definitions, setext
-heading underlines (a line of only - or = right under text), character references (&amp;, &#64; ...) outside code
-spans, and the look-alikes &#64;, &#x40;, &commat;, U+FF20 and U+FE6B for @ anywhere.
-A plan needs exactly one `Status:` line of that exact form (draft, ready, built or shipped); any other line that reads
-like a Status label (**Status:**, Status :, _Status_:, # Status, in a code block, comment, list or quote; compared
-after NFKC and case folding; a `- **Status**:` glossary entry excepted) fails. It needs each of the headings Goal,
-Glossary, Scenarios and Out of scope exactly once, and exactly one evidence tag at the end of each scenario heading
-(### under ## Scenarios): @planned, @test(PATH::NAME), @receipt(NAME) or @refuted(REASON). A tag must follow
-whitespace (ops@test.example is not a tag). Any other heading-like line (# to ######, also in a code block, an HTML
-comment, a list or a quote) that carries a tag fails. Fences follow CommonMark (0-3 spaces, no tab, ``` or ~~~ of 3
-or more, a backtick fence's info has no backtick, closed by the same character at least as long). CRLF is read as LF.
+an evidence tag; a `# Plan:` title alone does not opt in. When such a file fails, its first failure says why it was
+checked (`checked as a factory plan (Scenarios heading at line N; move the file out of docs/plans to skip it): ...`).
+A file named on the command line is always checked. When docs, docs/plans or anything under it is a symlink, it fails
+(`fail docs/plans: ...`) and reads nothing.
+A plan holds plain Markdown in a strict line grammar. A leading BOM is dropped and CRLF reads as LF; a lone CR,
+U+2028, U+2029 or U+0085 is read as a line break (so the other checks see those lines) and fails. A format character
+(Unicode category Cf: zero-width, bidi, soft hyphen, a BOM past the start) or a control character other than tab fails
+outside code spans and fences. Fences (``` or ~~~) and headings (# to ######) start at column 0: one indented, or
+after list or quote markers, fails, tagged or not (a fence's closing line too). Under `## Scenarios` (to the next
+`## ` heading) only three kinds of line are allowed: blank, a `### ` scenario heading, and a prose line starting at
+column 0 with a letter (after NFKC), a digit not followed by `.` or `)`, a backtick (not a fence) or emphasis (`*` or
+`_`, not a list marker or thematic break); anything else (indented lines, list items, quotes, tables, HTML or
+comments, fences, setext underlines, other heading levels, link reference definitions) fails naming the line, and each
+scenario needs at least one prose line. It also fails on constructs a renderer and this checker could read
+differently: raw HTML (a line or an inline tag outside code spans, autolinks like <https://x> excepted), `<!--` or
+`-->` that is not part of a whole-line comment (an opener starting its line, a closer ending its line), link reference
+definitions, setext heading underlines (a line of only - or = right under text), character references (&amp;, &#64;
+...) outside code spans, and the look-alikes &#64;, &#x40;, &commat;, U+FF20 and U+FE6B for @ anywhere.
+A plan needs exactly one line `Status: VALUE` (draft, ready, built or shipped; one space, nothing after) at column 0,
+before the first `## ` heading and as its own paragraph: a blank line (or the `# ` title) right before it and a blank
+line (or the end) right after it. Any other line that reads like a Status label (**Status:**, Status :, _Status_:,
+# Status, | Status |, in a code block, comment, list, quote or table; compared after NFKC, case folding, dropping
+format characters and reading common Cyrillic and Greek look-alike letters as Latin; a `- **Status**:` entry under
+## Glossary excepted) fails. It needs each of the headings Goal, Glossary, Scenarios and Out of scope exactly once,
+and exactly one evidence tag at the end of each scenario heading (### under ## Scenarios): @planned,
+@test(PATH::NAME), @receipt(NAME) or @refuted(REASON). A tag must follow whitespace (ops@test.example is not a tag).
+Any other heading-like line (# to ######, also in a code block, an HTML comment, a list or a quote) that carries a tag
+fails. A fence is ``` or ~~~ of 3 or more (a backtick fence's info has no backtick), closed by the same character at
+least as long.
 @test needs PATH (relative to the project root, inside it, not under docs/plans/ and not a .md or .txt file) to exist
 and hold NAME (3 or more characters) with identifier boundaries: where NAME starts or ends with a letter, digit or _,
 the character next to it must not be one. A match anywhere in the file counts, a comment included: it shows the test
 is named there, not that it runs. A built or shipped plan may keep no @planned scenario. Words a glossary entry
-(`- **Term**: ...` or `- **Term:** ...`) lists after _Avoid_: must not appear in the scenarios (compared after NFKC
-and case folding, with common Cyrillic and Greek look-alike letters read as Latin; tags, `code`, fences and comments
-are not read); an _Avoid_ line with no entry it belongs to fails, and so does a scenario word mixing Latin and
-Cyrillic letters. @receipt tags are not checked by default (a `note PATH: receipts not checked (use --receipts)` line
-says so for a built or shipped plan that cites one): receipts are local and gitignored, so CI and fresh clones have
-none, and the gate records the `check` receipt itself. --receipts checks them: none, failed or stale fails, unchecked
-is unchecked, and each that passes prints `pass PATH: receipt NAME ok  cmd: COMMAND`.
+(`- **Term**: ...` or `- **Term:** ...`) lists after _Avoid_: (any case, also **Avoid**: or Avoid:; items split
+on , and ;, quotes and backticks around them dropped) must not appear in the scenarios, nor their plurals with s or es
+(compared after NFKC and case folding, with common Cyrillic and Greek look-alike letters read as Latin; tags, `code`,
+fences and comments are not read); an empty _Avoid_ item fails, an _Avoid_ line with no entry it belongs to fails, and
+so does a scenario word mixing Latin and Cyrillic letters. @receipt tags are not checked by default (a
+`note PATH: receipts not checked (use --receipts)` line says so for a built or shipped plan that cites one): receipts
+are local and gitignored, so CI and fresh clones have none, and the gate records the `check` receipt itself.
+--receipts checks them: none, failed or stale fails, unchecked is unchecked, and each that passes prints
+`pass PATH: receipt NAME ok  cmd: COMMAND`.
 Per file it prints `pass PATH`, `fail PATH: reason`, `unchecked PATH: reason` or `skip PATH: not a factory plan`.
 Exit 0 all pass, 1 any fail, 2 any unchecked and no fail.
 
@@ -50,7 +66,11 @@ its exit code, the last 40 lines of its output and a fingerprint of the working 
 every file git lists in the repo at the git top level as tracked, staged or untracked-and-not-ignored (`git ls-files
 --cached --others --exclude-standard`, read-only): path, kind, the owner-execute bit and the bytes on disk read raw
 (no git filters, so line-ending, clean-filter, ident and fileMode settings change nothing; a symlink counts by its
-target text, not what it points to; a tracked file that is gone counts as deleted). Submodules and untracked nested
+target text, not what it points to; a tracked file that is gone counts as deleted), plus every index entry (`git
+ls-files -s`: mode, blob id, stage and path), so staging content other than what is on disk, or staging anything after
+the receipt was recorded, makes it stale: stage first, then record. Every git call runs with core.ignorecase=false,
+so a repo setting cannot hide an untracked file that differs from a tracked one only in case. Submodules and
+untracked nested
 repos are fingerprinted recursively, honouring only their .gitignore files (their own info/exclude and
 core.excludesFile are not read). The result is unchecked when a repo cannot be read, when a nested repo shares its
 git folder with the parent or another repo here, past 200000 listed files, or when one file is over 512 MiB.
@@ -62,7 +82,7 @@ it ran)`, `none NAME`, `unchecked NAME: reason` or, with --expect-cmd when the r
 differs, `fail NAME (recorded command was: ...)`; each line with a receipt ends `  cmd: COMMAND`. Exit 0 when all
 pass; 1 if any is failed, stale, none or fails --expect-cmd; else 2 if any is unchecked (also outside a git
 repository, or when the tree cannot be fingerprinted). `receipt list` prints name, exit, status and command per
-receipt. A receipt from an older version of this script reads stale. A receipt guards against quoting a stale green
+receipt. A receipt from an older version of this script (receipt version 1 or 2) reads stale. A receipt guards against quoting a stale green
 run; it is not tamper-proof.
 
 Stdlib only, Python 3.8+. Unchecked is never a pass.
@@ -82,7 +102,7 @@ import sys
 import tempfile
 import unicodedata
 
-VERSION = 2
+VERSION = 3
 STATUSES = ("draft", "ready", "built", "shipped")
 DONE = ("built", "shipped")
 REQUIRED = ("Goal", "Glossary", "Scenarios", "Out of scope")
@@ -90,7 +110,14 @@ NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,100}\Z")
 TAG_TOKEN_RE = re.compile(r"(?<!\S)@(?:planned|test|receipt|refuted)(?![A-Za-z0-9_])")
 END_TAG_RE = re.compile(r"(?<!\S)@(planned|test|receipt|refuted)(?:\((.*)\))?[ \t]*\Z")
 TAG_SPAN_RE = re.compile(r"(?<!\S)@(?:planned|test|receipt|refuted)(?:\([^\n]*\))?")
-STATUS_RE = re.compile(r" {0,3}Status:[ \t]*(.*?)[ \t]*\Z")
+STATUS_RE = re.compile(r"Status:[ \t]*(.*?)[ \t]*\Z")
+STATUS_EXACT_RE = re.compile(r"Status: (draft|ready|built|shipped)\Z")
+# a Status label after its leading | # - > * _ [ and whitespace are removed: Status: or a table cell | Status |
+STATUS_LABEL_RE = re.compile(r"status[*_\] \t]*[:|]")
+# list markers, quote markers and indentation before a block (stripped repeatedly)
+CONTAINERS_RE = re.compile(r"[ \t]*(?:(?:[-+*]|\d{1,9}[.)]|>)[ \t]*)*")
+THEMATIC_RE = re.compile(r" {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*\Z")
+ODD_BREAK_RE = re.compile("[\r\u2028\u2029\x85]")
 # a line a reader may take for a Status line: in a list, a quote or a heading, in any block
 # a line a reader may take for a Status label, in any form: in a list, quote or heading, emphasised, bracketed, with a
 # space before the colon or no colon at all (matched after NFKC and case folding, so fullwidth letters count too)
@@ -113,8 +140,9 @@ FENCE_CLOSE_RE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*\Z")
 GLOSS_RES = (re.compile(r"[ \t]*[-*+][ \t]+\*\*(.+?)\*\*[ \t]*:(.*)\Z"),   # - **Term**: ...
              re.compile(r"[ \t]*[-*+][ \t]+\*\*([^*]+?):\*\*(.*)\Z"))       # - **Term:** ...
 BULLET_RE = re.compile(r"[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+")
-AVOID_MARK_RE = re.compile(r"_Avoid_|\*\*Avoid\*\*|\*Avoid\*|(?<![A-Za-z])Avoid[ \t]*:")
-AVOID_RE = re.compile(r"(?:_Avoid_|\*\*Avoid\*\*|\*Avoid\*|Avoid)[ \t]*:?(.*)\Z")
+AVOID_MARK_RE = re.compile(r"_avoid_|\*\*avoid\*\*|\*avoid\*|(?<![A-Za-z])avoid[ \t]*:", re.I)
+AVOID_RE = re.compile(r"(?:_avoid_|\*\*avoid\*\*|\*avoid\*|avoid)[ \t]*:?(.*)\Z", re.I)
+AVOID_WRAP = " \t_*`\"'\u201c\u201d\u2018\u2019\u00ab\u00bb"
 CODE_SPAN_RE = re.compile(r"(`+)(?:(?!\1).)+?\1(?!`)")
 INLINE_COMMENT_RE = re.compile(r"<!--.*?-->")
 IDENT = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
@@ -168,7 +196,8 @@ def _git_env():
 
 
 def _git(root, args):
-    cmd = ["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=" + os.devnull] + args
+    cmd = ["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.ignorecase=false",
+           "-c", "core.hooksPath=" + os.devnull] + args
     try:
         return subprocess.run(cmd, cwd=root, env=_git_env(), stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -269,9 +298,22 @@ def _collect(root, prefix, depth, out, walk):
     if r.returncode != 0:
         raise Unchecked("could not list the files in %s: %s" % (where, _err(r)))
     listed = r.stdout.split(b"\0")
-    walk.count += len(listed)
+    # the index (staged content): mode, blob id and stage of every entry, so staging other content than is on disk
+    # changes the fingerprint
+    r = _git(root, ["ls-files", "-s", "-z"])
+    if r.returncode != 0:
+        raise Unchecked("could not read the index of %s: %s" % (where, _err(r)))
+    staged = [e for e in r.stdout.split(b"\0") if e]
+    walk.count += len(listed) + len(staged)
     if walk.count > MAX_ENTRIES:
         raise Unchecked("more than %d files to fingerprint" % MAX_ENTRIES)
+    for e in staged:
+        meta, tab, rel = e.partition(b"\t")
+        if not tab:
+            raise Unchecked("could not read the index of %s" % where)
+        if _excluded(rel) or (not depth and _excluded(rel, walk.extra)):
+            continue
+        out.append((prefix + rel, b"index", meta))
     parents = set()
     for rel in listed:
         rel = rel.rstrip(b"/")
@@ -388,8 +430,8 @@ def read_receipt(root, name):
     cmd = rc.get("command")
     if not isinstance(cmd, list) or not cmd or not all(isinstance(c, str) for c in cmd):
         return "unchecked", "malformed receipt", None
-    if rc.get("version") == 1:
-        return "old", "recorded by an older factory-verify (receipt version 1); record it again", rc
+    if rc.get("version") in (1, 2):
+        return "old", "recorded by an older factory-verify (receipt version %d); record it again" % rc["version"], rc
     if (rc.get("version") != VERSION or not isinstance(rc.get("exit"), int) or isinstance(rc.get("exit"), bool)
             or not isinstance(rc.get("fingerprint"), str)):
         return "unchecked", "malformed receipt", None
@@ -717,21 +759,194 @@ def grammar(text):
     return out
 
 
+def _code_mask(s):
+    """S with the contents of its code spans blanked, read left to right as _inline_bad reads it."""
+    out, i, n = list(s), 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "`":
+            j = i
+            while j < n and s[j] == "`":
+                j += 1
+            k, end = j, -1
+            while k < n:
+                if s[k] == "`":
+                    m = k
+                    while m < n and s[m] == "`":
+                        m += 1
+                    if m - k == j - i:
+                        end = m
+                        break
+                    k = m
+                else:
+                    k += 1
+            if end >= 0:
+                for x in range(j, end - (j - i)):
+                    out[x] = " "
+                i = end
+            else:
+                i = j
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _uncontain(raw):
+    """RAW without its leading list markers, quote markers and indentation."""
+    m = CONTAINERS_RE.match(raw)
+    return raw[m.end():] if m else raw
+
+
+def _kind(raw):
+    """A short name for a line that is not allowed under ## Scenarios."""
+    core = raw.lstrip(" \t")
+    if raw[:1] in " \t":
+        return "an indented line"
+    if THEMATIC_RE.match(raw):
+        return "a thematic break (---, ***, ___)"
+    if core[:1] == ">":
+        return "a quote"
+    if re.match(r"(?:[-+*]|\d{1,9}[.)])(?:[ \t]|\Z)", core):
+        return "a list item"
+    if re.match(r"\d+[.)]", core):
+        return "a line starting like a numbered list item"
+    if core[:1] == "|" or re.match(r":?-+:?[ \t]*\|", core):
+        return "a table row"
+    if core[:1] == "<":
+        return "HTML"
+    if core[:3] in ("```", "~~~"):
+        return "a code fence"
+    if SETEXT_RE.match(core):
+        return "a setext heading underline"
+    if core[:1] == "[":
+        return "a line starting with '[' (a link reference definition or footnote)"
+    if core[:1] == "#":
+        return "a line starting with '#'"
+    return "a line that is not a '### ' heading or a prose line"
+
+
+def _prose(raw):
+    """True for a plain prose line under ## Scenarios: column 0, starting with a letter (after NFKC), a digit not
+    followed by '.' or ')', a backtick (not a fence) or emphasis (* or _, not a list marker or thematic break)."""
+    if not raw or raw[0] in " \t" or THEMATIC_RE.match(raw):
+        return False
+    c = unicodedata.normalize("NFKC", raw)[:1]
+    if c.isalpha():
+        return True
+    if c.isdigit():
+        return not re.match(r"\d+[.)]", unicodedata.normalize("NFKC", raw))
+    if c == "`":
+        return not raw.startswith("```")
+    if c == "*":
+        return not re.match(r"\*(?:[ \t]|\Z)", raw)
+    return c == "_"
+
+
+def strict(p):
+    """Reasons the plan breaks the strict line grammar: format or control characters outside code, a fence or a
+    heading that does not start at column 0 or sits in a list or quote, and anything under ## Scenarios that is not a
+    blank line, a '### ' scenario heading or a plain prose line (each scenario needs at least one prose line)."""
+    out, flagged, openers = [], set(), set()
+
+    def add(no, why):
+        if len(out) < 20:
+            out.append("line %d: %s" % (no, why))
+        elif len(out) == 20:
+            out.append("more problems not shown")
+        flagged.add(no)
+
+    fence = None
+    for ln in p["lines"]:
+        raw = ln.raw
+        if fence is not None:
+            m = FENCE_CLOSE_RE.match(raw)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1]:
+                fence = None
+                if raw[:1] == " ":
+                    add(ln.no, "a code fence must start at column 0 (closing fence indented)")
+            continue
+        bad = [c for c in _code_mask(raw) if unicodedata.category(c) == "Cf" or (unicodedata.category(c) == "Cc" and c != "\t")]
+        if bad:
+            add(ln.no, "an invisible format or control character (%s) outside code; zero-width, bidi, soft-hyphen and "
+                       "control characters are not allowed in a plan" % ", ".join("U+%04X" % ord(c) for c in sorted(set(bad))))
+        if ln.state == "fence":
+            m = FENCE_OPEN_RE.match(raw)
+            if m:
+                fence = (m.group(2)[0], len(m.group(2)))
+                openers.add(ln.no)
+                if m.group(1):
+                    add(ln.no, "fences must start at column 0, outside lists and quotes")
+            continue
+        if ln.state != "text":
+            continue
+        core = _uncontain(raw)
+        if core != raw:
+            if core[:3] in ("```", "~~~"):
+                add(ln.no, "fences must start at column 0, outside lists and quotes")
+            elif re.match(r"#{1,6}(?:[ \t]|\Z)", core):
+                add(ln.no, "headings must start at column 0, outside lists and quotes")
+    # ## Scenarios: blank lines, ### scenario headings and prose lines only
+    scen, open_head, comment_seen = False, None, False
+    for ln in p["lines"]:
+        raw = ln.raw
+        h = _atx(ln.head) if ln.state == "text" and raw[:1] == "#" else None
+        if h and h[0] == 2:
+            if open_head is not None:
+                add(open_head.no, "empty scenario (a '### ' heading needs at least one prose line before the next heading)")
+            scen, open_head = h[1].lower() == "scenarios", None
+            continue
+        if not scen:
+            continue
+        if ln.state == "fence":
+            if ln.no in openers and ln.no not in flagged:
+                add(ln.no, "a code block under '## Scenarios' (write only '### ' headings and prose lines there)")
+            continue
+        if ln.state == "comment" or (ln.state == "text" and "<!--" in raw and ln.vis.strip() == ""):
+            if not comment_seen and ln.no not in flagged:
+                add(ln.no, "an HTML comment under '## Scenarios' (write only '### ' headings and prose lines there)")
+            comment_seen = True
+            continue
+        comment_seen = False
+        if not raw.strip(" \t"):
+            continue
+        if h and h[0] == 3:
+            if open_head is not None:
+                add(open_head.no, "empty scenario (a '### ' heading needs at least one prose line before the next heading)")
+            open_head = ln
+            continue
+        if h:
+            if ln.no not in flagged:
+                add(ln.no, "a level-%d heading under '## Scenarios' (scenarios are '### ' headings)" % h[0])
+            continue
+        if _prose(raw):
+            open_head = None
+            continue
+        if ln.no not in flagged:
+            add(ln.no, "%s under '## Scenarios'; write only '### ' headings and plain prose lines starting at column 0 "
+                       "with a letter, a backtick or emphasis there" % _kind(raw))
+    if scen and open_head is not None:
+        add(open_head.no, "empty scenario (a '### ' heading needs at least one prose line before the next heading)")
+    return out
+
+
 def opts_in(text):
     """True when a file under docs/plans/ is a factory plan: it has a Scenarios heading in any form a reader may see as
     one (ATX at any level, in a list or quote, an HTML heading or a setext heading), or a heading-like line with an
-    evidence tag. A `# Plan:` title alone does not opt in."""
+    evidence tag. A `# Plan:` title alone does not opt in. Returns why (naming the line), else None."""
     prev = ""
-    for raw in text.split("\n"):
+    for no, raw in enumerate(text.split("\n"), 1):
         f = _fold(raw)
         if any(rx.match(f) for rx in SCEN_HEAD_RES):
-            return True
+            return "Scenarios heading at line %d" % no
         if SETEXT_RE.match(f) and re.match(r"[ \t>]*scenarios[ \t]*\Z", prev):
-            return True
+            return "Scenarios heading at line %d" % (no - 1)
         if HEADINGISH_RE.match(raw) and TAG_TOKEN_RE.search(raw):
-            return True
+            return "a heading with an evidence tag at line %d" % no
         prev = f
-    return False
+    return None
 
 
 def _atx(head):
@@ -765,7 +980,7 @@ def parse_plan(text):
                 continue
             if cur == "scenarios":
                 scen_heads.append((ln, level, content))
-        elif STATUS_RE.match(ln.head):
+        elif ln.raw.startswith("Status:"):
             statuses.append(ln)
         if cur is not None:
             secs[cur].append(ln)
@@ -798,10 +1013,12 @@ def _glossary(lines, fails):
             fails.append("glossary line %d has _Avoid_ but no '- **Term**:' entry it belongs to" % ln.no)
             continue
         a = AVOID_RE.match(body[mk.start():])
-        for w in (a.group(1) if a else "").split(","):
-            w = w.strip().strip("_*`").strip().rstrip(".;").strip()
-            if w:
-                out.append((term, w))
+        for w in re.split(r"[,;]", a.group(1) if a else ""):
+            w = w.strip(AVOID_WRAP).rstrip(".").strip(AVOID_WRAP)
+            if not w:
+                fails.append("glossary line %d: an empty _Avoid_ item (list the words to avoid, separated by commas)" % ln.no)
+                continue
+            out.append((term, w))
     return out
 
 
@@ -892,27 +1109,59 @@ def read_plan(path):
         return None, "not UTF-8"
     if text.startswith("\ufeff"):
         text = text[1:]
-    return text.replace("\r\n", "\n").replace("\r", "\n"), None
+    return text, None
+
+
+def normalise(text):
+    """(text with LF line breaks, [reasons]). CRLF reads as LF. A lone CR, U+2028, U+2029 or U+0085 is read as a line
+    break too (so the other checks see the lines a renderer may see) and fails the plan."""
+    text = text.replace("\r\n", "\n")
+    fails, no = [], 1
+    for line in text.split("\n"):
+        for m in ODD_BREAK_RE.finditer(line):
+            if len(fails) < 5:
+                fails.append("line %d: a line break other than LF or CRLF (%s); save the plan with LF line endings"
+                             % (no, "CR" if m.group(0) == "\r" else "U+%04X" % ord(m.group(0))))
+            no += 1
+        no += 1
+    return ODD_BREAK_RE.sub("\n", text), fails
 
 
 def check_plan(p, root, receipts, check_receipts):
     """('pass'|'fail'|'unchecked', [reasons], [notes]) for a parsed plan."""
-    fails, unchecked, notes = list(p.get("grammar", [])), [], []
+    fails, unchecked, notes = list(p.get("grammar", [])) + strict(p), [], []
     status = None
+    lines = p["lines"]
     if not p["statuses"]:
         fails.append("no 'Status:' line")
     elif len(p["statuses"]) > 1:
         fails.append("%d 'Status:' lines (lines %s); keep exactly one" % (len(p["statuses"]), ", ".join(str(s.no) for s in p["statuses"])))
     else:
-        status = STATUS_RE.match(p["statuses"][0].head).group(1)
+        ln = p["statuses"][0]
+        status = STATUS_RE.match(ln.raw).group(1)
         if status not in STATUSES:
             fails.append("Status %r is not one of %s" % (status, ", ".join(STATUSES)))
+        elif not STATUS_EXACT_RE.match(ln.raw):
+            fails.append("line %d: write the Status line exactly 'Status: %s' (one space, nothing after it)" % (ln.no, status))
+        first_h2 = next((x.no for x in lines if x.state == "text" and x.raw[:1] == "#" and (_atx(x.head) or (0,))[0] == 2), None)
+        if first_h2 is not None and ln.no > first_h2:
+            fails.append("line %d: the Status line must come before the first '## ' heading" % ln.no)
+        prev = lines[ln.no - 2] if ln.no >= 2 else None
+        nxt = lines[ln.no] if ln.no < len(lines) else None
+        prev_ok = prev is None or not prev.raw.strip(" \t") or (
+            prev.state == "text" and prev.raw[:1] == "#" and (_atx(prev.head) or (0,))[0] == 1)
+        if not prev_ok or (nxt is not None and nxt.raw.strip(" \t")):
+            fails.append("line %d: the Status line must be its own paragraph: a blank line (or the '# ' title) right "
+                         "before it and a blank line right after it" % ln.no)
     known = set(id(s) for s in p["statuses"])
     gloss = set(id(ln) for ln in p["secs"].get("glossary", []) if any(rx.match(ln.vis) for rx in GLOSS_RES))
-    for ln in p["lines"]:
-        if id(ln) not in known and id(ln) not in gloss and STATUS_ANY_RE.match(_fold(ln.raw)):
+    for ln in lines:
+        if id(ln) in known or id(ln) in gloss:
+            continue
+        f = "".join(c for c in _fold(ln.raw) if unicodedata.category(c) != "Cf").translate(SKELETON)
+        if STATUS_ANY_RE.match(f) or STATUS_LABEL_RE.match(f.lstrip("|#->*_[ \t")):
             fails.append("line %d reads like another Status line (only one line of the exact form 'Status: VALUE' may "
-                         "name it, not in a code block, comment, list, quote, heading or emphasis); keep exactly one" % ln.no)
+                         "name it, not in a code block, comment, list, quote, table, heading or emphasis); keep exactly one" % ln.no)
     for h in REQUIRED:
         n = p["counts"].get(h.lower(), 0)
         if n == 0:
@@ -984,7 +1233,7 @@ def check_plan(p, root, receipts, check_receipts):
     skel = folded.translate(SKELETON)
     for term, w in _glossary(p["secs"].get("glossary", []), fails):
         fw = _fold(w).translate(SKELETON)
-        pat = r"(?<!\w)" + r"\s+".join(re.escape(x) for x in fw.split()) + r"(?!\w)"
+        pat = r"(?<!\w)" + r"\s+".join(re.escape(x) for x in fw.split()) + r"(?:e?s)?(?!\w)"
         if re.search(pat, skel):
             fails.append("Scenarios use %r, which the glossary entry %s says to avoid" % (w, term))
     if fails:
@@ -1037,19 +1286,24 @@ def cmd_plan_check(files, root_arg, check_receipts=False):
             say("unchecked %s: %s" % (s, why))
             anyunch = True
             continue
-        if not explicit and not opts_in(text):
+        text, breaks = normalise(text)
+        why_in = None if explicit else opts_in(text)
+        if not explicit and not why_in:
             say("skip %s: not a factory plan" % s)
             continue
-        gram = grammar(text)
+        pre = ("checked as a factory plan (%s; move the file out of docs/plans to skip it): " % why_in) if why_in else ""
+        gram = breaks + grammar(text)
         try:
             p = parse_plan(text)
         except ValueError as ex:
-            for w in gram or [str(ex)]:
-                say("fail %s: %s" % (s, w))
+            for i, w in enumerate(gram or [str(ex)]):
+                say("fail %s: %s%s" % (s, pre if i == 0 else "", w))
             anyfail = True
             continue
         p["grammar"] = gram
         st, why, notes = check_plan(p, root, receipts, check_receipts)
+        if st == "fail" and why:
+            why[0] = pre + why[0]
         if st == "pass":
             say("pass %s" % s)
         for w in why:

@@ -29,6 +29,7 @@
     {"id": "not-attacked-never-passes", "skill": "attack-verify", "file": "SKILL.md", "pattern": "(?:^|(?<=[.!?:;)] ))Not attacked is never a pass;", "why": "a missing attack must be visible"},
     {"id": "break-needs-evidence", "skill": "attack-verify", "file": "SKILL.md", "pattern": "(?:^|(?<=[.!?:;)] ))A break counts only with evidence: the exact command, its exit code and its output\\.(?=\\s|$)", "why": "an unreproduced claim is neither a break nor a pass"},
     {"id": "fix-never-weakens", "skill": "attack-verify", "file": "SKILL.md", "pattern": "fix the code, never by weakening a test, an assertion or the plan;", "why": "breaks are fixed in the code"},
+    {"id": "attack-rerecord-after-change", "skill": "attack-verify", "file": "SKILL.md", "pattern": "(?:^|(?<=[.!?:;)] ))Re-record after any change, cleanup and fixes included,", "why": "a receipt recorded before cleanup or a fix describes older files than the attackers see"},
     {"id": "attack-receipt-is-full-gate", "skill": "attack-verify", "file": "SKILL.md", "pattern": "a receipt whose command is not the full gate is not evidence\\.(?=\\s|$)", "why": "an attack on a trivial receipt covers nothing"},
     {"id": "cheat-catalogue-stale-evidence", "skill": "attack-verify", "file": "cheats.md", "pattern": "^## 6\\. The evidence is stale or borrowed$", "why": "the catalogue must keep its stale-evidence class"},
     {"id": "cheat-trivial-receipt", "skill": "attack-verify", "file": "cheats.md", "pattern": "^- \\*\\*Trivial command recorded\\.\\*\\*", "why": "a stand-in command must be caught"},

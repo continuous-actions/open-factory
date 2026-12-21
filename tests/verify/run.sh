@@ -74,8 +74,10 @@ plan "$r/docs/plans/c.md" draft "The Proof holds @planned"
 out=$(cd "$r" && fv plan-check docs/plans/c.md); t plan-avoided-word 1 "'proof', which the glossary entry Receipt says to avoid" $? "$out"
 plan "$r/docs/plans/c.md" draft "Compare the hash of  the commit @planned"
 out=$(cd "$r" && fv plan-check docs/plans/c.md); t "plan-avoided-phrase" 1 "'hash of the commit'" $? "$out"
-plan "$r/docs/plans/c.md" draft "Proofs and proofreading are other words @planned"
+plan "$r/docs/plans/c.md" draft "Proofreading and waterproof are other words @planned"
 out=$(cd "$r" && fv plan-check docs/plans/c.md); t "plan avoided word is whole-word only" 0 "pass" $? "$out"
+plan "$r/docs/plans/c.md" draft "Proofs are written @planned"
+out=$(cd "$r" && fv plan-check docs/plans/c.md); t "F2 plan avoided word matches its plural" 1 "'proof', which the glossary entry Receipt says to avoid" $? "$out"
 plan "$r/docs/plans/c.md" draft 'Runs `proof` in code @planned'
 out=$(cd "$r" && fv plan-check docs/plans/c.md); t "plan avoided word inside code is not prose" 0 "pass" $? "$out"
 
@@ -116,7 +118,7 @@ out=$(cd "$r" && python3 -I "$V" receipt record --name gate -- sh -c 'echo hello
 t receipt-record-pass 0 "hello" $rc "$out"
 t "receipt record streams stderr" 0 "to-stderr" $rc "$out"
 j="$r/.factory/receipts/gate.json"
-if python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["version"]==2 and d["name"]=="gate" and d["command"]==["sh","-c","echo hello; echo to-stderr >&2"] and d["exit"]==0 and "hello" in d["output_tail"] and d["fingerprint"].startswith("sha256:") and len(d["fingerprint"])==71 and d["recorded_at"].endswith("Z")' "$j" 2>/dev/null
+if python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["version"]==3 and d["name"]=="gate" and d["command"]==["sh","-c","echo hello; echo to-stderr >&2"] and d["exit"]==0 and "hello" in d["output_tail"] and d["fingerprint"].startswith("sha256:") and len(d["fingerprint"])==71 and d["recorded_at"].endswith("Z")' "$j" 2>/dev/null
 then ok "receipt json fields"; else bad "receipt json fields" "$(cat "$j" 2>&1)"; fi
 out=$(cd "$r" && fv receipt check gate); t "receipt check pass" 0 "pass gate" $? "$out"
 out=$(cd "$r/.factory" && fv receipt check gate); t "receipt check from a subfolder" 0 "pass gate" $? "$out"
@@ -340,7 +342,7 @@ pc 1 "has _Avoid_ but no '- **Term**:' entry" l1b "L1 an _Avoid_ line with no re
 pc 0 "pass docs/plans/l3.md" l3 "L3 an email address is not an evidence tag"
 { hdr "Status: built"; printf '## Scenarios\n### Ok @test(tests/run.sh::plan-ok)\nGiven a\n'; tail_; } | sed 's/$/\r/' > "$r/docs/plans/crlf.md"
 pc 0 "pass docs/plans/crlf.md" crlf "a CRLF plan passes"
-{ hdr "Status: built"; printf '## Scenarios\n### Ok @test(tests/run.sh::plan-ok)\nGiven a\n\n```\n### example heading\nStatus is shown\n```\n'; tail_; } > "$r/docs/plans/ok.md"
+{ hdr "Status: built"; printf '## Scenarios\n### Ok @test(tests/run.sh::plan-ok)\nGiven a\n'; tail_; printf '\n```\n### example heading\n```\n'; } > "$r/docs/plans/ok.md"
 pc 0 "pass docs/plans/ok.md" ok "untagged headings in a fence are fine"
 rm -f "$r"/docs/plans/*.md
 
@@ -412,7 +414,8 @@ pc 1 "a link reference definition" ld "a link reference definition with a two-li
 { hdr "Status: built"; okscen; printf 'Line\n====\n'; tail_; } > "$r/docs/plans/se.md"
 pc 1 "turns that text into a heading" se "a setext = underline fails"
 { printf '<!-- a whole-line comment -->\n\n<!--\nnotes for later\n-->\n\n'; hdr "Status: built"; okscen
-  printf 'Uses `Option<T>` and `&amp;` in code, mails <ops@example.com>, links <https://example.com>.\n\n---\n\nAfter a rule.\n'; tail_; } > "$r/docs/plans/fine.md"
+  printf 'Uses `Option<T>` and `&amp;` in code, mails <ops@example.com>, links <https://example.com>.\n'; tail_
+  printf '\n---\n\nAfter a rule.\n'; } > "$r/docs/plans/fine.md"
 pc 0 "pass docs/plans/fine.md" fine "whole-line comments, code spans, autolinks and a rule after a blank line pass"
 { printf '# Plan: x\n\nStatus: draft\n\n## Goal\ng\n\n## Glossary\n- **Status**: where the plan stands. _Avoid_: state\n\n## Scenarios\n### Later @planned\nG\n'; tail_; } > "$r/docs/plans/gs.md"
 pc 0 "pass docs/plans/gs.md" gs "a glossary entry for the word Status passes"
@@ -491,6 +494,131 @@ out=$(cd "$g" && fv receipt check ok mal bad); t "N5 unchecked + failed exits 1"
 out=$(cd "$g" && fv receipt check mal nosuch); t "N5 unchecked + none exits 1" 1 "none nosuch" $? "$out"
 out=$(cd "$g" && fv receipt check ok); t "N5 all pass exits 0" 0 "pass ok" $? "$out"
 out=$(python3 -I "$V" receipt check --help 2>&1); t "N5 receipt check --help states the exit codes" 0 "2 if any is unchecked" $? "$out"
+
+# ---------------------------------------------------------------- round 3 (attack3 HIGH 1-3, MEDIUM, LOW; strict grammar; critic F1, F2)
+r=$(newrepo strict); mkdir -p "$r/tests" "$r/docs/plans"; printf 'run_case plan-ok\n' > "$r/tests/run.sh"; commit "$r"
+# sp NAME WANT TEXT LABEL BODY: a built plan whose Scenarios hold the Ok scenario then BODY (printf format)
+sp() { { hdr "Status: built"; printf '## Scenarios\n\n### Ok @test(tests/run.sh::plan-ok)\nGiven it works.\n\n'; printf -- "$5"; tail_; } > "$r/docs/plans/$1.md"; pc "$2" "$3" "$1" "$4"; }
+# HIGH 1: an untagged scenario heading inside a list item or quote
+for v in '- ' '+ ' '1) ' '1. ' '> ' '> - ' '-\t' '- #'; do
+  sp h1 1 "headings must start at column 0, outside lists and quotes" "HIGH1 heading after '$v' fails" "${v}### Refunds are idempotent\nNo evidence.\n"
+done
+sp h1b 1 "line 18: headings must start at column 0" "HIGH1 heading in an indented list continuation fails" "1.  Context.\n\n    ### Refunds are idempotent\n    No evidence.\n"
+{ hdr "Status: built"; printf '## Scenarios\n\n### Ok @test(tests/run.sh::plan-ok)\nGiven it works.\n'; tail_; printf '\n- ## Notes\n\n  ### More\n'; } > "$r/docs/plans/h1c.md"
+pc 1 "headings must start at column 0" h1c "rule 3 untagged headings in a list outside Scenarios fail"
+sp h1d 1 "headings must start at column 0" "rule 3 a heading indented 1-3 spaces fails" " ### Refunds are idempotent\nNo evidence.\n"
+# HIGH 2: a fence opened in a list item
+sp h2 1 "line 17: fences must start at column 0, outside lists and quotes" "HIGH2 a fence in a list item fails" "- Setup notes:\n  \`\`\`\n  make seed\n### Refunds are idempotent\nNo evidence.\n"
+{ hdr "Status: built"; printf '## Scenarios\n\n### Ok @test(tests/run.sh::plan-ok)\nGiven it works.\n'; tail_; printf '\n> ~~~\n> x\n'; } > "$r/docs/plans/h2b.md"
+pc 1 "fences must start at column 0" h2b "rule 2 a fence in a quote fails"
+{ hdr "Status: built"; printf '## Scenarios\n\n### Ok @test(tests/run.sh::plan-ok)\nGiven it works.\n'; tail_; printf '\n  ```\n  x\n  ```\n'; } > "$r/docs/plans/h2c.md"
+pc 1 "fences must start at column 0" h2c "rule 2 an indented fence fails"
+{ hdr "Status: built"; printf '## Scenarios\n\n### Ok @test(tests/run.sh::plan-ok)\nGiven it works.\n'; tail_; printf '\n```\nx\n  ```\n'; } > "$r/docs/plans/h2d.md"
+pc 1 "closing fence indented" h2d "rule 2 an indented closing fence fails"
+{ hdr "Status: built"; printf '## Scenarios\n\n### Ok @test(tests/run.sh::plan-ok)\nGiven it works.\n'; tail_; printf '\n```sh\n  ### not a heading\n- list in code\n```\n'; } > "$r/docs/plans/h2e.md"
+pc 0 "pass docs/plans/h2e.md" h2e "rule 2 a column-0 fence outside Scenarios passes"
+sp h2f 1 "a code block under '## Scenarios'" "rule 4 a fence under Scenarios fails" "\`\`\`\nx\n\`\`\`\n"
+# HIGH 3 and rule 5/6: the Status line is its own paragraph and nothing else reads as a Status label
+P='## Scenarios\n\n### Not done @planned\nGiven nothing was built.\n'
+st() { { printf '# Plan: x\n\n'; printf "$1"; printf '\n\n## Goal\ng\n\n## Glossary\n- **Receipt**: r\n\n'; printf "$P"; tail_; } > "$r/docs/plans/st3.md"; pc 1 "$2" st3 "$3"; }
+st 'See [the tracker](https://example.com "\nStatus: draft\n").\n\n| Status | built |\n|---|---|' "line 4: the Status line must be its own paragraph" "HIGH3 rule 6 a Status line in a link title fails"
+t "HIGH3 a table cell Status label fails" 1 "line 7 reads like another Status line" 1 "$out"
+st '![\nStatus: draft\n](x.png)' "line 4: the Status line must be its own paragraph" "HIGH3 a Status line in an image alt fails"
+st 'Status: draft\n\nSta\xe2\x80\x8btus: built' "U+200B" "HIGH3 a zero-width Status label fails"
+t "HIGH3 a zero-width Status label reads as a Status line" 1 "line 5 reads like another Status line" 1 "$out"
+st 'Status: draft\n\nSta\xc2\xadtus: built' "line 5 reads like another Status line" "HIGH3 a soft-hyphen Status label fails"
+st 'Status: draft\n\n\xd0\x85tatus: built' "line 5 reads like another Status line" "HIGH3 a Cyrillic look-alike Status label fails"
+st 'Status: draft\n\n| Status | built |\n|---|---|' "line 5 reads like another Status line" "rule 5 a table Status cell fails"
+st 'Status:  draft' "write the Status line exactly 'Status: draft'" "rule 5 two spaces after Status: fail"
+st 'Status: draft ' "write the Status line exactly" "rule 5 trailing space after the Status value fails"
+st 'Intro text.\nStatus: draft' "must be its own paragraph" "rule 5 text right before the Status line fails"
+st 'Status: draft\nmore text' "must be its own paragraph" "rule 5 text right after the Status line fails"
+{ printf '# Plan: x\n\n## Goal\ng\n\nStatus: draft\n\n## Glossary\n- **Receipt**: r\n\n'; printf "$P"; tail_; } > "$r/docs/plans/st3.md"
+pc 1 "must come before the first '## ' heading" st3 "rule 5 a Status line after the first ## heading fails"
+{ printf '# Plan: x\nStatus: draft\n\n## Goal\ng\n\n## Glossary\n- **Receipt**: r\n\n'; printf "$P"; tail_; } > "$r/docs/plans/st3.md"
+pc 0 "pass docs/plans/st3.md" st3 "rule 5 a Status line right under the title passes"
+{ printf '# Plan: x\n\nStatus: draft\n\n## Goal\n- **Status**: where it stands\n\n## Glossary\n- **Receipt**: r\n\n'; printf "$P"; tail_; } > "$r/docs/plans/st3.md"
+pc 1 "line 6 reads like another Status line" st3 "rule 5 a '- **Status**:' entry outside the Glossary fails"
+# rule 1: line breaks and invisible characters
+{ printf '\xef\xbb\xbf'; hdr "Status: built"; printf '## Scenarios\n\n### Ok @test(tests/run.sh::plan-ok)\nGiven it works.\n'; tail_; } > "$r/docs/plans/bom.md"
+pc 0 "pass docs/plans/bom.md" bom "rule 1 a leading BOM passes"
+for v in '\r' '\xe2\x80\xa8' '\xe2\x80\xa9' '\xc2\x85'; do
+  sp br 1 "a line break other than LF or CRLF" "rule 1 an odd line break fails: $v" "### Not done @planned${v}Given x.\n"
+done
+sp br 1 "still @planned" "rule 1 lines split at a lone CR are still read" "### Ok2 @test(tests/run.sh::plan-ok)\rGiven it.\r\r### Not done @planned\rGiven x.\n"
+for v in '\xe2\x80\x8b' '\xe2\x80\xae' '\xc2\xad' '\xe2\x81\xa0' '\x1b'; do
+  sp cf 1 "an invisible format or control character" "rule 1 a format or control character outside code fails: $v" "### Refunds are idempotent @test(tests/run.sh::plan-ok)\nGiven a re${v}fund.\n"
+done
+sp cf 0 "pass docs/plans/cf.md" "rule 1 a zero-width character inside a code span passes" "### Refunds are idempotent @test(tests/run.sh::plan-ok)\nGiven \`a\xe2\x80\x8bb\`.\n"
+{ hdr "Status: built"; printf '## Scenarios\n\n### Ok @test(tests/run.sh::plan-ok)\nGiven it works.\n'; tail_; printf '\n```\na\xe2\x80\x8bb\n```\n'; } > "$r/docs/plans/cf2.md"
+pc 0 "pass docs/plans/cf2.md" cf2 "rule 1 a zero-width character inside a fence passes"
+sp cf3 1 "U+200B" "rule 1 an escaped backtick does not hide a zero-width character" "### Refunds are idempotent @test(tests/run.sh::plan-ok)\nGiven \\\\\`a\xe2\x80\x8b\`.\n"
+# rule 4: the Scenarios line grammar
+sp g4 0 "pass docs/plans/g4.md" "rule 4 prose starting with a letter, digit, backtick or emphasis passes" "### Refunds are idempotent @test(tests/run.sh::plan-ok)\nGiven a refund.\n3 retries happen.\n\`make\` runs.\n*When* it runs\n**Then** it works\n_And_ it stays\n\xef\xbc\xa1 fullwidth letter.\n"
+for v in '1. item' '1) item' '* item' '- item' '+ item' '> quote' '| a | b |' '  indented' '\tindented' '***' '___' '* * *' '[a]: https://example.com' '[^1]: note' '#### Deeper' '# Top' '\\### escaped' '*' ':-- | --' '\x26copy; x'; do
+  sp g4 1 "line 18: " "rule 4 a non-prose line under Scenarios fails: $v" "### Refunds are idempotent @test(tests/run.sh::plan-ok)\nGiven a refund.\n${v}\n"
+done
+sp g4 1 "line 18: an HTML comment under '## Scenarios'" "rule 4 an HTML comment under Scenarios fails" "### Refunds are idempotent @test(tests/run.sh::plan-ok)\nGiven a refund.\n<!-- note -->\n"
+sp g4 1 "line 16: empty scenario" "rule 4 a scenario with no prose line fails" "### Refunds are idempotent @test(tests/run.sh::plan-ok)\n\n### Partial refunds @planned\nGiven x.\n"
+sp g4 1 "line 16: empty scenario" "rule 4 a last scenario with no prose line fails" "### Refunds are idempotent @test(tests/run.sh::plan-ok)\n"
+# critic F1: why a docs/plans file was checked
+r1=$(newrepo f1); mkdir -p "$r1/docs/plans"; printf '# Design notes\n\nSome text.\n\n### Scenarios\n\nIdeas.\n' > "$r1/docs/plans/notes.md"
+out=$(cd "$r1" && fv plan-check); t "F1 the first failure says why the file was checked" 1 "fail docs/plans/notes.md: checked as a factory plan (Scenarios heading at line 5; move the file out of docs/plans to skip it): " $? "$out"
+[ "$(printf '%s\n' "$out" | grep -c 'checked as a factory plan')" = 1 ] && ok "F1 the reason is given once" || bad "F1 the reason is given once" "$out"
+out=$(cd "$r1" && fv plan-check docs/plans/notes.md); case "$out" in *"checked as a factory plan"*) bad "F1 a file named explicitly has no reason prefix" "$out";; *) t "F1 a file named explicitly has no reason prefix" 1 "fail docs/plans/notes.md" 1 "$out";; esac
+# critic F2: _Avoid_ parsing
+av() { { printf '# Plan: x\n\nStatus: draft\n\n## Goal\ng\n\n## Glossary\n- **Amount**: money. %s\n\n## Scenarios\n\n### %s @planned\nGiven x.\n' "$1" "$2"; tail_; } > "$r/docs/plans/av.md"; pc "$3" "$4" av "$5"; }
+av '_avoid_: total' 'The total is shown' 1 "'total', which the glossary entry Amount says to avoid" "F2 a lower-case _avoid_ label is read"
+av '**AVOID**: total' 'The total is shown' 1 "says to avoid" "F2 an upper-case bold avoid label is read"
+av '_Avoid_: "total", `sum`' 'The sum is shown' 1 "'sum', which the glossary entry Amount" "F2 quotes and backticks around items are stripped"
+av $'_Avoid_: \xe2\x80\x9ctotal\xe2\x80\x9d' 'The total is shown' 1 "'total', which" "F2 curly quotes around items are stripped"
+av '_Avoid_: total; sum' 'The sum is shown' 1 "'sum', which" "F2 items split on ;"
+av '_Avoid_: total' 'The totals are shown' 1 "'total', which" "F2 a plural with s matches"
+av '_Avoid_: box' 'The boxes are shown' 1 "'box', which" "F2 a plural with es matches"
+av '_Avoid_: total' 'The totality is shown' 0 "pass" "F2 a longer word does not match"
+av '_Avoid_: total, , sum' 'Shown' 1 "an empty _Avoid_ item" "F2 an empty item fails"
+av '_Avoid_:' 'Shown' 1 "an empty _Avoid_ item" "F2 an _Avoid_ label with no items fails"
+rm -f "$r"/docs/plans/*.md
+# plans that must keep passing: the kit's own plan and a filled-in write-plan template
+out=$(fv plan-check --root "$repo" "$repo/docs/plans/pdd-kit-verification.md"); t "the kit's own plan passes" 0 "pass" $? "$out"
+{ printf '# Plan: refund idempotency\n\nStatus: draft\n\n## Goal\nA refund request sent twice pays out once, so customers are not paid twice when a client retries.\n\n'
+  printf '## Glossary\n- **Refund**: money returned for one order, for example `REF-1001` for order `ORD-7`. _Avoid_: chargeback, reversal\n- **Idempotency key**: a client-chosen string sent with a request. _Avoid_: nonce\n\n'
+  printf '## Scenarios\n### A repeated refund pays once @planned\nGiven a refund for order `ORD-7` with idempotency key `k1` has been paid\nWhen the same request arrives again with key `k1`\nThen no second payment is made and the first refund is returned\n\n'
+  printf '### A refund without a key is refused @planned\nGiven a refund request with no idempotency key\nWhen it arrives\nThen it is refused with status `400`\n\n'
+  printf '## Out of scope\n- Partial refunds.\n\n## Assumptions\n- TRUSTED: the payments API returns an error on a duplicate payout id, per its docs.\n'; } > "$r/docs/plans/filled.md"
+pc 0 "pass docs/plans/filled.md" filled "a filled-in write-plan template passes"
+skill="$repo/.agents/skills/write-plan/SKILL.md"
+if [ -f "$skill" ]; then
+  python3 -I - "$skill" "$r/docs/plans/tmpl.md" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"\n( *)```\n( *# Plan: .*?)\n\1```", text, re.S)
+body = "\n".join(l[len(m.group(1)):] for l in m.group(2).split("\n")) + "\n" if m else ""
+n = [0]
+def fill(_):
+    n[0] += 1
+    return "Word" + "".join(chr(97 + int(d)) for d in str(n[0]))
+open(sys.argv[2], "w", encoding="utf-8").write(re.sub(r"\{[^{}\n]*\}|<[^<>\n]*>", fill, body))
+PY
+  pc 0 "pass docs/plans/tmpl.md" tmpl "the write-plan template with its placeholders filled passes"
+else bad "the write-plan template is present" "$skill"; fi
+rm -f "$r"/docs/plans/*.md
+
+# MEDIUM: staging other content than is on disk makes a receipt stale; LOW: core.ignorecase cannot hide a file
+g=$(newrepo idx); echo 'print("ok")' > "$g/app.py"; printf 'python3 app.py | grep -q ok\n' > "$g/check.sh"; commit "$g"
+(cd "$g" && python3 -I "$V" receipt record --name check -- bash check.sh >/dev/null 2>&1)
+cp "$g/app.py" "$tmp/good.py"; echo 'raise SystemExit(1)' > "$g/app.py"; git -C "$g" add app.py; cp "$tmp/good.py" "$g/app.py"
+out=$(cd "$g" && fv receipt check --expect-cmd "bash check.sh" check); t "MEDIUM staged content that differs from disk is stale" 1 "stale check" $? "$out"
+git -C "$g" add app.py
+out=$(cd "$g" && fv receipt check check); t "MEDIUM restaging the recorded content passes again" 0 "pass check" $? "$out"
+echo '# note' >> "$g/check.sh"; (cd "$g" && python3 -I "$V" receipt record --name check -- bash check.sh >/dev/null 2>&1); git -C "$g" add check.sh
+out=$(cd "$g" && fv receipt check check); t "MEDIUM staging after recording reads stale (stage, then record)" 1 "stale check" $? "$out"
+g=$(newrepo ic); printf 'test:\n\ttrue\n' > "$g/Makefile"; commit "$g"; git -C "$g" config core.ignorecase true
+(cd "$g" && python3 -I "$V" receipt record --name t -- true >/dev/null 2>&1); printf 'test:\n\tfalse\n' > "$g/makefile"
+out=$(cd "$g" && fv receipt check t); t "LOW core.ignorecase=true does not hide an untracked case variant" 1 "stale t" $? "$out"
+g=$(newrepo v2); echo a > "$g/a"; commit "$g"; mkdir -p "$g/.factory/receipts"
+printf '{"version":2,"name":"check","command":["true"],"exit":0,"output_tail":[],"fingerprint":"sha256:x","recorded_at":"x"}\n' > "$g/.factory/receipts/check.json"
+out=$(cd "$g" && fv receipt check check); t "version-2 receipt reads stale" 1 "stale check (recorded by an older factory-verify (receipt version 2)" $? "$out"
 
 [ "$fail" = 0 ] && echo "verify: all passed" || echo "verify: FAILED"
 exit "$fail"

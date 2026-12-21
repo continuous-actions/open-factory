@@ -1985,7 +1985,7 @@ t "R7: git grep of a tracked .env denied" $S "$(jq -cn --arg c 'git grep X' --ar
 for cmd in 'env | grep TOKEN' 'env | grep -v PATH' 'env | grep A' 'env | grep -A3 PATH' 'env | grep PATH | cat' 'env | grep -i github_pat' 'env | grep API' 'env'; do
   t "R7: env dump still denied: $cmd" $S "$(r7j "$cmd")" 2 "environment variables"
 done
-t "R7: env denial names the grep alternative" $S "$(r7j 'env')" 2 "env \| grep -i NAME"
+t "R7: env denial names the names-only alternative" $S "$(r7j 'env')" 2 "env \| cut -d= -f1 \| grep NAME"
 for cmd in 'find . -name ".env*" -exec cat {} \;' 'find . -name ".env*" | xargs cat' 'find . -name ".env*" -fprint /tmp/x' 'cat $(find . -name ".env*")'; do
   t "R7: find that reads still denied: $cmd" $S "$(r7j "$cmd")" 2 "off-limits|secret file"
 done
@@ -1998,6 +1998,98 @@ done
 r7c=$(mktemp -d "${TMPDIR:-/tmp}/r7clean.XXXXXX")
 t "R7: cat \$(ls -a) with no secret in the project passes" $S "$(jq -cn --arg c 'cat $(ls -a | grep ^x)' --arg d "$r7c" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}')" 0 "" CLAUDE_PROJECT_DIR="$r7c"
 rm -rf "$r7" "$r7c"
+
+# ------------------------------------------------- round 7b: regressions found in review of the round 7 allowances
+r7b=$(mktemp -d "${TMPDIR:-/tmp}/r7b.XXXXXX"); mkdir -p "$r7b/src" "$r7b/config"
+( cd "$r7b" && git init -q && echo K=v > .env && echo K=v > prod.env && echo a > src/a.txt && echo K=v > config/app.env )   # untracked, not ignored
+r7bj() { jq -cn --arg c "$1" --arg d "${2:-$r7b}" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}'; }
+# H1: git grep's tracked-only scan must not leak into the tree-copy checks
+for cmd in 'git grep -n TODO; tar czf /tmp/o.tgz .' 'git grep x; cp -r . /tmp/x' 'git grep x; find . -type f -exec cat {} +' 'git grep x && rsync -a . /tmp/d/' 'git grep x | head; tar czf /tmp/o.tgz .'; do
+  t "R7b H1: no TRKONLY leak: $cmd" $S "$(r7bj "$cmd")" 2 "off-limits|secret file"
+done
+# H2: env | grep narrowed
+t "R7b H2: multi-line command smuggling env" $S "$(r7bj $'env | grep PATH\nenv')" 2 "environment variables"
+t "R7b H2: multi-line, env on the first line" $S "$(r7bj $'env\nenv | grep PATH')" 2 "environment variables"
+for cmd in 'env | grep PATH|env' 'env | grep -E "A|E|O"' "env | grep -E 'A|E|O'" 'env | grep -i aws' 'env | grep -i ssh' 'env | grep -i db_' 'env | grep ^AWS' 'env | grep ^AWS_SECRET_ACCESS_KEY=' 'printenv | grep ^GITHUB_TOKEN=' 'env | grep -i PATH | grep -v zzz' 'env | grep SHELL > /tmp/e' 'env | grep -e PATH' 'env | grep -i DATABASE_URL'; do
+  t "R7b H2: env filter denied: $cmd" $S "$(r7bj "$cmd")" 2 "environment variables"
+done
+for cmd in 'env | grep PATH' 'env | grep -i home' 'env | grep -iw user' 'printenv | grep ^HOME=' 'env | grep ^LANG=' 'env | grep -E NODE_ENV' 'env | grep PATH | sort' 'env | grep -i virtual_env | head -3' 'env | cut -d= -f1 | grep AWS' 'env | cut -d= -f1 | grep -i token' 'printenv | cut -d= -f1' 'env | cut -d= -f1 | grep -i aws | sort'; do
+  t "R7b H2: env filter allowed: $cmd" $S "$(r7bj "$cmd")" 0 ""
+done
+# H3: a find whose -name .env operand is blanked only as ONE listing find
+for cmd in 'find . -name .env -delete' 'find . -name .env | while read f; do cat "$f"; done' 'find . -name .env | parallel cat' 'find . -name .env | cpio -o' 'find . -name .env | tar -T - -cf /tmp/o.tar' 'x=$(find . -name .env); cat $x' 'files=`find . -name .env`; sort $files' 'diff $(find . -name .env) /dev/null' 'jq . $(find . -name .env)' 'source $(find . -name .env)' 'cat `find ~ -name id_rsa`' 'find . -name .env -print; cat .env' 'find . -name .env -fprint /tmp/o' 'find . -name .env -fls /tmp/o' 'find . -name .env -ok cat {} \;' 'find . -name .env -execdir cat {} \;' 'find . -name .env -fprintf /tmp/o x' 'find . -name .env > /tmp/o' 'find . -name .env & cat x' 'hexdump -C $(find . -name .env)'; do
+  t "R7b H3: find operand not blanked: $cmd" $S "$(r7bj "$cmd")" 2 "off-limits|secret file|environment|substitution"
+done
+for cmd in 'find . -name .env' 'find . -name ".env*" -print' 'find . -iname ".env*" -type f -print0' 'find . -name .env -ls' 'find . -name .env 2>/dev/null' 'find . -type f -name "*.env" -print'; do
+  t "R7b H3: pure listing find allowed: $cmd" $S "$(r7bj "$cmd")" 0 ""
+done
+t "R7b H3: find then a read on the next line" $S "$(r7bj $'find . -name .env\ncat .env')" 2 "off-limits"
+t "R7b H3: find listing then a find -exec on the next line" $S "$(r7bj $'find . -name .env -print\nfind . -name .env -exec cat {} +')" 2 "off-limits"
+# H4: *.env files are not hidden: plain rg/ag still denied for them unless ignored
+r7h=$(mktemp -d "${TMPDIR:-/tmp}/r7h.XXXXXX"); mkdir -p "$r7h/config" "$r7h/src"
+( cd "$r7h" && git init -q && echo K=v > prod.env && echo K=v > config/app.env && echo a > src/a.txt )
+for cmd in 'rg X' 'rg -n X' 'ag X' 'rg -i X .' 'rg X config'; do
+  t "R7b H4: untracked, not ignored prod.env: $cmd" $S "$(r7bj "$cmd" "$r7h")" 2 "recursive search.*env"
+done
+( cd "$r7h" && git add -f prod.env config/app.env && git -c user.email=a@b -c user.name=n commit -qm x ) >/dev/null 2>&1
+t "R7b H4: tracked prod.env: rg denied" $S "$(r7bj 'rg X' "$r7h")" 2 "recursive search.*env"
+t "R7b H4: tracked prod.env: git grep denied" $S "$(r7bj 'git grep X' "$r7h")" 2 "recursive search.*env"
+t "R7b H4: plain rg of src passes" $S "$(r7bj 'rg X src' "$r7h")" 0 ""
+printf '*.env\n' > "$r7h/.gitignore"
+t "R7b H4: gitignored *.env: rg allowed" $S "$(r7bj 'rg X' "$r7h")" 0 ""
+t "R7b H4: gitignored *.env: ag allowed" $S "$(r7bj 'ag X' "$r7h")" 0 ""
+# M2: a whitelist (negated pattern) for a secret name brings it back
+printf '*.env\n!prod.env\n!config/\n' > "$r7h/.gitignore"
+t "R7b M2: .gitignore negating prod.env: rg denied" $S "$(r7bj 'rg X' "$r7h")" 2 "recursive search"
+printf '!.env\n' > "$r7b/.ignore"
+t "R7b M2: .ignore negating .env: rg denied (hidden .env whitelisted)" $S "$(r7bj 'rg X src' "$r7b")" 0 ""
+mkdir -p "$r7b/neg"; ( cd "$r7b/neg" && git init -q && echo K=v > .env && printf '.env\n!.env\n' > .gitignore )
+t "R7b M2: negated .env pattern denies plain rg" $S "$(r7bj 'rg X' "$r7b/neg")" 2 "recursive search"
+rm -f "$r7b/.ignore"
+rm -rf "$r7b/neg"
+# H5: rg/ag flags that lift the hidden/ignore skip, or hide a flag, keep the full scan
+r7f=$(mktemp -d "${TMPDIR:-/tmp}/r7f.XXXXXX"); ( cd "$r7f" && git init -q && echo .env > .gitignore && echo K=v > .env && echo a > a.txt )
+for cmd in 'rg -. KEY' 'rg -.u KEY' 'rg -n. KEY' "rg -g '*' KEY" "rg -g '.e*' KEY" "rg --iglob '.E*' KEY" 'rg -eDB --hidden .' 'F=--hidden; rg $F KEY' 'rg --hidden KEY' 'rg -g "*.env" KEY' 'rg --glob=.env KEY' 'rg --no-ignore-vcs KEY' 'rg -uuu KEY' 'rg --max-columns 5 KEY' 'rg --pre cat KEY' 'ag -u KEY' 'ag -a KEY' 'ag --depth 5 KEY' 'ag --unrestricted KEY' 'rg --no-messages --hidden KEY' 'rg -eX --hidden' 'sudo rg $OPTS KEY' 'rg KEY $(echo .)'; do
+  t "R7b H5: rg/ag flag lift still denied: $cmd" $S "$(r7bj "$cmd" "$r7f")" 2 "recursive search|off-limits"
+done
+for cmd in 'rg -n -i -w -F KEY' 'rg -l KEY' 'rg -c KEY' 'rg -H KEY' 'rg -S KEY' 'rg --color never KEY' 'rg --color=always KEY' 'rg -t js KEY' 'rg -T md KEY' 'rg -A 2 KEY' 'rg -B2 -C 1 KEY' 'rg -e KEY' 'rg -e KEY -e OTHER src' "rg -g '!*.min.js' KEY" 'rg --glob "!vendor" KEY' 'rg -ni KEY' 'rg --no-config KEY' 'ag -i KEY' 'ag -w -Q KEY' 'ag --ignore "*.min.js" KEY' 'ag -A 2 KEY' 'rg "foo$" src' 'rg X a.txt' 'rg -- X' 'rg -n -- -x'; do
+  t "R7b H5: safe flags stay allowed: $cmd" $S "$(r7bj "$cmd" "$r7f")" 0 ""
+done
+# H6: RIPGREP_CONFIG_PATH may add --hidden
+t "R7b H6: RIPGREP_CONFIG_PATH in the command denies plain rg" $S "$(r7bj 'RIPGREP_CONFIG_PATH=/tmp/rc rg KEY' "$r7f")" 2 "recursive search"
+t "R7b H6: exported RIPGREP_CONFIG_PATH denies plain rg" $S "$(r7bj 'export RIPGREP_CONFIG_PATH=/tmp/rc; rg KEY' "$r7f")" 2 "recursive search"
+t "R7b H6: RIPGREP_CONFIG_PATH in the hook environment denies plain rg" $S "$(r7bj 'rg KEY' "$r7f")" 2 "recursive search" RIPGREP_CONFIG_PATH=/tmp/rc
+t "R7b H6: --no-config lifts it" $S "$(r7bj 'RIPGREP_CONFIG_PATH=/tmp/rc rg --no-config KEY' "$r7f")" 0 ""
+t "R7b H6: --no-config with the env var" $S "$(r7bj 'rg --no-config KEY' "$r7f")" 0 "" RIPGREP_CONFIG_PATH=/tmp/rc
+# M1: git grep abbreviations and unknown flags keep the full scan
+r7g=$(mktemp -d "${TMPDIR:-/tmp}/r7g.XXXXXX"); ( cd "$r7g" && git init -q && echo K=v > .env && echo a > a.txt && git add a.txt )
+for cmd in 'git grep --untrack X' 'git grep --untr X' 'git grep --no-ind X' 'git grep --unknown-flag X' 'git grep -O X' 'git grep --untracked X' 'git grep --no-index X'; do
+  t "R7b M1: git grep flag keeps the full scan: $cmd" $S "$(r7bj "$cmd" "$r7g")" 2 "recursive search"
+done
+for cmd in 'git grep X' 'git grep -n -i X' 'git grep -e X -- a.txt' 'git grep -C 2 X' 'git grep --cached X' 'git grep -l X -- ":!vendor"'; do
+  t "R7b M1: safe git grep allowed (untracked .env): $cmd" $S "$(r7bj "$cmd" "$r7g")" 0 ""
+done
+t "R7b M1: -C 3 does not swallow the path" $S "$(r7bj 'git grep -C 3 X' "$r7g")" 0 ""
+# M3/M4: brace expansion bounds
+for cmd in 'cat .e{n..n}v' 'cat .e{a..z}v' 'cat .{e..e}nv' 'cat .env{1..3}' 'cat .e{n,n}v{1..2}'; do
+  t "R7b M3: brace range that can form a secret name denied: $cmd" $S "$(r7bj "$cmd")" 2 "brace expansion|off-limits"
+done
+for cmd in 'cat file{1..9}.txt' 'cat a{1..100000000}.txt' 'seq 1 3 | cat x{1..3}'; do
+  t "R7b M3: harmless range not evaluated, passes: $cmd" $S "$(r7bj "$cmd")" 0 ""
+done
+t "R7b M3: more than 4 brace groups denied, not evaluated" $S "$(r7bj 'cat a{1,2}{1,2}{1,2}{1,2}{1,2}.txt')" 2 "too many groups"
+t "R7b M4: more than 256 expansions denied (no fail open)" $S "$(r7bj 'cat {a,b,c,d,e}{a,b,c,d,e}{a,b,c,d,e}{a,b,c,d,e}')" 2 "more than 256"
+words=''; for k in $(seq 1 21); do words="$words x{a,b}"; done
+t "R7b M4: over 20 brace words denied" $S "$(r7bj "cat$words")" 2 "over 20"
+t "R7b M4: 256 expansions still judged and pass" $S "$(r7bj 'cat {a,b,c,d}{a,b,c,d}{a,b,c,d}{a,b,c,d}')" 0 ""
+# L7: ls substitutions with several flag groups or a wrapper
+for cmd in 'cat $(ls -1 -A)' 'cat $(command ls -A)' 'cat $(ls -l -a)' 'cat $(\ls -a)' 'cat $(env ls -A)' 'cat $(/bin/ls -1A)' 'cat `ls -1 -a`' 'cat $(ls --almost-all)' 'cat $(command git ls-files -o)'; do
+  t "R7b L7: listing substitution denied: $cmd" $S "$(r7bj "$cmd")" 2 "substitution lists hidden"
+done
+for cmd in 'cat $(ls -1)' 'cat $(command ls -l)' 'cat $(ls -1 *.txt)'; do
+  t "R7b L7: plain ls substitution allowed: $cmd" $S "$(r7bj "$cmd" "$r7h")" 0 "" CLAUDE_PROJECT_DIR="$r7h"
+done
+rm -rf "$r7b" "$r7h" "$r7f" "$r7g"
 
 echo; echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

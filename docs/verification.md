@@ -14,6 +14,8 @@ A "done" should point at evidence that still holds for the files as they are now
 
 For large, risky, cross-cutting or ambiguous work, the `write-plan` skill writes `docs/plans/<key>.md` between `understand-plan` and `implement-verify`. Small work keeps the plan in the reply.
 
+Plans are opt-in. With no file named, `plan-check` reads every `*.md` under `docs/plans/` (subfolders and hidden files included) and checks only factory plans: the first `#` heading starts with `Plan:`, or the file has a `## Scenarios` heading. Any other Markdown there (design notes, older free-form plans) is listed as `skip PATH: not a factory plan` and left alone, so adopting the kit does not fail on existing notes. A file named on the command line is always checked. If any Markdown is under `docs/plans/` but `scripts/factory-verify.py` (or `python3`) is missing, the gate fails the plans step as UNVERIFIED instead of skipping it. The plans step never counts as "something checked" for `factory-check.sh --require-checks`: a repo whose only check is its plans still fails that flag.
+
 ```
 # Plan: <title>
 
@@ -26,41 +28,64 @@ Status: draft            # draft | ready | built | shipped
 ## Assumptions           # optional: - TRUSTED: <what is relied on and why>
 ```
 
-Each `###` scenario carries exactly one evidence tag:
+Each `###` heading under `## Scenarios` carries exactly one evidence tag at its end; a tagged heading anywhere else fails the plan:
 
 | Tag | Means |
 |---|---|
 | `@planned` | Not built or not yet tested |
-| `@test(PATH::NAME)` | A named test in `PATH` covers it; the file and the name must exist |
-| `@receipt(NAME)` | The receipt `NAME` (below) is the evidence and must pass |
+| `@test(PATH::NAME)` | A named test in `PATH` covers it. `PATH` must exist inside the repo and may not be in `docs/plans/` or end in `.md` or `.txt`; `NAME` must be at least 3 characters and appear in the file as a whole identifier (not inside a longer name) |
+| `@receipt(NAME)` | The receipt `NAME` (below) is the evidence; `plan-check --receipts` requires it to pass |
 | `@refuted(REASON)` | The scenario was shown wrong or deliberately dropped; the reason goes in the report |
 
-Words listed under `_Avoid_` in the glossary may not appear in the scenarios, so each claim uses one defined term. A plan moves `draft` → `ready` after two independent reviewers pass it in the same round (any fix starts a new round; at most 5 rounds; a plan that could not be reviewed is reported as "not reviewed") and plan-check passes. `implement-verify` retags scenarios as evidence lands, and `audit-deliver` sets `built` once nothing is `@planned` and every receipt passes. `built` and `shipped` plans may not keep `@planned` scenarios.
+A plan has exactly one `Status:` line; zero or two fail, and so does a second line that reads like one anywhere (a code block, a comment, a list or a quote). HTML comments are removed before parsing, and one left open fails the plan. Code fences follow CommonMark, so a scenario cannot hide behind a line the checker reads as a fence and a renderer does not. Each of Goal, Glossary, Scenarios and Out of scope appears exactly once. Words listed under `_Avoid_` in the glossary may not appear in the scenarios, so each claim uses one defined term. A plan moves `draft` → `ready` after two independent reviewers pass it in the same round (any fix starts a new round; at most 5 rounds; a plan that could not be reviewed is reported as "not reviewed") and plan-check passes. `implement-verify` retags scenarios as evidence lands. `built` and `shipped` plans may not keep `@planned` scenarios.
 
 ```
-python3 -I scripts/factory-verify.py plan-check [PLAN.md ...]    # default: docs/plans/*.md
+python3 -I scripts/factory-verify.py plan-check [PLAN.md ...]              # default: factory plans under docs/plans/
+python3 -I scripts/factory-verify.py plan-check --receipts [PLAN.md ...]   # also: every @receipt in a built or shipped plan passes now
 ```
+
+Plain `plan-check` (what the gate and CI run) checks shape and tags only; for a built or shipped plan that cites a receipt it prints `note PATH: receipts not checked (use --receipts)`. Receipts live in the gitignored `.factory/receipts/`, so CI and fresh clones have none, and the gate cannot depend on the receipt it is in the middle of recording. `--receipts` is for the moment of claiming done. The order `audit-deliver` follows:
+
+1. Set `Status: built` (an edit, so it goes first).
+2. `receipt record --name check -- bash scripts/factory-check.sh` on the final files.
+3. `plan-check --receipts docs/plans/<key>.md`.
+4. `receipt check --expect-cmd "bash scripts/factory-check.sh" check`.
+
+Setting `built` after step 2 would make every receipt stale.
 
 ## Receipts
 
-A receipt is a JSON record of one check run, kept in `.factory/receipts/NAME.json`: the command, its exit code, the tail of its output and a fingerprint of the working tree (the git tree id of the tracked and untracked files, leaving out `.factory/receipts/` and `.factory/runs/`). Any later edit changes the fingerprint, so an old green run cannot be quoted for new files.
+A receipt is a JSON record of one check run, kept in `.factory/receipts/NAME.json`: the command, its exit code, the tail of its output and a fingerprint of the working tree. The fingerprint is a sha256 over every file git lists as tracked, staged, or untracked and not ignored: each path, its kind, its owner-execute bit and its bytes on disk read raw (no git filters, so line-ending, clean-filter, `ident` and `fileMode` settings change nothing; a symlink counts by its target text). Submodules and untracked nested repositories are fingerprinted the same way, recursively; one that cannot be read makes the result unchecked. `.factory/receipts/` and `.factory/runs/` are left out. An edit to any covered file changes the fingerprint, so an old green run cannot be quoted for new files. Gitignored files (`.env`, build outputs, caches) are not covered: editing them leaves a receipt at `pass`. A receipt written by an older version of the script reads `stale`.
 
 ```
 python3 -I scripts/factory-verify.py receipt record --name check -- bash scripts/factory-check.sh
-python3 -I scripts/factory-verify.py receipt check check
+python3 -I scripts/factory-verify.py receipt check --expect-cmd "bash scripts/factory-check.sh" check
 ```
 
-`receipt check` answers, per name, `pass`, `failed` (the command exited non-zero), `stale` (files changed since), `none` (never recorded) or `unchecked` (could not read it, or not in a git repo). It exits 0 only if every name is `pass`. Receipts guard against stale claims, not forgery: CI reruns the checks itself.
+`receipt check` first prints `root: <repo>` so you can see which repository it read, then one line per name; a line for a receipt that exists ends with `  cmd: <recorded command>`. `receipt list` prints name, exit, status and command for every receipt.
+
+| Status | Means |
+|---|---|
+| `pass` | Recorded command exited 0 and the files are unchanged since |
+| `failed` | The recorded command exited non-zero |
+| `stale` | Files changed since it ran |
+| `none` | Never recorded |
+| `unchecked` | Could not read the receipt or fingerprint the tree |
+| `fail NAME (recorded command was: ...)` | With `--expect-cmd "CMD"`: the recorded command, shell-joined, is not exactly `CMD` |
+
+`--expect-cmd` is what stops `receipt record --name check -- true` standing in for the gate. `receipt check` exits 0 only if every name is `pass`, 2 outside a git repository, else 1.
 
 ## Pass, fail, unchecked
 
 Every new check has three outcomes. Unchecked means it could not run or read its input; it is reported apart from pass and fail, exits 2, and is never counted as a pass. In reports and run records it becomes `UNVERIFIED` with the reason.
 
+`plan-check` prints one line per file: `pass PATH`, `fail PATH: reason`, `unchecked PATH: reason`, or `skip PATH: not a factory plan` for Markdown in `docs/plans/` that is not a factory plan. Skipped files are neither passes nor failures; they are listed so a plan that lost its `# Plan:` heading is visible. Exit 0 when every checked plan passes, 1 on any fail, 2 on unchecked with no fail.
+
 ## Attack-verify and the cheat catalogue
 
 After `implement-verify`, the `attack-verify` skill runs for risk tier T2 or T3 (`scripts/risk-tier.sh`, see [risk tiers](risk-tiers.md)), security or data-loss sensitive work, or tests that went green suspiciously easily. Two attackers in fresh contexts (`adversarial-reviewer`, plus a second on another model family, or `security-auditor` for security work) get the goal, the plan, the diff and the check commands, not the author's view, and try to break the change. A break counts only with a command, its exit code and its output; an unreproduced claim is UNVERIFIED. The change passes only when both attackers find nothing in the same round, against the same receipt; any fix starts a new round, with at most 10 rounds. If the attackers cannot be started the change is reported as "not attacked", never as passed.
 
-`.agents/skills/attack-verify/cheats.md` lists ways a test suite looks green without being right, in six classes, each entry with a `Detect:` hint: tests that did not run (skipped, zero collected, filtered, wrong target), weakened assertions (removed, loosened, tautological, regenerated snapshots), a faked subject (mocking the unit under test, test-only branches in production code), expectations copied from the implementation, swallowed errors (broad catches, `|| true`, pipes) and stale or borrowed evidence (older files, another branch, caches, someone else's word).
+`.agents/skills/attack-verify/cheats.md` lists ways a test suite looks green without being right, in six classes, each entry with a `Detect:` hint: tests that did not run (skipped, zero collected, filtered, wrong target), weakened assertions (removed, loosened, tautological, regenerated snapshots), a faked subject (mocking the unit under test, test-only branches in production code), expectations copied from the implementation, swallowed errors (broad catches, `|| true`, pipes) and stale or borrowed evidence (older files, another branch, caches, a receipt for a trivial command, a `@test` tag that cites a non-test, evidence that lives only in gitignored files, someone else's word).
 
 ## Rule-presence tests
 
@@ -70,7 +95,15 @@ Some skill sentences are load-bearing: "unchecked is never a pass", "Self-merge 
 python3 -I scripts/factory-skills.py rules [--file FILE] [--root DIR]
 ```
 
-`FILE` (default `.factory/skill-rules.json`) is `{"rules": [{"id", "skill", "pattern", "why"}]}`. Each pattern is a Python regex searched, case-insensitively and per line (`^`/`$`), in the skill's `SKILL.md` and sibling `.md` files under `.agents/skills/<skill>/` (falling back to `.claude/skills/<skill>/`). Rewording a rule so the pattern still matches keeps it passing; deleting it fails. The kit's own list is `tests/skills/must-keep.json`, checked by `tests/skills/run.sh`. Add a rule to your project's `.factory/skill-rules.json` when you change a skill and want a sentence kept. Details: [skills lifecycle](skills-lifecycle.md#rule-presence-check).
+`FILE` (default `.factory/skill-rules.json`) is `{"rules": [{"id", "skill", "file", "pattern", "why"}]}`. Each pattern is a Python regex searched, case-insensitively and per line (`^`/`$`), in one file of the skill under `.agents/skills/<skill>/` (falling back to `.claude/skills/<skill>/`): `file`, default `SKILL.md`, may name another `.md` file in that folder by bare name (no path). HTML comments are removed first, since they do not render. Each pattern runs in a child process with a 3-second limit, so a pattern that backtracks catastrophically fails instead of hanging CI. Rewording a rule so the pattern still matches keeps it passing; deleting it, moving it to another file or hiding it in a comment fails. Anchor patterns to whole sentences (sentence start, closing full stop) so a qualifier tacked on ("off by default only for forks") breaks the match. The kit's own list is `tests/skills/must-keep.json`, checked by `tests/skills/run.sh`. Add a rule to your project's `.factory/skill-rules.json` when you change a skill and want a sentence kept. Details: [skills lifecycle](skills-lifecycle.md#rule-presence-check).
+
+## Limits
+
+- Receipts are not tamper-proof. They are plain JSON in a gitignored folder; anyone who can write files can write a passing one. They guard against quoting a stale or partial run by mistake, not against forgery. CI reruns the checks itself.
+- A `@test(PATH::NAME)` tag is satisfied when `NAME` appears with identifier boundaries anywhere in `PATH`, even if only in a comment or a string. plan-check shows that the name is there, not that a test by that name runs; reviewers and attackers check that.
+- Gitignored files are outside the fingerprint (see Receipts).
+- Plan files and receipts are hand-written or tool-written text and JSON with no signature; a well-formed file proves only its shape.
+- Rule-presence tests catch a deleted or moved sentence and some inversions, not every rewording that changes the meaning while keeping the words.
 
 ## Not done yet
 
@@ -79,4 +112,4 @@ python3 -I scripts/factory-skills.py rules [--file FILE] [--root DIR]
 
 ## Credit
 
-The ideas on this page are adapted from [githubnext/pdd-kit](https://github.com/githubnext/pdd-kit) (MIT License, Copyright GitHub, Inc.): evidence-tagged plan scenarios, worktree-fingerprinted receipts, the pass/fail/unchecked verdict, two independent reviewers or adversaries with a same-round pass rule and round caps, cheat catalogues with detection hints, and rule-presence tests for skills. pdd-kit targets formal proof tools; open-factory rewrites the ideas for ordinary test suites in bash and standard-library Python. No pdd-kit code or text is copied.
+The ideas on this page are adapted from [githubnext/pdd-kit](https://github.com/githubnext/pdd-kit) (MIT License, Copyright GitHub, Inc.): evidence-tagged plan scenarios, worktree-fingerprinted receipts, the pass/fail/unchecked verdict, two independent reviewers or adversaries with a same-round pass rule and round caps, cheat catalogues with detection hints, and rule-presence tests for skills. pdd-kit targets formal proof tools; open-factory rewrites the ideas for ordinary test suites in bash and standard-library Python. Ideas adapted; no code copied, and the wording here and in the skills is our own.

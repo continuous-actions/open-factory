@@ -26,7 +26,7 @@ Give open-factory a way to tie every "done" claim to evidence that still holds f
 ## Glossary
 
 - **Receipt**: a JSON record of one check run: the command, its exit code, the tail of its output and a fingerprint of the working tree. Example: `.factory/receipts/check.json`. _Avoid_: log, proof
-- **Fingerprint**: the git tree id of the working tree, untracked files included, minus `.factory/receipts/` and `.factory/runs/`. _Avoid_: hash of the commit
+- **Fingerprint**: a sha256 over the raw bytes of tracked and untracked, not-ignored files (submodules and nested repos included), minus `.factory/receipts/` and `.factory/runs/`. Gitignored files are not covered. _Avoid_: hash of the commit
 - **Unchecked**: a check that could not run or read its input. It is reported apart from pass and fail and never counts as a pass. _Avoid_: skipped
 - **Scenario**: one Given/When/Then statement in a plan, carrying exactly one evidence tag. _Avoid_: test case
 
@@ -39,8 +39,8 @@ Then it prints pass and exits 0
 
 ### Plan check rejects a tagged test that does not exist @test(tests/verify/run.sh::plan-missing-test)
 Given a scenario tagged `@test(path::name)` where the file or name is absent
-When plan-check runs
-Then it fails and names the scenario
+When the plan is checked
+Then the scenario is reported as a failure by name
 
 ### A built plan may not keep planned scenarios @test(tests/verify/run.sh::plan-built-planned)
 Given a plan with `Status: built` and a scenario still tagged `@planned`

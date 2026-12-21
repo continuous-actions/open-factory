@@ -7,8 +7,9 @@ Usage: python3 -I scripts/factory-skills.py lint|propose|report [--skills DIR] [
   lint     check every SKILL.md under --skills (default <root>/.agents/skills); exit 1 on any error.
   propose  print text proposals for skills that recurring active lessons suggest. Never writes files.
   report   one line per skill (sizes, manual-only flag, lint counts) plus totals; exit 0.
-  rules    rule-presence check: each rule in FILE (default <root>/.factory/skill-rules.json) names a skill
-           and a regex that must still match its SKILL.md or sibling .md files; exit 1 on any FAIL.
+  rules    rule-presence check: each rule in FILE (default <root>/.factory/skill-rules.json) names a skill, an
+           optional file in its folder (default SKILL.md) and a regex that must still match that file with HTML
+           comments removed; each pattern runs in a child process with a time limit; exit 1 on any FAIL.
 
 --root defaults to $FACTORY_MEMORY_ROOT, else the current directory. Exit 2 means a usage or environment
 problem (missing skills directory, unreadable lesson store). Standard library only, Python 3.9+.
@@ -21,6 +22,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import unicodedata
 
@@ -627,10 +629,21 @@ def cmd_propose(a):
 
 # ---- rules: must-keep rule presence ------------------------------------------
 MAX_RULES_FILE = 1024 * 1024
+RULE_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\.md\Z")
+COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+RULE_TIMEOUT = 3.0  # seconds per pattern; a pattern that backtracks past this fails instead of hanging the run
+# Runs in a child `python3 -I` so a catastrophically backtracking pattern can be killed (re cannot be interrupted).
+MATCH_CHILD = (
+    "import json,re,sys\n"
+    "d=json.load(sys.stdin)\n"
+    "rx=re.compile(d['p'],re.M|re.I)\n"
+    "t=d['t']\n"
+    "sys.exit(0 if rx.search(t) or rx.search(' '.join(t.split())) else 1)\n"
+)
 
 
-def rule_texts(root, skill):
-    """Text of SKILL.md and sibling .md files of one skill: .agents/skills/<skill>/, else .claude/skills/<skill>/. None if neither exists."""
+def skill_dir(root, skill):
+    """.agents/skills/<skill>/, else .claude/skills/<skill>/; None if neither exists. Symlinked roots or folders are refused."""
     for base in ((root, ".agents", "skills"), (root, ".claude", "skills")):
         for p in (os.path.join(*base[:2]), os.path.join(*base)):
             if os.path.islink(p):
@@ -638,24 +651,36 @@ def rule_texts(root, skill):
         d = os.path.join(*base, skill)
         if os.path.islink(d) or not os.path.isdir(d):
             continue
-        parts = []
-        for fn in sorted(os.listdir(d)):
-            fp = os.path.join(d, fn)
-            if not fn.endswith(".md"):
-                continue
-            try:
-                st = os.lstat(fp)
-            except OSError:
-                continue
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            parts.append(read_text(fp))
-        return parts
+        return d
     return None
 
 
+def rule_text(d, fname):
+    """Text of one regular .md file in a skill folder with HTML comments removed (they do not render), or None if absent."""
+    fp = os.path.join(d, fname)
+    try:
+        st = os.lstat(fp)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return COMMENT_RE.sub("", read_text(fp))
+
+
+def pattern_matches(pattern, text):
+    """True or False; "timeout" when the search did not finish within RULE_TIMEOUT; "exit N" when the child failed."""
+    try:
+        r = subprocess.run([sys.executable, "-I", "-c", MATCH_CHILD], input=json.dumps({"p": pattern, "t": text}),
+                           capture_output=True, text=True, timeout=RULE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    except OSError as e:
+        raise Fatal(f"cannot start {esc(sys.executable)} to run a pattern: {esc(e, 200)}")
+    return {0: True, 1: False}.get(r.returncode, f"exit {r.returncode}")
+
+
 def cmd_rules(a):
-    """Each rule's pattern must still match its skill's text, so deleting a load-bearing rule fails a test."""
+    """Each rule's pattern must still match its skill file, so deleting a load-bearing rule fails a test."""
     explicit = a.file is not None
     path = a.file if explicit else os.path.join(a.root, ".factory", "skill-rules.json")
     if not os.path.lexists(path):
@@ -677,7 +702,7 @@ def cmd_rules(a):
     if not rules:
         print(f"UNCHECKED: no rules in {esc(path)}")
         return 2
-    fails, seen, cache = 0, set(), {}
+    fails, seen, dirs, texts = 0, set(), {}, {}
     for i, r in enumerate(rules):
         rid = r.get("id") if isinstance(r, dict) else None
         label = esc(rid) if isinstance(rid, str) and rid else f"#{i + 1}"
@@ -691,31 +716,47 @@ def cmd_rules(a):
             fails += 1
             continue
         seen.add(rid)
-        skill = r["skill"]
+        skill, fname = r["skill"], r.get("file", "SKILL.md")
+        if not isinstance(fname, str) or not RULE_FILE_RE.match(fname):
+            print(f"FAIL {label}: file must be a plain .md file name in the skill folder, no path: {esc(fname)}")
+            fails += 1
+            continue
         try:
-            rx = re.compile(r["pattern"], re.M | re.I)
+            re.compile(r["pattern"], re.M | re.I)
         except re.error as e:
             print(f"FAIL {label}: invalid regex ({esc(e, 200)})")
             fails += 1
             continue
-        if not NAME_RE.match(skill):
-            texts = None
-        else:
-            if skill not in cache:
-                try:
-                    cache[skill] = rule_texts(a.root, skill)
-                except (OSError, UnicodeDecodeError, ValueError) as e:
-                    raise Fatal(f"cannot read skill {esc(skill)}: {esc(e, 200)}")
-            texts = cache[skill]
-        if texts is None:
+        if NAME_RE.match(skill) and skill not in dirs:
+            dirs[skill] = skill_dir(a.root, skill)
+        d = dirs.get(skill) if NAME_RE.match(skill) else None
+        if d is None:
             print(f"FAIL {label}: unknown skill {esc(skill)} (no .agents/skills/ or .claude/skills/ folder)")
             fails += 1
             continue
+        key = (d, fname)
+        if key not in texts:
+            try:
+                texts[key] = rule_text(d, fname)
+            except (OSError, UnicodeDecodeError, ValueError) as e:
+                raise Fatal(f"cannot read {esc(skill)}/{esc(fname)}: {esc(e, 200)}")
+        text = texts[key]
+        if text is None:
+            print(f"FAIL {label}: {esc(skill)} has no file {esc(fname)} ({esc(why, 200) or 'no reason given'})")
+            fails += 1
+            continue
         # A match in the raw text or in the whitespace-folded text counts, so re-wrapping a line keeps the rule passing.
-        if any(rx.search(x) or rx.search(" ".join(x.split())) for x in texts):
+        hit = pattern_matches(r["pattern"], text)
+        if hit == "timeout":
+            print(f"FAIL {label}: pattern did not finish within {RULE_TIMEOUT:g}s (catastrophic backtracking?); simplify it")
+            fails += 1
+        elif isinstance(hit, str):
+            print(f"FAIL {label}: pattern check did not run ({hit})")
+            fails += 1
+        elif hit is True:
             print(f"ok {label}")
         else:
-            print(f"FAIL {label}: pattern not found in {esc(skill)} ({esc(why, 200) or 'no reason given'})")
+            print(f"FAIL {label}: pattern not found in {esc(skill)}/{esc(fname)} ({esc(why, 200) or 'no reason given'})")
             fails += 1
     print(f"{len(rules)} rules, {fails} failed")
     return 1 if fails else 0

@@ -68,15 +68,19 @@ Lint checks a skill's shape; `rules` checks that load-bearing sentences are stil
 
 ```json
 {"rules": [
-  {"id": "never-weaken-tests", "skill": "implement-verify",
-   "pattern": "Never weaken a test to pass it", "why": "a weakened test turns a failure into a false pass"}
+  {"id": "never-weaken-tests", "skill": "implement-verify", "file": "SKILL.md",
+   "pattern": "(?:^|(?<=[.!?:;)] ))Never weaken a test to pass it\\.(?=\\s|$)",
+   "why": "a weakened test turns a failure into a false pass"}
 ]}
 ```
 
 | Behaviour | Result |
 |---|---|
-| Pattern (Python regex, case-insensitive, `^`/`$` match lines) found in `.agents/skills/<skill>/SKILL.md` or a sibling `.md` file; `.claude/skills/<skill>/` is used when there is no `.agents` copy. A match after folding runs of whitespace into one space also counts, so re-wrapping a line keeps it passing | `ok <id>` |
-| Pattern not found | `FAIL <id>: pattern not found in <skill> (<why>)` |
+| Pattern (Python regex, case-insensitive, `^`/`$` match lines) found in the rule's `file` (default `SKILL.md`) under `.agents/skills/<skill>/`; `.claude/skills/<skill>/` is used when there is no `.agents` copy. HTML comments are removed first. A match after folding runs of whitespace into one space also counts, so re-wrapping a line keeps it passing | `ok <id>` |
+| Pattern not found (deleted, moved to another file, or only inside an HTML comment) | `FAIL <id>: pattern not found in <skill>/<file> (<why>)` |
+| `file` is not a bare `.md` name (a path, `..`, a leading dot, another extension) | `FAIL <id>: file must be a plain .md file name ...`; nothing is read |
+| `file` names a file the skill does not have | `FAIL <id>: <skill> has no file <file>` |
+| Pattern still running after 3 seconds (catastrophic backtracking, such as `(\w+\s?)+$X`); each pattern runs in a child `python3 -I` that is killed at the limit | `FAIL <id>: pattern did not finish within 3s ...` |
 | Skill folder missing, or a skill name that is not kebab-case (no paths) | `FAIL <id>: unknown skill ...` |
 | Regex does not compile; rule missing `id`, `skill` or `pattern`; duplicate `id` | `FAIL` |
 | No file at the default path | `no rules file`, exit 0 (nothing configured) |
@@ -84,7 +88,7 @@ Lint checks a skill's shape; `rules` checks that load-bearing sentences are stil
 | Malformed JSON, wrong shape, symlinked skills root | exit 2 |
 | Empty `rules` list | `UNCHECKED`, exit 2: nothing checked is never a pass |
 
-Any `FAIL` exits 1. Printed ids, names and reasons are escaped like lint output. The kit's own list is `tests/skills/must-keep.json` (run in `tests/skills/run.sh`). When you reword a guarded sentence, update its pattern in the same change; when you delete a rule on purpose, delete its entry and say why in the PR.
+Any `FAIL` exits 1. Printed ids, names and reasons are escaped like lint output. The kit's own list is `tests/skills/must-keep.json` (run in `tests/skills/run.sh`). When you reword a guarded sentence, update its pattern in the same change; when you delete a rule on purpose, delete its entry and say why in the PR. Anchor a pattern to the whole sentence (start after line start or end punctuation, end on its full stop) so an added qualifier such as "off by default only for forks" no longer matches; the example above does that.
 
 ## When not to make a skill
 

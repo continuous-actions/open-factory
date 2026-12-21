@@ -22,6 +22,7 @@
 #                    REF must resolve to one commit (an ambiguous tag/remote/branch name is rejected); the caller names it (trusted base such as
 #                    origin/main); nothing in the project can switch this on. --changed is re-run with the resolved base SHA.
 #   --install-hook   write .git/hooks/pre-commit that runs `--staged --quick` (never overwrites an existing hook)
+# Plans step: when any *.md is under docs/plans/, runs `scripts/factory-verify.py plan-check` (shape and evidence tags of factory plans; other files are skipped); a fail or unchecked fails the gate, a missing script is UNVERIFIED and fails it; it is not a code check for --require-checks.
 # --changed and --staged scope only the panic scan; fmt and clippy always cover the whole workspace (use --quick to skip clippy).
 #   In CI, --changed needs history back to the base (fetch-depth: 0); on pushes to main use --changed HEAD^.
 # Checks (stack-aware): for Rust, production panics (same scanner the agent hooks use; markers need a reason), `cargo fmt
@@ -48,7 +49,7 @@ while [ $# -gt 0 ]; do
       # shellcheck disable=SC2016  # the $(...) is meant to be literal in the generated hook
       printf '#!/usr/bin/env bash\ncd "$(git rev-parse --show-toplevel)"/%q && exec bash scripts/factory-check.sh --staged --quick\n' "${prefix:-.}" > "$hook"
       chmod +x "$hook"; echo "installed $hook"; exit 0;;
-    -h|--help) sed -n 2,24p "$0"; exit 0;;
+    -h|--help) sed -n 2,25p "$0"; exit 0;;
     *) echo "unknown option: $1" >&2; exit 1;;
   esac; shift
 done
@@ -224,11 +225,15 @@ if [ -f scripts/factory-memory.py ] && [ -d .factory/memory ] && want project-me
   echo "== project memory"
   if command -v python3 >/dev/null; then python3 -I scripts/factory-memory.py check >&2 || mark project-memory; else echo "FAIL: python3 missing, lessons were not checked" >&2; mark project-memory; fi
 fi
-# plan files (docs/plans/*.md): shape, evidence tags and receipts; unchecked (exit 2) fails the gate like a fail
-hasplans=0; for p in docs/plans/*.md; do [ -f "$p" ] && { hasplans=1; break; }; done
-if [ "$hasplans" = 1 ] && [ -f scripts/factory-verify.py ] && want plans; then
-  ran=1; echo "== plans"
-  if command -v python3 >/dev/null; then python3 -I scripts/factory-verify.py plan-check --root . >&2 || mark plans; else echo "FAIL: python3 missing, plans were not checked" >&2; mark plans; fi
+# plan files (any *.md under docs/plans/, sub-folders and hidden files included; plan-check skips files that are not
+# factory plans): shape and evidence tags, not @receipt (receipts are local, and this gate records the check receipt).
+# Unchecked (exit 2) fails the gate like a fail. Not a code check, so it does not count toward --require-checks.
+hasplans=0; [ -d docs/plans ] && [ -n "$(find docs/plans/ -name '*.md' -print 2>/dev/null | head -n 1)" ] && hasplans=1
+if [ "$hasplans" = 1 ] && want plans; then
+  echo "== plans"
+  if [ ! -f scripts/factory-verify.py ]; then echo "plans: UNVERIFIED (scripts/factory-verify.py missing)" >&2; mark plans
+  elif command -v python3 >/dev/null; then python3 -I scripts/factory-verify.py plan-check --root . >&2 || mark plans
+  else echo "plans: UNVERIFIED (python3 missing, plans were not checked)" >&2; mark plans; fi
 fi
 if [ "$ran" = 0 ]; then
   if [ -n "$qskip" ]; then echo "factory-check: NOTHING CHECKED (--quick skipped every detected check: $qskip)"

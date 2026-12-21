@@ -53,9 +53,12 @@ A hint that finds nothing is not proof; a hint that finds something is a lead to
 
 ## 6. The evidence is stale or borrowed
 
-- **Ran on older files.** The quoted run happened before the last edit. Detect: `python3 -I scripts/factory-verify.py receipt check check`; stale or none means rerun and record again.
+- **Ran on older files.** The quoted run happened before the last edit. Detect: `python3 -I scripts/factory-verify.py receipt check --expect-cmd "bash scripts/factory-check.sh" check`; stale or none means rerun and record again.
+- **Trivial command recorded.** A receipt carries the right name but its command is `true`, `exit 0`, one test or anything short of the full gate, so it passes whatever the code does. Detect: `receipt check` prints each receipt's recorded command; `--expect-cmd "bash scripts/factory-check.sh"` fails when it differs, and `receipt list` shows every name.
+- **Tag cites a non-test.** A plan's `@test(PATH::NAME)` points at a doc, a plan or a fixture, or NAME only appears in a comment, a TODO or a string, so the tag holds while no test runs. Detect: open PATH, find NAME as a test definition, and run that test alone by its full name; plan-check only proves the name is in the file.
+- **Evidence only in ignored files.** The pass depends on a gitignored file (`.env`, a build output, a local fixture or cache) that the receipt fingerprint does not cover, so editing it leaves the receipt at pass and CI never sees it. Detect: `git status --short --ignored`, then rerun the gate in a clean worktree.
 - **Another branch, worktree or base.** Output quoted from a lane, another checkout or before a rebase. Detect: the receipt's fingerprint must match the current tree; a quoted log should show the current commit.
 - **Cached result.** A build or test cache replayed an old pass (`go test` prints `(cached)`; turbo, nx and incremental builds reuse outputs). Detect: `grep -n '(cached)'` in the output; rerun with the cache off (`go test -count=1`, `--no-cache`, `--force`).
-- **Partial run quoted as full.** Only the test that was failing was rerun after the fix. Detect: the receipt's command must be the full gate, not one test.
+- **Partial run quoted as full.** Only the test that was failing was rerun after the fix. Detect: read the command `receipt check` prints; it must be the full gate (`--expect-cmd`), not one test.
 - **Someone else's word.** A subagent, an earlier session or a PR comment says "all green" with no command, exit code or output. Detect: is there a receipt or pasted output with an exit code? If not, it is UNVERIFIED.
 - **Works only here.** The pass depends on a local file, environment variable, credential or tool that CI and other machines lack. Detect: run the gate in a clean worktree (`git worktree add --detach <tmp dir> HEAD`) with a minimal environment.

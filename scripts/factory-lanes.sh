@@ -1120,7 +1120,7 @@ cmd_merge() {
       --accept-t3) [ $# -ge 2 ] || die "--accept-t3 needs a lane name"; accept+=("$2"); shift 2 ;;
       --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
       --no-derive) NODERIVE=1; shift ;;
-      -*) die "usage: merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [--finish] [LANE...]" ;;
+      -*) die "usage: merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [--finish] [MANIFEST] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -1130,7 +1130,22 @@ cmd_merge() {
   state_verify merge
   cfg_verify merge
   for a in ${accept[@]+"${accept[@]}"}; do select_lanes "$a"; done
-  select_lanes ${args[@]+"${args[@]}"}
+  # an optional manifest file (like plan/start: `merge ../x.lanes`) may stand among the lane names; it is only checked, never re-read
+  local largs=() mf="" l ishit mname
+  for a in ${args[@]+"${args[@]}"}; do
+    ishit=0; for l in "${LANES[@]}"; do [ "$l" = "$a" ] && ishit=1; done
+    if [ "$ishit" -eq 0 ] && [ -f "$a" ]; then
+      [ -z "$mf" ] || die "usage: merge [OPTIONS] [MANIFEST] [LANE...]   (one manifest at most; lanes: ${LANES[*]})"
+      mf=$a
+    elif [ "$ishit" -eq 0 ]; then
+      die "unknown lane or manifest '$a' (lanes: ${LANES[*]})"$'\n'"usage: merge [OPTIONS] [MANIFEST] [LANE...]"
+    else largs+=("$a"); fi
+  done
+  if [ -n "$mf" ]; then
+    ARG_NAME=""; RUN=${RUN:-$(state_get run)}; mname=$(plan_name "$mf") || exit 1
+    [ "$mname" = "$(state_get plan)" ] || echo "factory-lanes: note: manifest $mf is named '$mname' but this run's plan is '$(state_get plan)'; merging this run anyway" >&2
+  fi
+  select_lanes ${largs[@]+"${largs[@]}"}
   sync_lanes lenient
   run=$(state_get run); base=$(state_get base)
   cur=$(g symbolic-ref -q --short HEAD) || die "main checkout HEAD is detached; check out a branch first"
@@ -2374,5 +2389,5 @@ case $cmd in
   check) cmd_check "$@" ;;
   merge) cmd_merge "$@" ;;
   clean) cmd_clean "$@" ;;
-  *) echo "usage: factory-lanes.sh init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] [--isolate=worktree|clone] FILE | run --tool claude|codex|gemini|cursor [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--no-derive] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [--finish] [LANE...]  (the gate installs deps with the same derived setup as run unless --setup or --no-derive) | publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]" >&2; exit 2 ;;
+  *) echo "usage: factory-lanes.sh init [FILE] | plan [--tasks DIR] FILE | start [--tasks DIR] [--name NAME] [--isolate=worktree|clone] FILE | run --tool claude|codex|gemini|cursor [--max-parallel N] [--setup 'CMD']... [--allow-cmd 'CMD']... [--max-turns N] [--max-budget-usd N] [--timeout-min N] [--allow-high] [--no-derive] [--dry-run] | rerun LANE [--yes] [run options] | check [LANE...] | merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [--finish] [MANIFEST] [LANE...]  (the gate installs deps with the same derived setup as run unless --setup or --no-derive) | publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...] | drop LANE --yes [--force] | clean [--force]" >&2; exit 2 ;;
 esac

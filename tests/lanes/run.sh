@@ -268,12 +268,15 @@ grep -q '\.\.\. and 5 more' "$T/out" && [ "$(grep -c '^  ?? u' "$T/out")" = 20 ]
 
 # ---- merge gate: checks in each lane, risk tier per lane, integration branch ----
 R=$(newrepo g1); BASE=$(git -C "$R" rev-parse HEAD)
-expect_ok "start g1" lc "$R" start "$(m g1 $'alpha: a/\nbeta: b/\nsec: auth/')"
+MG1=$(m g1 $'alpha: a/\nbeta: b/\nsec: auth/')
+expect_ok "start g1" lc "$R" start "$MG1"
 for l in alpha beta; do d=a; [ "$l" = beta ] && d=b; echo "$l" > "$R/.factory/lanes/$l/$d/new-$l.txt"; git -C "$R/.factory/lanes/$l" add -A; git -C "$R/.factory/lanes/$l" commit -qm "$l"; done
 mkdir -p "$R/.factory/lanes/sec/auth"; echo k > "$R/.factory/lanes/sec/auth/secrets.py"; git -C "$R/.factory/lanes/sec" add -A; git -C "$R/.factory/lanes/sec" commit -qm sec
 expect_fail "merge refuses unknown lane" 'unknown lane' lc "$R" merge nope
+[ "$(wc -l < "$T/out" | tr -d ' ')" -le 3 ] && grep -q 'usage: merge' "$T/out" && ok "merge: unknown argument gives a usage error of at most 3 lines" || bad "merge usage error shape" "$(tr '\n' '|' <"$T/out")"
 rm -f "$T/checks.log"
-STUB_CHECK_LOG="$T/checks.log" STUB_CHECK_FAIL=beta lc "$R" merge >"$T/out" 2>&1; rc=$?
+# R6 #2: merge takes the manifest like plan/start does
+STUB_CHECK_LOG="$T/checks.log" STUB_CHECK_FAIL=beta lc "$R" merge "$MG1" >"$T/out" 2>&1; rc=$?
 [ "$rc" -ne 0 ] && ok "merge exits nonzero when a lane is refused" || bad "merge exits nonzero when a lane is refused"
 grep -q '^lane alpha: checks pass .*tier T1' "$T/out" && ok "tier printed per lane" || bad "tier printed per lane" "$(tr '\n' '|' <"$T/out")"
 grep -q '^refuse beta: checks failed' "$T/out" && grep -q 'stub tests FAILED in beta' "$T/out" && ok "failing checks refuse the lane and show the log tail" || bad "failing checks refuse the lane" "$(tr '\n' '|' <"$T/out")"

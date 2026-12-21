@@ -50,7 +50,7 @@ No edits, no commits, no network. It runs your own gate and feeds stub hook JSON
 installed hooks. Nothing here is a model run.
 ======================================================================================
 BANNER_P
-  bad=0
+  bad=0; gwarn=""
   [ -f "$proj/scripts/factory-check.sh" ] || [ -f "$proj/.open-factory/manifest.json" ] || die "$proj does not look like a project with the kit installed (no scripts/factory-check.sh, no .open-factory/manifest.json): run install.sh on it first"
   isgit=0; git -C "$proj" rev-parse --git-dir >/dev/null 2>&1 && isgit=1
   # content snapshot: porcelain status + hash of the tracked diff + hash of the audit dir (a probe must not add audit events)
@@ -62,9 +62,23 @@ BANNER_P
   if [ -f "$proj/scripts/factory-stack.sh" ]; then (cd "$proj" && bash scripts/factory-stack.sh --list 2>&1 | head -30) || true; else echo "  not installed: skipped"; fi
   h "2. gate (scripts/factory-check.sh, your own checks)"
   if [ -f "$proj/scripts/factory-check.sh" ]; then
-    (cd "$proj" && bash scripts/factory-check.sh) > "$scr/gate" 2>&1; grc=$?
+    # use the project's own virtualenv when it has one (.venv, venv, or VIRTUAL_ENV), so its ruff/pytest are found
+    venvd=""
+    for vc in "$proj/.venv" "$proj/venv" "${VIRTUAL_ENV:-}"; do [ -n "$vc" ] && { [ -d "$vc/bin" ] || [ -d "$vc/Scripts" ]; } && { venvd=$vc; break; }; done
+    vbin=""; if [ -n "$venvd" ]; then if [ -d "$venvd/bin" ]; then vbin=$venvd/bin; else vbin=$venvd/Scripts; fi; fi
+    if [ -n "$vbin" ]; then echo "  using the project virtualenv: $venvd"
+    elif [ -f "$proj/pyproject.toml" ] || [ -f "$proj/requirements.txt" ]; then echo "  note: Python project with no .venv/venv and no VIRTUAL_ENV: the gate uses whatever python tools are on PATH (python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt)"; fi
+    (cd "$proj" && if [ -n "$vbin" ]; then PATH="$vbin:$PATH" VIRTUAL_ENV="$venvd" bash scripts/factory-check.sh; else bash scripts/factory-check.sh; fi) > "$scr/gate" 2>&1; grc=$?
     tail -n 15 "$scr/gate" | sed 's/^/    | /'
-    if [ "$grc" = 0 ]; then echo "  gate: GREEN (rc 0)"; else echo "  gate: RED (rc $grc): that is your project's own result; it is reported, not treated as a demo failure"; fi
+    if [ "$grc" = 0 ]; then echo "  gate: GREEN (rc 0)"
+    else
+      gcause=$(grep -E '^factory-check: FAILED' "$scr/gate" | tail -n 1 | sed 's/^factory-check: FAILED:* *//'); [ -n "$gcause" ] || gcause="see the output above"
+      gwarn="WARN: your project's own gate is RED (rc $grc; failed: $gcause), so this is not a clean bill of health for the project"
+      echo "  gate: RED (rc $grc): that is your project's own result; it is reported, not treated as a demo failure"
+      echo "  $gwarn"
+      case "$gcause" in *tool-missing*) echo "  hint: a tool is missing; activate the project's virtualenv (. .venv/bin/activate) or install the tool, then re-run";; esac
+      echo "  hint: failures that already existed before your change can be set aside with: bash scripts/factory-check.sh --baseline-ref <default-branch>"
+    fi
   else echo "  scripts/factory-check.sh not installed: skipped"; fi
   h "3. risk tier of the current diff (scripts/risk-tier.sh)"
   if [ "$isgit" = 1 ] && [ -f "$proj/scripts/risk-tier.sh" ]; then (cd "$proj" && bash scripts/risk-tier.sh 2>&1 | head -12 | sed 's/^/    | /') || true; else echo "  skipped (needs a git repository and scripts/risk-tier.sh)"; fi
@@ -98,7 +112,8 @@ BANNER_P
     after=$(snap_p)
     if [ "$before" = "$after" ]; then echo "  working tree unchanged by this replay: yes"; else echo "  NOTE: git status or file content changed during the replay (your own test tooling probably wrote caches); this script made no edits"; fi
   fi
-  if [ "$bad" = 0 ]; then echo "PASS: the installed guards behaved as expected on $proj."; else echo "FAIL: $bad guard probe(s) did not behave as expected."; fi
+  [ -z "$gwarn" ] || echo "  $gwarn"
+  if [ "$bad" = 0 ]; then echo "PASS: the installed guards behaved as expected on $proj.$([ -n "$gwarn" ] && echo " (WARN: the project's own gate is red, see above)")"; else echo "FAIL: $bad guard probe(s) did not behave as expected."; fi
   echo; echo "This replay probes the guards with stub JSON; it is not a model run and does not measure agent quality."
   [ "$bad" = 0 ]; exit $?
 fi

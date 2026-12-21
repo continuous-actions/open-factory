@@ -272,8 +272,23 @@ excusable() { # exact allowlist of the builtin formatting/lint check names (sub-
   case ",$bexc," in *",$b,"*) return 0;; esac
   return 1; }
 bexc=""   # custom names the REF's stack.conf opted in (filled below, once REF is resolved)
+# bfind ROOT FILE...: print the sorted unique findings in the check output (file + rule/message, never line/column); exit 1 when none could be parsed
+bfind() {
+  local root=$1; shift
+  sed 's/\x1b\[[0-9;]*[A-Za-z]//g' "$@" 2>/dev/null | awk -v root="$root/" '
+    function rel(p) { if (root != "/" && index(p, root) == 1) p = substr(p, length(root) + 1); sub(/^\.\//, "", p); return p }
+    /^[A-Z]+[0-9]+ / { hdr = $0; next }
+    /^[ \t]*--> / { if (hdr != "") { q = $0; sub(/^[ \t]*--> /, "", q); sub(/:[0-9]+(:[0-9]+)?$/, "", q); print rel(q) "|" hdr; hdr = "" } next }
+    /^Diff in / { q = $0; sub(/^Diff in /, "", q); sub(/:[0-9]+:?$/, "", q); print rel(q) "|fmt-diff"; next }
+    /^\[warn\] [^ ]+$/ { q = $0; sub(/^\[warn\] /, "", q); print rel(q) "|prettier"; next }
+    /^[^ \t:]+\.go$/ { print rel($0) "|gofmt"; next }
+    /^[^ \t:]+:[0-9]+(:[0-9]+)?: / { q = $0; m = $0; sub(/:[0-9]+(:[0-9]+)?: .*$/, "", q); sub(/^[^ \t:]+:[0-9]+(:[0-9]+)?: /, "", m); print rel(q) "|" m; next }
+    /^[^ \t:]+\.[A-Za-z]+$/ { cur = $0; next }
+    /^[ \t]+[0-9]+:[0-9]+[ \t]+(error|warning)/ { if (cur != "") { m = $0; sub(/^[ \t]+[0-9]+:[0-9]+[ \t]+/, "", m); print rel(cur) "|" m } next }
+  ' | LC_ALL=C sort -u | { local x; x=$(cat); [ -n "$x" ] || return 1; printf '%s\n' "$x"; }
+}
 if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]; then
-  bl=""; bw=""; bwt=""; blok=0; allx=1; bgo=0; notdet=""
+  bl=""; bw=""; bwt=""; blok=0; bnote=""; allx=1; bgo=0; notdet=""
   if ! git rev-parse --git-dir >/dev/null 2>&1; then echo "factory-check: --baseline-ref needs a git repository; failing as usual" >&2
   else
     # resolve REF to one commit: ambiguous names (matching more than one of tag/remote/branch) are rejected, remotes preferred over local branches
@@ -318,6 +333,8 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
         esac
         [ "$quick" = 1 ] && bargs="$bargs --quick"
         [ -n "$maxallow" ] && bargs="$bargs --max-allow $maxallow"
+        # the current tree's own findings, from the same failed checks run again with the same flags
+        mkdir -p "$bw/cur" && (cd "$PWD" && bash "$here/factory-check.sh" $bargs --no-walk --only "$fnames" --failed-names-file "$bw/cur/names") >"$bw/cur/out" 2>"$bw/cur/err"
         echo "== baseline: re-running the failed check(s) [$(printf '%s' "$fnames" | sed 's/,/, /g')] at $baseref ($(printf '%s' "$rev" | cut -c1-12))" >&2
         # shellcheck disable=SC2086
         (cd "$bwt/${subp:-.}" && env -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u PYTHONPATH -u NODE_PATH -u VIRTUAL_ENV -u PYTHONHOME UV_PROJECT_ENVIRONMENT="$bw/uv-env" bash "$here/factory-check.sh" $bargs --no-walk --only "$fnames" --failed-names-file "$bl") >"$bw/out" 2>"$bw/err"; brc=$?
@@ -329,6 +346,17 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
           while IFS= read -r nmb; do [ -z "$nmb" ] || excusable "$nmb" || { blok=0; echo "factory-check: --baseline-ref: baseline could not run the check ($nmb failed there)" >&2; }; done < "$bl"
         fi
         if [ "$blok" = 1 ]; then
+          # excuse by finding, not by check name: every finding now (file + rule + message, line/column ignored) must already exist at REF
+          curf=$(bfind "$PWD" "$bw/cur/out" "$bw/cur/err"); crc=$?
+          basef=$(bfind "$bwt/${subp:-.}" "$bw/out" "$bw/err"); brc2=$?
+          if [ "$crc" != 0 ] || [ "$brc2" != 0 ]; then
+            blok=0; bnote=1; echo "factory-check: --baseline-ref: could not parse the failing check output into findings ($([ "$crc" != 0 ] && echo 'current tree' || echo "$baseref")); cannot tell whether they are pre-existing; failing as usual" >&2
+          else
+            newf=$(comm -23 <(printf '%s\n' "$curf") <(printf '%s\n' "$basef"))
+            if [ -n "$newf" ]; then blok=0; bnote=1; echo "factory-check: --baseline-ref: new finding(s) not present at $baseref (failing as usual):" >&2; printf '%s\n' "$newf" | head -n 10 | sed 's/^/  /' >&2; fi
+          fi
+        fi
+        if [ "$blok" = 1 ]; then
           echo "factory-check: baseline output at $baseref (tail):" >&2; { grep -v 'in plain words' "$bw/err" | sed 's/^factory-check: FAILED/baseline: checks failed (as expected)/' | tail -n 15; } >&2
         else
           # say which failed checks the baseline could not even run (not detected there) versus ran and passed
@@ -338,7 +366,7 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
             case "${nmf%%:*}" in rust-fmt) [ -f "$bwt/${subp:-.}/Cargo.toml" ] && det=1;; *) [ -n "$(cd "$bwt/${subp:-.}" && bash "$here/factory-stack.sh" --list --no-root --only "$nmf" 2>/dev/null)" ] && det=1;; esac
             if [ "$det" = 0 ]; then echo "factory-check: --baseline-ref: check $nmf not detected at $baseref" >&2; else echo "factory-check: --baseline-ref: check $nmf passes at $baseref" >&2; fi
           done
-          echo "factory-check: baseline run at $baseref did not reproduce every failure (exit $brc); failing as usual" >&2; tail -n 5 "$bw/err" >&2; fi
+          if [ -z "$bnote" ]; then echo "factory-check: baseline run at $baseref did not reproduce every failure (exit $brc); failing as usual" >&2; tail -n 5 "$bw/err" >&2; fi; fi
       else echo "factory-check: --baseline-ref: could not create a worktree for $baseref; failing as usual" >&2; fi
       bcleanup; trap - EXIT INT TERM
     fi
@@ -355,6 +383,11 @@ if [ "$fail" != 0 ] || [ "$reqfail" != 0 ]; then
   # the generic hint only when a check found a problem; a --require-checks "nothing ran" failure gets its own
   [ "$fail" != 0 ] && echo "factory-check: in plain words: at least one check above found a problem (look for FAIL or the tool's error lines); fix it, or ask your AI agent to fix it, then run this again." >&2
   [ "$reqfail" != 0 ] && echo "factory-check: in plain words: --require-checks needs at least one real check to run, and none (or no stack check) did. Install scripts/factory-stack.sh, add checks with bash scripts/factory-stack.sh --init, or run without --require-checks if this repo has nothing to check." >&2
+  # a red gate on a project that was already red: only formatting/lint failures can be set aside, so hint once, and only then
+  if [ "$fail" != 0 ] && [ -z "$baseref" ] && [ -z "$only" ] && [ -n "$fnames" ]; then
+    hx=1; for nmf in $(printf '%s' "$fnames" | tr ',' ' '); do excusable "$nmf" || hx=0; done
+    [ "$hx" = 1 ] && echo "factory-check: HINT if these failures were already there before your change, compare against the default branch with: bash scripts/factory-check.sh --baseline-ref <default-branch>  (it excuses only findings that also exist there)" >&2
+  fi
   fail=1
 fi
 exit "$fail"

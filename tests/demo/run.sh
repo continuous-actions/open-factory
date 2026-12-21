@@ -56,6 +56,16 @@ cp -R "$T/shell/project" "$T/red"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/
 ( cd "$T/red" && bash "$kit/scripts/factory-demo.sh" --project >"$T/out-red" 2>&1 ); rc=$?
 [ "$rc" = 0 ] && has "$T/out-red" 'gate: RED' && [ "$(snap "$T/red")" = "$s0" ] && ok "project: default DIR is '.', a red gate is reported, nothing changed" || { bad "project red gate (rc=$rc)"; tail -15 "$T/out-red"; }
 # missing guard hook, allow-all hook, no kit, not a directory: all fail
+has "$T/out-red" 'WARN: your project.s own gate is RED' && has "$T/out-red" 'PASS: the installed guards behaved.*WARN' && ok "project: red gate prints a WARN naming the cause, and the final PASS line carries it" || { bad "project red gate WARN"; tail -15 "$T/out-red"; }
+# R6 #3: the project's own virtualenv is used when present (.venv/bin on PATH, VIRTUAL_ENV set)
+cp -R "$T/shell/project" "$T/venvp"; mkdir -p "$T/venvp/.venv/bin" "$T/venvp/.factory"
+printf '#!/usr/bin/env bash\n[ "${VIRTUAL_ENV:-}" = "$(dirname "$(dirname "$0")")" ] && exit 0; exit 1\n' > "$T/venvp/.venv/bin/vtool"; chmod +x "$T/venvp/.venv/bin/vtool"
+printf 'venv-tool=vtool\n' >> "$T/venvp/.factory/stack.conf"
+bash "$kit/scripts/factory-demo.sh" --project "$T/venvp" >"$T/out-venv" 2>&1; rc=$?
+has "$T/out-venv" 'using the project virtualenv' && has "$T/out-venv" 'gate: GREEN' && ok "project: .venv is used for the gate" || { bad "project venv (rc=$rc)"; tail -15 "$T/out-venv"; }
+env -u VIRTUAL_ENV bash -c 'rm -rf "$1/.venv/bin/vtool"; mv "$1/.venv" "$1/elsewhere"' _ "$T/venvp"
+VIRTUAL_ENV="$T/venvp/elsewhere" bash "$kit/scripts/factory-demo.sh" --project "$T/venvp" >"$T/out-venv2" 2>&1
+has "$T/out-venv2" 'using the project virtualenv: .*elsewhere' && ok "project: VIRTUAL_ENV is honoured" || bad "project VIRTUAL_ENV not honoured"
 cp -R "$T/shell/project" "$T/nohook2"; rm -f "$T/nohook2/.claude/hooks/secret-guard.sh"
 bash "$kit/scripts/factory-demo.sh" --project "$T/nohook2" >"$T/out-nh2" 2>&1; rc=$?
 [ "$rc" != 0 ] && has "$T/out-nh2" 'no secret-guard.sh hook is installed' && ok "project: missing hook fails" || bad "project: missing hook (rc=$rc)"

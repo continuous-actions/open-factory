@@ -15,7 +15,7 @@ for t in npm pnpm yarn bun ruff mypy pytest go gofmt mvn gradle uv; do
   cat > "$stubs/$t" <<STUB
 #!/bin/bash
 echo "$t \$*" >> "\${STUB_LOG:-/dev/null}"
-case ",\${FAIL_TOOL:-}," in *,$t,*) exit 3;; esac
+case ",\${FAIL_TOOL:-}," in *,$t,*) echo "src/a.js:1:1: error $t-rule stub failure"; exit 3;; esac
 exit 0
 STUB
   chmod +x "$stubs/$t"
@@ -693,7 +693,7 @@ cm base; echo x > "$p/n.txt"; cm next
 out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq toolmissing-rc $? 1; has toolmissing "$out" "tool-missing"
 
 # baseline hardening: custom names never excused; a full SHA resolves only as an object; a ref named like a SHA is refused
-kit "baseline-c"; git -C "$p" init -q; mkdir -p "$p/.factory"; echo 'my-lint=exit 1' > "$p/.factory/stack.conf"
+kit "baseline-c"; git -C "$p" init -q; mkdir -p "$p/.factory"; echo 'my-lint=echo "a.txt:1:1: E1 bad"; exit 1' > "$p/.factory/stack.conf"
 cm base; echo x > "$p/n.txt"; cm next
 out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq baseline-custom-rc $? 1
 kit "baseline-sha"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
@@ -708,6 +708,33 @@ printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/node_modules/x/a.rs"; git -C "$
 printf 'fn f() { None::<u8>.unwrap(); }\n' > "$p/node_modules/y/b.rs"
 out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh 2>&1); has nm-tracked "$out" "node_modules/x/a.rs"; case "$out" in *node_modules/y/b.rs*) bad "untracked node_modules .rs scanned";; *) ok;; esac
 
+# R6 #1: --baseline-ref excuses by finding (file + rule + message, line/col ignored), not by check name
+rs_=$(mktemp -d "$tmp/rstub.XXXXXX"); printf '#!/bin/bash\ncat ruff.out 2>/dev/null; exit 3\n' > "$rs_/ruff"; chmod +x "$rs_/ruff"
+rkit() { kit "$1"; git -C "$p" init -q; printf '[tool.ruff]\nline-length = 100\n' > "$p/pyproject.toml"; printf 'a.py:3:1: E402 module import not at top\n' > "$p/ruff.out"; cm base; }
+rchk() { (cd "$p" && PATH="$rs_:$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); }
+rkit "rb-same"; printf 'a.py:9:5: E402 module import not at top\n' > "$p/ruff.out"; cm next
+out=$(rchk); eq rb-shifted-rc $? 0; has rb-shifted "$out" "PRE-EXISTING"
+rkit "rb-new"; printf 'a.py:3:1: E402 module import not at top\nb.py:1:1: F401 unused import\n' > "$p/ruff.out"; cm next
+out=$(rchk); eq rb-newrule-rc $? 1; has rb-newrule "$out" "new finding(s) not present"; has rb-newrule-which "$out" "b.py|F401"
+rkit "rb-diffrule"; printf 'a.py:3:1: F841 local variable unused\n' > "$p/ruff.out"; cm next
+out=$(rchk); eq rb-diffrule-rc $? 1
+rkit "rb-full"; printf 'E402 Module level import not at top of file\n --> a.py:3:1\n' > "$p/ruff.out"; cm base2; printf 'E402 Module level import not at top of file\n --> a.py:8:1\n' > "$p/ruff.out"; cm next
+out=$(rchk); eq rb-fullfmt-rc $? 0
+rkit "rb-unparse"; printf 'something went wrong\n' > "$p/ruff.out"; cm next
+out=$(rchk); eq rb-unparse-rc $? 1; has rb-unparse "$out" "could not parse"
+
+# R6 #5: the go-fmt listing row is a short readable command, not a 700-char one-liner
+p=$(newproj gofmt-short); echo 'module x' > "$p/go.mod"
+[ "$(cd "$p" && stack --list | awk -F'\t' '$2=="go-fmt"{print length($3)}')" -lt 160 ] && ok || bad "go-fmt listing row still long"
+has gofmt-short-name "$(cd "$p" && stack --list | awk -F'\t' '$2=="go-fmt"{print $3}')" "--gofmt-check"
+
+# R6 #4: a red lint-only gate hints once at --baseline-ref; a red test gate does not
+kit "hint-lint"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"; cm base
+out=$(chk env FAIL_TOOL=npm bash scripts/factory-check.sh); eq hint-rc $? 1 ; has hint-baseline "$out" "--baseline-ref <default-branch>"
+eq hint-once "$(printf '%s\n' "$out" | grep -c 'HINT if these failures')" 1
+kit "hint-test"; git -C "$p" init -q; echo '{"scripts":{"test":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"; cm base
+out=$(chk env FAIL_TOOL=npm bash scripts/factory-check.sh); case "$out" in *"HINT if these failures"*) bad "baseline hint shown for a test failure";; *) ok;; esac
+
 # R2: go-fmt never walks .factory/ lane worktrees; baseline-excusable= (read from REF's stack.conf only)
 p=$(newproj gofmt-lane); echo 'module x' > "$p/go.mod"; echo 'package x' > "$p/a.go"; mkdir -p "$p/.factory/lanes/l1" "$p/vendor"; echo 'package y' > "$p/.factory/lanes/l1/b.go"
 : > "$tmp/gl"; (cd "$p" && STUB_LOG="$tmp/gl" stack --run >/dev/null 2>&1); has gofmt-nongit "$(cat "$tmp/gl")" "gofmt -l -- ./a.go"; case "$(cat "$tmp/gl")" in *b.go*) bad "gofmt walked .factory (non-git)";; *) ok;; esac
@@ -720,12 +747,12 @@ printf 'baseline-excusable=my-lint, fmt-x\n' > "$p/.factory/stack.conf"; (cd "$p
 eq bexc-print "$(cd "$p" && stack --print-baseline-excusable 2>&1)" "my-lint,fmt-x"
 out=$(cd "$p" && stack --print-baseline-excusable 2>&1 >/dev/null); eq bexc-print-noerr "$out" ""
 printf 'baseline-excusable=my-test\n' > "$p/.factory/stack.conf"; out=$(cd "$p" && stack --print-baseline-excusable 2>&1); eq bexc-print-bad $? 2; has bexc-print-msg "$out" "can never be excused"
-kit "bexc"; git -C "$p" init -q; mkdir -p "$p/.factory"; printf 'my-lint=exit 1\nbaseline-excusable=my-lint\n' > "$p/.factory/stack.conf"
+kit "bexc"; git -C "$p" init -q; mkdir -p "$p/.factory"; printf 'my-lint=echo "a.txt:1:1: E1 bad"; exit 1\nbaseline-excusable=my-lint\n' > "$p/.factory/stack.conf"
 cm base; echo x > "$p/n.txt"; cm next
 out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq bexc-rc $? 0; has bexc-ok "$out" "OK (with pre-existing failures)"
 # the working tree cannot opt itself in: REF has no baseline-excusable line
-kit "bexc-wt"; git -C "$p" init -q; mkdir -p "$p/.factory"; echo 'my-lint=exit 1' > "$p/.factory/stack.conf"; cm base
-printf 'my-lint=exit 1\nbaseline-excusable=my-lint\n' > "$p/.factory/stack.conf"; cm next
+kit "bexc-wt"; git -C "$p" init -q; mkdir -p "$p/.factory"; echo 'my-lint=echo "a.txt:1:1: E1 bad"; exit 1' > "$p/.factory/stack.conf"; cm base
+printf 'my-lint=echo "a.txt:1:1: E1 bad"; exit 1\nbaseline-excusable=my-lint\n' > "$p/.factory/stack.conf"; cm next
 out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq bexc-wt-rc $? 1
 # a test-like name at REF is rejected at parse and the run fails
 kit "bexc-bad"; git -C "$p" init -q; mkdir -p "$p/.factory"; printf 'my-test=exit 1\nbaseline-excusable=my-test\n' > "$p/.factory/stack.conf"

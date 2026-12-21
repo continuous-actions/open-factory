@@ -529,6 +529,23 @@ run rules --root "$R" --file "$R/r.json"; rc_is "rules: rule hidden in an HTML c
 want "rules: closed HTML comment ignored" '^FAIL hidden: pattern not found'
 want "rules: unclosed HTML comment ignored to the end" '^FAIL unclosed: pattern not found'
 want "rules: text outside comments still matches" '^ok visible$'
+# Fenced code and link reference definitions do not render as rules either (bad-actor review round 2).
+newroot; printf -- '---\nname: beta\ndescription: "Tidy. Use when stale."\n---\n- Delete stale outputs.\n\n```\nNever skip the gate.\n```\n   ~~~~ text\nNever merge on red.\n~~~~\n- Keep receipts.\n' > "$R/.agents/skills/beta/SKILL.md"
+printf 'Intro.\n\n[status]: # "\nAlways rerun the tests.\n"\n[x]: /u\n  (Never push to main.\n  really)\n[y]:\n  /dest "Ask before deleting."\nKeep it short.\n```text\nOpen fence hides the rest.\nTag the release.\n' > "$R/.agents/skills/beta/notes.md"
+rules_file r.json '{"rules":[{"id":"in-fence","skill":"beta","pattern":"Never skip the gate"},{"id":"in-tilde","skill":"beta","pattern":"Never merge on red"},{"id":"after-fence","skill":"beta","pattern":"^- Keep receipts\\.$"},{"id":"refdef-title","skill":"beta","file":"notes.md","pattern":"Always rerun the tests"},{"id":"refdef-paren","skill":"beta","file":"notes.md","pattern":"Never push to main"},{"id":"refdef-nextline","skill":"beta","file":"notes.md","pattern":"Ask before deleting"},{"id":"after-refdef","skill":"beta","file":"notes.md","pattern":"^Keep it short\\.$"},{"id":"open-fence","skill":"beta","file":"notes.md","pattern":"Tag the release"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: rules hidden in fences or link reference definitions fail" 1
+want "rules: backtick fence ignored" '^FAIL in-fence: pattern not found'
+want "rules: indented tilde fence ignored" '^FAIL in-tilde: pattern not found'
+want "rules: text after a closed fence still matches" '^ok after-fence$'
+want "rules: multi-line ref-def title ignored" '^FAIL refdef-title: pattern not found'
+want "rules: parenthesised ref-def title ignored" '^FAIL refdef-paren: pattern not found'
+want "rules: ref-def with destination on the next line ignored" '^FAIL refdef-nextline: pattern not found'
+want "rules: text after a ref-def still matches" '^ok after-refdef$'
+want "rules: unclosed fence ignored to the end" '^FAIL open-fence: pattern not found'
+# Inline code with three backticks on one line is not a fence.
+newroot; printf -- '---\nname: beta\ndescription: "Tidy. Use when stale."\n---\nRun ```make gate``` first.\nNever skip the gate.\n' > "$R/.agents/skills/beta/SKILL.md"
+rules_file r.json '{"rules":[{"id":"after-inline","skill":"beta","pattern":"Never skip the gate"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: a one-line triple-backtick span is not a fence" 0
 # The file field is a bare .md name in the skill folder: no paths, no traversal.
 newroot; rules_file r.json '{"rules":[{"id":"up","skill":"beta","file":"../alpha/SKILL.md","pattern":"Run"},{"id":"abs","skill":"beta","file":"/etc/passwd","pattern":"root"},{"id":"sub","skill":"beta","file":"sub/x.md","pattern":"x"},{"id":"dot","skill":"beta","file":".hidden.md","pattern":"x"},{"id":"txt","skill":"beta","file":"notes.txt","pattern":"x"},{"id":"num","skill":"beta","file":5,"pattern":"x"},{"id":"absent","skill":"beta","file":"nope.md","pattern":"x"}]}'
 run rules --root "$R" --file "$R/r.json"; rc_is "rules: bad file fields exit 1" 1

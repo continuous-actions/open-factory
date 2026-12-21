@@ -168,7 +168,7 @@ $st2"
 out=$(cd "$r" && python3 -I "$V" receipt record --name ../evil -- touch "$tmp/ran" 2>&1); rc=$?
 t "invalid name refused" 2 "invalid receipt name" $rc "$out"
 [ ! -e "$tmp/ran" ] && [ ! -e "$r/.factory/evil.json" ] && ok "invalid name: command not run, nothing written" || bad "invalid name: command not run, nothing written"
-out=$(cd "$r" && fv receipt check '../evil'); t "invalid name in check is unchecked" 1 "unchecked ../evil: invalid name" $? "$out"
+out=$(cd "$r" && fv receipt check '../evil'); t "N5 invalid name in check is unchecked (exit 2)" 2 "unchecked ../evil: invalid name" $? "$out"
 out=$(cd "$r" && fv receipt record --name x 2>&1); t "record without a command" 2 "give the command after --" $? "$out"
 
 # a symlinked receipts folder is refused
@@ -282,7 +282,7 @@ tail_() { printf '\n## Out of scope\nn\n'; }
 pc() { local want=$1 text=$2 f; f=$3; out=$(cd "$r" && fv plan-check "docs/plans/$f.md"); t "$4" "$want" "$text" $? "$out"; }
 { printf '<!--\nStatus: draft\n-->\n'; hdr "Status: built"; printf '## Scenarios\n### Works @planned\nGiven a\n'; tail_; } > "$r/docs/plans/p1.md"
 pc 1 "still @planned but Status is built" p1 "P1 Status hidden in an HTML comment does not win"
-pc 1 "reads like another 'Status:' line" p1 "P1 a Status line inside a comment fails"
+pc 1 "reads like another Status line" p1 "P1 a Status line inside a comment fails"
 { hdr "Status: built"; printf '## Scenarios\n### Ok @test(tests/run.sh::plan-ok)\nG\n\n## Scenarios\n### Not done @planned\nG\n'; tail_; } > "$r/docs/plans/p2.md"
 pc 1 "heading '## Scenarios' appears 2 times" p2 "P2 a second Scenarios section fails"
 { hdr "Status: built"; printf '## Scenarios\n### Ok @test(tests/run.sh::plan-ok)\nSee ```x``` here\n\n### Not done @planned\nG\n'; tail_; } > "$r/docs/plans/p3.md"
@@ -366,6 +366,131 @@ out=$(cd "$k" && bash scripts/factory-check.sh 2>&1); t "gate checks hidden plan
 rm -f "$k/scripts/factory-verify.py"
 out=$(cd "$k" && bash scripts/factory-check.sh 2>&1); t "gate: plans without factory-verify.py is UNVERIFIED and fails" 1 "plans: UNVERIFIED (scripts/factory-verify.py missing)" $? "$out"
 out=$(bash "$repo/scripts/factory-check.sh" --help); t "factory-check --help names the plans step" 0 "Plans step" $? "$out"
+
+
+# ---------------------------------------------------------------- round 2 (critic N1-N5, attack Q1-Q5, F1, DoS, gate)
+# plan grammar whitelist: constructs a plan has no need for, where a renderer and the checker can disagree, fail
+r=$(newrepo gram); mkdir -p "$r/tests" "$r/docs/plans"; printf 'run_case plan-ok\n' > "$r/tests/run.sh"; commit "$r"
+okscen() { printf '## Scenarios\n### Ok @test(tests/run.sh::plan-ok)\nGiven a\n'; }
+{ hdr "Status: built"; okscen; printf '\n<h3>Not done @planned</h3>\n\nG\n'; tail_; } > "$r/docs/plans/q1.md"
+pc 1 "raw HTML '<h3>" q1 "Q1 an HTML heading in Scenarios fails"
+{ hdr "Status: built"; printf '## Scenarios\n### Ok @test(tests/run.sh::plan-ok)\nGiven the [setup](x<!--).\n\n### Not done &#64;planned\nG\n\n### Refunds work\nNo evidence.\n\nSee [notes](-->).\n'; tail_; } > "$r/docs/plans/q2.md"
+pc 1 "not part of a whole-line HTML comment" q2 "Q2 a comment opened inside a link destination fails"
+pc 1 "look-alike for '@'" q2 "Q2 &#64; fails"
+{ hdr "Status: built"; okscen; printf '\nNot done @planned\n-----------------\n\nG\n'; tail_; } > "$r/docs/plans/q3.md"
+pc 1 "turns that text into a heading" q3 "Q3 a setext underline fails"
+{ printf '# Plan: x\n\n<!-- -->Status: built\n\n<style>\nStatus: draft\n</style>\n\n## Goal\ng\n\n## Glossary\n- **Receipt**: r\n\n## Scenarios\n### Not done @planned\nG\n'; tail_; } > "$r/docs/plans/q4.md"
+pc 1 "text after an HTML comment" q4 "Q4 text after a comment on its line fails"
+pc 1 "raw HTML '<style>'" q4 "Q4 a style block fails"
+{ printf '# Plan: x\n\n**Status:** built\n\n[status]: # "\nStatus: draft\n"\n\n## Goal\ng\n\n## Glossary\n- **Receipt**: r\n\n## Scenarios\n### Not done @planned\nG\n'; tail_; } > "$r/docs/plans/q5.md"
+pc 1 "a link reference definition" q5 "Q5 a link reference definition fails"
+pc 1 "line 3 reads like another Status line" q5 "Q5 a bold Status label fails"
+for v in '**Status:** draft' 'Status : draft' '_Status_: draft' '# Status' 'STATUS: draft' '- [Status]: draft' '> Status: draft'; do
+  { hdr "Status: draft"; printf '%s\n\n' "$v"; printf '## Scenarios\n### Later @planned\nG\n'; tail_; } > "$r/docs/plans/st.md"
+  pc 1 "reads like another Status line" st "Status label in another form fails: $v"
+done
+for v in '&#x40;' '&commat;' $'\xef\xbc\xa0' $'\xef\xb9\xab'; do
+  { hdr "Status: draft"; printf '## Scenarios\n### Later @planned\nA user mails ops%sexample.com\n' "$v"; tail_; } > "$r/docs/plans/at.md"
+  pc 1 "look-alike for '@'" at "@ look-alike fails: $v"
+done
+{ hdr "Status: built"; okscen; printf '\n## Two still open @planned\nG\n'; tail_; } > "$r/docs/plans/n3.md"
+pc 1 "a heading with an evidence tag that is not a '### ' heading" n3 "N3 a tagged ## heading fails"
+{ printf '# Plan: x @planned\n\nStatus: draft\n\n## Goal\ng\n\n## Glossary\n- **R**: r\n\n## Scenarios\n### Later @planned\nG\n'; tail_; } > "$r/docs/plans/n3b.md"
+pc 1 "a heading with an evidence tag" n3b "N3 a tagged # heading fails"
+{ hdr "Status: built"; okscen; printf 'Text <h3>Not done @planned</h3> here\n'; tail_; } > "$r/docs/plans/inl.md"
+pc 1 "raw HTML" inl "inline HTML mid-line fails"
+{ hdr "Status: built"; okscen; printf 'Text \\`<h3 x="`">Not done</h3>` here\n'; tail_; } > "$r/docs/plans/bt.md"
+pc 1 "raw HTML" bt "an escaped backtick does not open a code span that hides HTML"
+{ hdr "Status: built"; okscen; printf 'Text <h3 title="`">Not done</h3> and `x`\n'; tail_; } > "$r/docs/plans/bt2.md"
+pc 1 "raw HTML" bt2 "an HTML tag that starts before a backtick wins"
+{ printf '<!-->\n'; hdr "Status: built"; okscen; printf '\n### Not done @planned\nG\n\n-->\n'; tail_; } > "$r/docs/plans/cm.md"
+pc 1 "renderers disagree on where it ends" cm "<!--> as a comment opener fails"
+{ printf '<!--->\n\n'; hdr "Status: built"; okscen; tail_; } > "$r/docs/plans/cm2.md"
+pc 1 "renderers disagree on where it ends" cm2 "<!---> as a comment fails"
+{ printf '[a\nb]: # "x"\n\n'; hdr "Status: built"; okscen; tail_; } > "$r/docs/plans/ld.md"
+pc 1 "a link reference definition" ld "a link reference definition with a two-line label fails"
+{ hdr "Status: built"; okscen; printf 'Line\n====\n'; tail_; } > "$r/docs/plans/se.md"
+pc 1 "turns that text into a heading" se "a setext = underline fails"
+{ printf '<!-- a whole-line comment -->\n\n<!--\nnotes for later\n-->\n\n'; hdr "Status: built"; okscen
+  printf 'Uses `Option<T>` and `&amp;` in code, mails <ops@example.com>, links <https://example.com>.\n\n---\n\nAfter a rule.\n'; tail_; } > "$r/docs/plans/fine.md"
+pc 0 "pass docs/plans/fine.md" fine "whole-line comments, code spans, autolinks and a rule after a blank line pass"
+{ printf '# Plan: x\n\nStatus: draft\n\n## Goal\ng\n\n## Glossary\n- **Status**: where the plan stands. _Avoid_: state\n\n## Scenarios\n### Later @planned\nG\n'; tail_; } > "$r/docs/plans/gs.md"
+pc 0 "pass docs/plans/gs.md" gs "a glossary entry for the word Status passes"
+{ hdr "Status: built"; okscen; printf 'Uses Vec<T> in prose\n'; tail_; } > "$r/docs/plans/vt.md"
+pc 1 "put code in backticks" vt "a type in prose without backticks reads as raw HTML"
+rm -f "$r"/docs/plans/*.md
+
+# N4 opt-in: only a Scenarios heading (any form) or a tagged heading makes a docs/plans file a factory plan
+r=$(newrepo optin); mkdir -p "$r/docs/plans"
+printf '# Plan: migrate to Postgres\n\n1. Dump.\n2. Load.\n' > "$r/docs/plans/pg.md"
+out=$(cd "$r" && fv plan-check); t "N4 a '# Plan:' title alone is skipped" 0 "skip docs/plans/pg.md: not a factory plan" $? "$out"
+printf '# Notes\n\nScenarios\n---------\n\nStatus: built\n' > "$r/docs/plans/se.md"
+out=$(cd "$r" && fv plan-check); t "N4 a setext Scenarios heading opts in" 1 "fail docs/plans/se.md" $? "$out"
+printf '# Notes\n\n<h2>Scenarios</h2>\n' > "$r/docs/plans/se.md"
+out=$(cd "$r" && fv plan-check); t "N4 an HTML Scenarios heading opts in" 1 "fail docs/plans/se.md" $? "$out"
+printf '# Notes\n\n### Refunds @planned\n' > "$r/docs/plans/se.md"
+out=$(cd "$r" && fv plan-check); t "N4 a tagged heading opts in" 1 "fail docs/plans/se.md" $? "$out"
+rm -f "$r/docs/plans/se.md"
+plan "$r/docs/plans/up.MD" built "Later @planned"; plan "$r/docs/plans/x.markdown" built "Later @planned"
+out=$(cd "$r" && fv plan-check); t "gate .MD plans are read" 1 "fail docs/plans/up.MD" $? "$out"; t "gate .markdown plans are read" 1 "fail docs/plans/x.markdown" 1 "$out"
+rm -f "$r/docs/plans/up.MD" "$r/docs/plans/x.markdown"
+o=$tmp/outside; mkdir -p "$o"; plan "$o/s.md" built "Later @planned"; ln -s "$o" "$r/docs/plans/sub"
+out=$(cd "$r" && fv plan-check); t "a symlinked sub-folder of docs/plans fails" 1 "fail docs/plans: docs/plans/sub is a symlink" $? "$out"
+rm "$r/docs/plans/sub"; rm -rf "$r/docs/plans"; ln -s "$o" "$r/docs/plans"
+out=$(cd "$r" && fv plan-check); t "docs/plans as a symlink fails" 1 "docs/plans is a symlink" $? "$out"
+k=$(kit g2); mkdir -p "$k/docs/plans"; plan "$k/docs/plans/a.MD" built "Later @planned"
+out=$(cd "$k" && bash scripts/factory-check.sh 2>&1); t "gate checks .MD plans" 1 "fail docs/plans/a.MD" $? "$out"
+rm -f "$k/docs/plans/a.MD"; plan "$k/docs/plans/b.markdown" built "Later @planned"
+out=$(cd "$k" && bash scripts/factory-check.sh 2>&1); t "gate checks .markdown plans" 1 "fail docs/plans/b.markdown" $? "$out"
+rm -f "$k/docs/plans/b.markdown"; ln -s "$o" "$k/docs/plans/sub"
+out=$(cd "$k" && bash scripts/factory-check.sh 2>&1); t "gate fails on a symlinked sub-folder" 1 "plans: docs/plans contains a symlink" $? "$out"
+rm "$k/docs/plans/sub"; rmdir "$k/docs/plans"; ln -s "$o" "$k/docs/plans"
+out=$(cd "$k" && bash scripts/factory-check.sh 2>&1); t "gate fails when docs/plans is a symlink" 1 "plans: docs/plans contains a symlink" $? "$out"
+printf '# Plan: migrate\n\n1. Dump.\n' > "$o/s.md"; rm "$k/docs/plans"; mkdir -p "$k/docs/plans"; cp "$o/s.md" "$k/docs/plans/"
+out=$(cd "$k" && bash scripts/factory-check.sh 2>&1); t "N4 gate passes a '# Plan:' note with no Scenarios" 0 "skip docs/plans/s.md" $? "$out"
+
+# N2 project root: the kit installed in mono/svc, commands run from svc and from svc/sub
+m=$(newrepo mono); echo top > "$m/README"; mkdir -p "$m/svc/scripts" "$m/svc/tests" "$m/svc/sub"
+cp "$repo/scripts/factory-check.sh" "$repo/scripts/factory-stack.sh" "$repo/scripts/factory-verify.py" "$m/svc/scripts/"
+if [ -d "$repo/.claude/hooks" ]; then cp -r "$repo/.claude" "$m/svc/.claude"; else cp -r "$repo/.agents" "$m/svc/.agents"; fi
+printf '# case-a\n' > "$m/svc/tests/t.sh"; plan "$m/svc/docs/plans/p.md" built "Works @test(tests/t.sh::case-a)" "Gate green @receipt(check)"
+printf '.factory/receipts/\n.factory/runs/\n' > "$m/svc/.gitignore"; commit "$m"
+out=$(cd "$m/svc" && python3 -I scripts/factory-verify.py receipt record --name check -- bash scripts/factory-check.sh 2>&1); t "N2 record the gate from the sub-project" 0 "receipt check recorded (exit 0)" $? "$out"
+[ -f "$m/svc/.factory/receipts/check.json" ] && [ ! -e "$m/.factory" ] && ok "N2 the receipt is in the project's .factory" || bad "N2 the receipt is in the project's .factory" "$(find "$m" -name check.json)"
+out=$(cd "$m/svc" && fv plan-check); t "N2 plan-check resolves @test from the project root" 0 "pass docs/plans/p.md" $? "$out"
+out=$(cd "$m/svc/sub" && fv plan-check --receipts); t "N2 plan-check --receipts from a sub-folder" 0 "pass docs/plans/p.md" $? "$out"
+t "P12 a passing receipt prints its command" 0 "pass docs/plans/p.md: receipt check ok  cmd: bash scripts/factory-check.sh" 0 "$out"
+out=$(cd "$m/svc/sub" && fv receipt check check); t "N2 receipt check from a sub-folder" 0 "root: $m/svc" $? "$out"
+t "N2 receipt check prints the git top level when it differs" 0 "git: $m" 0 "$out"
+echo changed > "$m/README"
+out=$(cd "$m/svc" && fv receipt check check); t "N2 the fingerprint still covers the whole repo" 1 "stale check" $? "$out"
+out=$(cd "$m/svc" && bash scripts/factory-check.sh 2>&1); t "N2 the gate agrees on the project root" 0 "== plans" $? "$out"
+
+# F1 and DoS: nested repos cannot hide files with their own excludes, share a git folder, or force huge reads
+g=$(newrepo nestex); echo a > "$g/a"; commit "$g"; mkdir -p "$g/nest"; git -C "$g/nest" init -q; echo v1 > "$g/nest/n.py"; echo '*' > "$g/nest/.git/info/exclude"
+out=$(fp "$g" sh -c "echo v2 > '$g/nest/n.py'"); t "F1 a nested repo's info/exclude does not hide its files" 1 "stale t" $? "$out"
+g=$(newrepo nestex2); echo a > "$g/a"; commit "$g"; mkdir -p "$g/nest"; git -C "$g/nest" init -q; echo v1 > "$g/nest/n.py"
+printf '*\n' > "$tmp/ex-all"; git -C "$g/nest" config core.excludesFile "$tmp/ex-all"
+out=$(fp "$g" sh -c "echo v2 > '$g/nest/n.py'"); t "F1 a nested repo's core.excludesFile does not hide its files" 1 "stale t" $? "$out"
+g=$(newrepo share); echo a > "$g/a"; commit "$g"; (cd "$g" && python3 -I "$V" receipt record --name t -- true >/dev/null 2>&1)
+for i in 1 2 3; do mkdir -p "$g/n$i"; echo 'gitdir: ../.git' > "$g/n$i/.git"; done
+out=$(cd "$g" && fv receipt check t); t "DoS a nested folder sharing the parent's git folder is unchecked" 2 "shares its git folder" $? "$out"
+g=$(newrepo big); echo a > "$g/a"; commit "$g"; (cd "$g" && python3 -I "$V" receipt record --name t -- true >/dev/null 2>&1)
+python3 -I -c 'import sys; f=open(sys.argv[1],"wb"); f.truncate(4*1024**3); f.close()' "$g/big.bin"
+out=$(cd "$g" && fv receipt check t); t "DoS a file over 512 MiB is unchecked" 2 "big.bin is larger than 512 MiB" $? "$out"
+rm -f "$g/big.bin"; mkdir -p "$g/many"; python3 -I -c 'import os,sys
+for i in range(200001): open(os.path.join(sys.argv[1], "f%d" % i), "wb").close()' "$g/many"
+out=$(cd "$g" && fv receipt check t); t "DoS more than 200000 files is unchecked" 2 "more than 200000 files" $? "$out"
+rm -rf "$g/many"
+
+# N5 exit codes: 1 when any fails, else 2 when any is unchecked, else 0
+g=$(newrepo codes); echo a > "$g/a"; commit "$g"; (cd "$g" && python3 -I "$V" receipt record --name ok -- true >/dev/null 2>&1; python3 -I "$V" receipt record --name bad -- false >/dev/null 2>&1)
+printf '{"version":2}\n' > "$g/.factory/receipts/mal.json"
+out=$(cd "$g" && fv receipt check ok mal); t "N5 pass + unchecked exits 2" 2 "unchecked mal: malformed receipt" $? "$out"
+out=$(cd "$g" && fv receipt check ok mal bad); t "N5 unchecked + failed exits 1" 1 "failed bad" $? "$out"
+out=$(cd "$g" && fv receipt check mal nosuch); t "N5 unchecked + none exits 1" 1 "none nosuch" $? "$out"
+out=$(cd "$g" && fv receipt check ok); t "N5 all pass exits 0" 0 "pass ok" $? "$out"
+out=$(python3 -I "$V" receipt check --help 2>&1); t "N5 receipt check --help states the exit codes" 0 "2 if any is unchecked" $? "$out"
 
 [ "$fail" = 0 ] && echo "verify: all passed" || echo "verify: FAILED"
 exit "$fail"

@@ -6,45 +6,64 @@ Usage: python3 -I scripts/factory-verify.py plan-check [--root DIR] [--receipts]
        python3 -I scripts/factory-verify.py receipt check [--root DIR] [--expect-cmd "CMD STRING"] NAME [NAME ...]
        python3 -I scripts/factory-verify.py receipt list [--root DIR]
 
-plan-check reads plan files and checks their shape. With no PLAN.md it reads every *.md under docs/plans/ (sub-folders
-and hidden files included) and prints `skip PATH: not a factory plan` for a file whose first `#` heading does not start
-with `Plan:` and that has no `## Scenarios` heading; a file named on the command line is always checked. A plan needs
-exactly one `Status:` line (draft, ready, built or shipped; another line that reads like one, even in a code block,
-comment, list or quote, fails), each of the headings Goal, Glossary, Scenarios and Out of scope exactly once, and
-exactly one evidence tag at the end of each scenario heading (### under ## Scenarios): @planned, @test(PATH::NAME),
-@receipt(NAME) or @refuted(REASON). A tag must follow whitespace (ops@test.example is not a tag). Any other ###-or-
-deeper heading that carries a tag fails, also in a code block, an HTML comment, a list or a quote, so a scenario cannot
-hide from the check where a renderer shows it. HTML comments are stripped before parsing (one left open fails);
-fences follow CommonMark (0-3 spaces, no tab, ``` or ~~~ of 3 or more, a backtick fence's info has no backtick,
-closed by the same character at least as long). CRLF is read as LF.
-@test needs PATH (relative to the root, inside it, not under docs/plans/ and not a .md or .txt file) to exist and hold
-NAME (3 or more characters) with identifier boundaries: where NAME starts or ends with a letter, digit or _, the
-character next to it must not be one. A match anywhere in the file counts, a comment included: it shows the test is
-named there, not that it runs. A built or shipped plan may keep no @planned scenario. Words a glossary entry
+Project root (--root DIR, else found the way scripts/factory-check.sh finds it): walking up from the current folder
+to the git top level, the first folder that is the kit's own parent or holds scripts/factory-check.sh or
+scripts/factory-verify.py; none found: the git top level; outside a git repo: the current folder. The project root is
+where `receipt record` runs CMD, where receipts live (.factory/receipts/), where plan-check finds docs/plans/ and
+resolves @test paths. The git top level is used only to list the files of the fingerprint, so a kit installed in a
+sub-folder of a bigger repo (mono/svc) works from svc and its sub-folders.
+
+plan-check reads plan files and checks their shape. With no PLAN.md it reads every *.md and *.markdown (any case)
+under docs/plans/ (sub-folders and hidden files included) and prints `skip PATH: not a factory plan` for a file with
+no Scenarios heading (in any form: ATX at any level, in a list or quote, HTML or setext) and no heading-like line with
+an evidence tag; a `# Plan:` title alone does not opt in. A file named on the command line is always checked. When
+docs, docs/plans or anything under it is a symlink, it fails (`fail docs/plans: ...`) and reads nothing.
+A plan holds plain Markdown only. It fails on constructs a renderer and this checker could read differently: raw HTML
+(a line or an inline tag outside code spans, autolinks like <https://x> excepted), `<!--` or `-->` that is not part
+of a whole-line comment (an opener starting its line, a closer ending its line), link reference definitions, setext
+heading underlines (a line of only - or = right under text), character references (&amp;, &#64; ...) outside code
+spans, and the look-alikes &#64;, &#x40;, &commat;, U+FF20 and U+FE6B for @ anywhere.
+A plan needs exactly one `Status:` line of that exact form (draft, ready, built or shipped); any other line that reads
+like a Status label (**Status:**, Status :, _Status_:, # Status, in a code block, comment, list or quote; compared
+after NFKC and case folding; a `- **Status**:` glossary entry excepted) fails. It needs each of the headings Goal,
+Glossary, Scenarios and Out of scope exactly once, and exactly one evidence tag at the end of each scenario heading
+(### under ## Scenarios): @planned, @test(PATH::NAME), @receipt(NAME) or @refuted(REASON). A tag must follow
+whitespace (ops@test.example is not a tag). Any other heading-like line (# to ######, also in a code block, an HTML
+comment, a list or a quote) that carries a tag fails. Fences follow CommonMark (0-3 spaces, no tab, ``` or ~~~ of 3
+or more, a backtick fence's info has no backtick, closed by the same character at least as long). CRLF is read as LF.
+@test needs PATH (relative to the project root, inside it, not under docs/plans/ and not a .md or .txt file) to exist
+and hold NAME (3 or more characters) with identifier boundaries: where NAME starts or ends with a letter, digit or _,
+the character next to it must not be one. A match anywhere in the file counts, a comment included: it shows the test
+is named there, not that it runs. A built or shipped plan may keep no @planned scenario. Words a glossary entry
 (`- **Term**: ...` or `- **Term:** ...`) lists after _Avoid_: must not appear in the scenarios (compared after NFKC
 and case folding, with common Cyrillic and Greek look-alike letters read as Latin; tags, `code`, fences and comments
 are not read); an _Avoid_ line with no entry it belongs to fails, and so does a scenario word mixing Latin and
 Cyrillic letters. @receipt tags are not checked by default (a `note PATH: receipts not checked (use --receipts)` line
 says so for a built or shipped plan that cites one): receipts are local and gitignored, so CI and fresh clones have
 none, and the gate records the `check` receipt itself. --receipts checks them: none, failed or stale fails, unchecked
-is unchecked.
+is unchecked, and each that passes prints `pass PATH: receipt NAME ok  cmd: COMMAND`.
 Per file it prints `pass PATH`, `fail PATH: reason`, `unchecked PATH: reason` or `skip PATH: not a factory plan`.
 Exit 0 all pass, 1 any fail, 2 any unchecked and no fail.
 
-A receipt is a JSON record of one command run: .factory/receipts/NAME.json with the command, its exit code, the last
-40 lines of its output and a fingerprint of the working tree. The fingerprint is a sha256 over every file git lists
-as tracked, staged or untracked-and-not-ignored (`git ls-files --cached --others --exclude-standard`, read-only):
-path, kind, the owner-execute bit and the bytes on disk read raw (no git filters, so line-ending, clean-filter,
-ident and fileMode settings change nothing; a symlink counts by its target text, not what it points to; a tracked
-file that is gone counts as deleted). Submodules and untracked nested repos are fingerprinted the same way,
-recursively; one that cannot be read makes the result unchecked. .factory/receipts/ and .factory/runs/ are left out,
-and so are ignored files (an edit to a gitignored file does not make a receipt stale). `receipt record` runs CMD (no
-shell) in the repo root, streams its output and exits with its exit code. `receipt check` prints `root: DIR`, then per
-name `pass NAME`, `failed NAME (exit N)`, `stale NAME (files changed since it ran)`, `none NAME`, `unchecked NAME:
-reason` or, with --expect-cmd when the recorded command (shell-joined) differs, `fail NAME (recorded command was:
-...)`; each line with a receipt ends `  cmd: COMMAND`. Exit 0 only when all pass, 2 outside a git repository, else 1.
-`receipt list` prints name, exit, status and command per receipt. A receipt from an older version of this script
-reads stale. A receipt guards against quoting a stale green run; it is not tamper-proof.
+A receipt is a JSON record of one command run: .factory/receipts/NAME.json under the project root with the command,
+its exit code, the last 40 lines of its output and a fingerprint of the working tree. The fingerprint is a sha256 over
+every file git lists in the repo at the git top level as tracked, staged or untracked-and-not-ignored (`git ls-files
+--cached --others --exclude-standard`, read-only): path, kind, the owner-execute bit and the bytes on disk read raw
+(no git filters, so line-ending, clean-filter, ident and fileMode settings change nothing; a symlink counts by its
+target text, not what it points to; a tracked file that is gone counts as deleted). Submodules and untracked nested
+repos are fingerprinted recursively, honouring only their .gitignore files (their own info/exclude and
+core.excludesFile are not read). The result is unchecked when a repo cannot be read, when a nested repo shares its
+git folder with the parent or another repo here, past 200000 listed files, or when one file is over 512 MiB.
+.factory/receipts/ and .factory/runs/ (at the top level and in the project root) are left out, and so are ignored
+files (an edit to a gitignored file does not make a receipt stale). `receipt record` runs CMD (no shell) in the
+project root, streams its output and exits with its exit code. `receipt check` prints `root: DIR` (and `git: DIR`
+when the git top level differs), then per name `pass NAME`, `failed NAME (exit N)`, `stale NAME (files changed since
+it ran)`, `none NAME`, `unchecked NAME: reason` or, with --expect-cmd when the recorded command (shell-joined)
+differs, `fail NAME (recorded command was: ...)`; each line with a receipt ends `  cmd: COMMAND`. Exit 0 when all
+pass; 1 if any is failed, stale, none or fails --expect-cmd; else 2 if any is unchecked (also outside a git
+repository, or when the tree cannot be fingerprinted). `receipt list` prints name, exit, status and command per
+receipt. A receipt from an older version of this script reads stale. A receipt guards against quoting a stale green
+run; it is not tamper-proof.
 
 Stdlib only, Python 3.8+. Unchecked is never a pass.
 """
@@ -73,10 +92,22 @@ END_TAG_RE = re.compile(r"(?<!\S)@(planned|test|receipt|refuted)(?:\((.*)\))?[ \
 TAG_SPAN_RE = re.compile(r"(?<!\S)@(?:planned|test|receipt|refuted)(?:\([^\n]*\))?")
 STATUS_RE = re.compile(r" {0,3}Status:[ \t]*(.*?)[ \t]*\Z")
 # a line a reader may take for a Status line: in a list, a quote or a heading, in any block
-STATUS_ANY_RE = re.compile(r"[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+[ \t>]*)*(?:#{1,6}[ \t]+)?Status[ \t]*:")
+# a line a reader may take for a Status label, in any form: in a list, quote or heading, emphasised, bracketed, with a
+# space before the colon or no colon at all (matched after NFKC and case folding, so fullwidth letters count too)
+STATUS_ANY_RE = re.compile(r"[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+[ \t>]*)*[#*_~`\[(|\\ \t]*status[*_~`\])|\\ \t]*(?::|\Z)")
+# container prefix: blockquote markers, list markers, indentation
+CONTAINER = r"[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+[ \t>]*)*"
+LINKDEF_RE = re.compile(CONTAINER + r"\[(?:[^\]\\]|\\.)+\]:")
+OPEN_BRACKET_RE = re.compile(CONTAINER + r"\[(?:[^\]\\]|\\.)*\Z")
+SETEXT_RE = re.compile(r"[ \t>]*(?:=+|-+|(?:[=-][ \t]*){2,})[ \t]*\Z")
+AT_LOOKALIKE_RE = re.compile(r"&#0*64;|&#[xX]0*40;|&commat;|\uff20|\ufe6b", re.I)
+ENTITY_RE = re.compile(r"&(?:#[0-9]{1,9}|#[xX][0-9A-Fa-f]{1,8}|[A-Za-z][A-Za-z0-9]{0,47});")
+AUTOLINK_RE = re.compile(r"<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>")
+SCEN_HEAD_RES = (re.compile(CONTAINER + r"#{1,6}[ \t]+scenarios[ \t#]*\Z"),
+                 re.compile(r"<h[1-6](?:[ \t][^>]*)?>[ \t]*scenarios[ \t]*(?:</h[1-6]>.*)?\Z"))
 ATX_RE = re.compile(r" {0,3}(#{1,6})(?=[ \t]|\Z)(.*)\Z")
-# a line that may render as a ###-or-deeper heading somewhere (top level, a list item, a quote, indented)
-HEADINGISH_RE = re.compile(r"[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+[ \t>]*)*#{3,6}(?:[ \t]|\Z)")
+# a line that may render as a heading (any level) somewhere (top level, a list item, a quote, indented)
+HEADINGISH_RE = re.compile(r"[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+[ \t>]*)*#{1,6}(?:[ \t]|\Z)")
 FENCE_OPEN_RE = re.compile(r"( {0,3})(`{3,}|~{3,})(.*)\Z")
 FENCE_CLOSE_RE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*\Z")
 GLOSS_RES = (re.compile(r"[ \t]*[-*+][ \t]+\*\*(.+?)\*\*[ \t]*:(.*)\Z"),   # - **Term**: ...
@@ -91,6 +122,8 @@ TAIL_LINES, TAIL_CHARS = 40, 2000
 MAX_PLAN, MAX_RECEIPT = 2 * 1024 * 1024, 1024 * 1024
 EXCLUDES = (b".factory/receipts", b".factory/runs")
 MAX_DEPTH = 8
+MAX_ENTRIES = 200000
+MAX_FILE = 512 * 1024 * 1024
 SHOW = 1000
 # common look-alike letters (after NFKC and casefold) read as Latin, for the avoid-word check only
 SKELETON = str.maketrans({
@@ -159,8 +192,31 @@ def git_root(start):
     return out
 
 
-def _excluded(rel):
-    return any(rel == e or rel.startswith(e + b"/") for e in EXCLUDES)
+def project_root(start=None):
+    """The project root, chosen as scripts/factory-check.sh chooses it: walking up from START (default: the current
+    folder) to the git top level, the first folder that is the kit's own parent or holds scripts/factory-check.sh or
+    scripts/factory-verify.py; none: the git top level. Outside a git repo, or when START is not physically inside
+    the top level, START itself."""
+    cwd = os.path.realpath(start or os.getcwd())
+    try:
+        top = os.path.realpath(git_root(cwd))
+    except Unchecked:
+        return cwd
+    if cwd != top and not cwd.startswith(top.rstrip(os.sep) + os.sep):
+        return cwd
+    kit = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    wd = cwd
+    while True:
+        if wd == kit or any(os.path.isfile(os.path.join(wd, "scripts", f)) for f in ("factory-check.sh", "factory-verify.py")):
+            return wd
+        up = os.path.dirname(wd)
+        if wd == top or up == wd:
+            return top
+        wd = up
+
+
+def _excluded(rel, extra=()):
+    return any(rel == e or rel.startswith(e + b"/") for e in EXCLUDES + tuple(extra))
 
 
 def _file_digest(full, shown):
@@ -174,7 +230,22 @@ def _file_digest(full, shown):
     return h.hexdigest().encode("ascii")
 
 
-def _collect(root, prefix, depth, out):
+class _Walk:
+    """State shared across nested repositories: git folders seen, entries listed, paths excluded from the top."""
+
+    def __init__(self, extra):
+        self.seen, self.count, self.extra = set(), 0, tuple(extra)
+
+
+def _common_dir(root, where):
+    r = _git(root, ["rev-parse", "--git-common-dir"])
+    out = r.stdout.decode("utf-8", "replace").strip()
+    if r.returncode != 0 or not out:
+        raise Unchecked("could not read the repository %s: %s" % (where, _err(r)))
+    return os.path.realpath(os.path.join(root, out))
+
+
+def _collect(root, prefix, depth, out, walk):
     """Add (path, kind, meta) for every file git lists in the repo at ROOT (read-only) to OUT; recurse into nested repos."""
     where = os.fsdecode(prefix.rstrip(b"/")) or "."
     if depth > MAX_DEPTH:
@@ -184,10 +255,23 @@ def _collect(root, prefix, depth, out):
         top = r.stdout.decode("utf-8", "replace").strip()
         if r.returncode != 0 or not top or os.path.realpath(top) != os.path.realpath(root):
             raise Unchecked("could not read the nested repository %s" % where)
-    r = _git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+    common = _common_dir(root, where)
+    if common in walk.seen:
+        raise Unchecked("the nested repository %s shares its git folder with another repository here" % where)
+    walk.seen.add(common)
+    if depth:
+        # a nested repo's own info/exclude and core.excludesFile could hide its files: only .gitignore files count
+        args = ["-c", "core.excludesFile=" + os.devnull, "ls-files", "-z", "--cached", "--others",
+                "--exclude-per-directory=.gitignore"]
+    else:
+        args = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    r = _git(root, args)
     if r.returncode != 0:
         raise Unchecked("could not list the files in %s: %s" % (where, _err(r)))
     listed = r.stdout.split(b"\0")
+    walk.count += len(listed)
+    if walk.count > MAX_ENTRIES:
+        raise Unchecked("more than %d files to fingerprint" % MAX_ENTRIES)
     parents = set()
     for rel in listed:
         rel = rel.rstrip(b"/")
@@ -197,7 +281,7 @@ def _collect(root, prefix, depth, out):
     seen = set()
     for rel in listed:
         rel = rel.rstrip(b"/")
-        if not rel or rel in seen or _excluded(rel):
+        if not rel or rel in seen or _excluded(rel) or (not depth and _excluded(rel, walk.extra)):
             continue
         seen.add(rel)
         path = prefix + rel
@@ -218,11 +302,13 @@ def _collect(root, prefix, depth, out):
                 raise Unchecked("could not read the link %s (%s)" % (shown, ex.strerror or ex))
             out.append((path, b"link", hashlib.sha256(target).hexdigest().encode("ascii")))
         elif stat.S_ISREG(mode):
+            if st.st_size > MAX_FILE:
+                raise Unchecked("%s is larger than %d MiB" % (shown, MAX_FILE // (1024 * 1024)))
             out.append((path, b"file", (b"x:" if mode & stat.S_IXUSR else b"-:") + _file_digest(full, shown)))
         elif stat.S_ISDIR(mode):
             if os.path.lexists(os.path.join(full, ".git")):
                 out.append((path, b"repo", b""))
-                _collect(full, path + b"/", depth + 1, out)
+                _collect(full, path + b"/", depth + 1, out, walk)
                 continue
             try:
                 empty = not os.listdir(full)
@@ -236,12 +322,18 @@ def _collect(root, prefix, depth, out):
             out.append((path, b"special", b""))
 
 
-def fingerprint(root):
-    """sha256 over every tracked, staged and untracked-not-ignored file's path, kind, exec bit and raw bytes on disk.
-
-    Never writes the index and runs no git filter; .factory/receipts/ and .factory/runs/ are left out."""
+def fingerprint(gitroot, project=None):
+    """sha256 over every tracked, staged and untracked-not-ignored file's path, kind, exec bit and raw bytes on disk
+    in the repo at GITROOT. Never writes the index and runs no git filter; .factory/receipts/ and .factory/runs/ (at
+    the top and in PROJECT, the project root) are left out."""
+    extra = []
+    if project:
+        rel = os.path.relpath(os.path.realpath(project), os.path.realpath(gitroot))
+        if rel != "." and not rel.startswith(".."):
+            pre = os.fsencode(rel.replace(os.sep, "/"))
+            extra = [pre + b"/" + e for e in EXCLUDES]
     entries = []
-    _collect(root, b"", 0, entries)
+    _collect(gitroot, b"", 0, entries, _Walk(extra))
     h = hashlib.sha256()
     for path, kind, meta in sorted(entries):
         h.update(path + b"\0" + kind + b"\0" + meta + b"\n")
@@ -345,8 +437,9 @@ def cmd_receipt_record(name, root_arg, command):
         print("factory-verify: give the command after --", file=sys.stderr)
         return 2
     try:
-        root = git_root(root_arg or os.getcwd())
-        before = fingerprint(root)
+        root = os.path.abspath(root_arg) if root_arg else project_root()
+        gtop = git_root(root)
+        before = fingerprint(gtop, root)
         d = _receipts_dir(root, True)
     except (Unchecked, OSError) as ex:
         say("unchecked %s: %s (the command was not run)" % (name, ex), sys.stderr)
@@ -376,7 +469,7 @@ def cmd_receipt_record(name, root_arg, command):
         if code < 0:
             code = 128 - code
     try:
-        after = fingerprint(root)
+        after = fingerprint(gtop, root)
     except Unchecked:
         after = None
     rec = {
@@ -407,31 +500,41 @@ def cmd_receipt_record(name, root_arg, command):
     return code
 
 
+def _roots(root_arg):
+    """(project root, git top level); raises Unchecked outside a git repo."""
+    root = os.path.abspath(root_arg) if root_arg else project_root()
+    return root, git_root(root)
+
+
 def cmd_receipt_check(names, root_arg, expect=None):
+    """Exit 1 if any receipt is failed, stale, none or fails --expect-cmd; else 2 if any is unchecked; else 0."""
     try:
-        root = git_root(root_arg or os.getcwd())
+        root, gtop = _roots(root_arg)
     except Unchecked as ex:
         for n in names:
             say("unchecked %s: %s" % (n, ex))
         return 2
     say("root: %s" % root)
+    if os.path.realpath(gtop) != os.path.realpath(root):
+        say("git: %s" % gtop)
     try:
-        tree = fingerprint(root)
+        tree = fingerprint(gtop, root)
     except Unchecked as ex:
-        for n in names:
-            say("unchecked %s: could not fingerprint the working tree: %s" % (n, ex))
-        return 2
-    ok = True
+        tree, why = None, str(ex)
+    anyfail = anyunch = False
     for n in names:
         st, line, rc = receipt_status(root, n, tree, expect)
+        if tree is None and st == "unchecked" and rc is not None:
+            line = "unchecked %s: could not fingerprint the working tree: %s" % (n, why)
         say(_with_cmd(line, st, rc))
-        ok = ok and st == "pass"
-    return 0 if ok else 1
+        anyfail = anyfail or st not in ("pass", "unchecked")
+        anyunch = anyunch or st == "unchecked"
+    return 1 if anyfail else 2 if anyunch else 0
 
 
 def cmd_receipt_list(root_arg):
     try:
-        root = git_root(root_arg or os.getcwd())
+        root, gtop = _roots(root_arg)
         d = _receipts_dir(root, False)
     except Unchecked as ex:
         say("unchecked: %s" % ex)
@@ -442,7 +545,7 @@ def cmd_receipt_list(root_arg):
         print("no receipts")
         return 0
     try:
-        tree = fingerprint(root)
+        tree = fingerprint(gtop, root)
     except Unchecked:
         tree = None
     for n in names:
@@ -502,6 +605,135 @@ def scan(text):
     return lines
 
 
+def _inline_bad(s):
+    """The first raw-HTML tag or character reference outside code spans on one line, as text, else None.
+
+    Reads left to right like CommonMark: a backslash escapes the next character, a run of backticks opens a code span
+    only when a run of the same length closes it on this line, and whichever starts first wins."""
+    i, n = 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "`":
+            j = i
+            while j < n and s[j] == "`":
+                j += 1
+            k, end = j, -1
+            while k < n:
+                if s[k] == "`":
+                    m = k
+                    while m < n and s[m] == "`":
+                        m += 1
+                    if m - k == j - i:
+                        end = m
+                        break
+                    k = m
+                else:
+                    k += 1
+            i = end if end >= 0 else j
+            continue
+        if c == "<" and i + 1 < n and (s[i + 1].isalpha() or s[i + 1] in "/!?") and not s.startswith("<!--", i):
+            m = AUTOLINK_RE.match(s, i)
+            if m:
+                i = m.end()
+                continue
+            return "raw HTML %r" % s[i:i + 20]
+        if c == "&":
+            m = ENTITY_RE.match(s, i)
+            if m and not AT_LOOKALIKE_RE.fullmatch(m.group(0)):
+                return "the character reference %s" % m.group(0)
+        i += 1
+    return None
+
+
+def grammar(text):
+    """Reasons a plan uses a construct it has no need for and that a renderer and this checker may read differently:
+    raw HTML, an HTML comment that is not whole lines, a link reference definition, a setext heading underline, a
+    character reference or look-alike for @, or a tagged heading that is not a scenario heading (checked elsewhere)."""
+    out, fence, comment, prev_para, bracket = [], None, None, False, None
+    for no, raw in enumerate(text.split("\n"), 1):
+        if len(out) >= 20:
+            out.append("more problems not shown")
+            break
+        if AT_LOOKALIKE_RE.search(raw):
+            out.append("line %d: a character reference or look-alike for '@' (write a plain @, or leave it out)" % no)
+        if fence is not None:
+            m = FENCE_CLOSE_RE.match(raw)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1]:
+                fence = None
+            prev_para = False
+            continue
+        if comment is not None:
+            k = raw.find("-->")
+            if k < 0:
+                if "<!--" in raw:
+                    out.append("line %d: '<!--' inside an HTML comment" % no)
+            else:
+                comment = None
+                if raw.rstrip(" \t") != raw[:k + 3] or "<!--" in raw:
+                    out.append("line %d: an HTML comment must end its line ('-->' last, nothing after it)" % no)
+            prev_para = False
+            continue
+        stripped = raw.strip(" \t")
+        if not stripped:
+            prev_para, bracket = False, None
+            continue
+        m = FENCE_OPEN_RE.match(raw)
+        if m and not (m.group(2)[0] == "`" and "`" in m.group(3)):
+            fence, prev_para, bracket = (m.group(2)[0], len(m.group(2))), False, None
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if raw.startswith("<!--", indent) and indent <= 3:
+            k0, k = raw.find("-->", indent + 2), raw.find("-->", indent + 4)
+            if 0 <= k0 < indent + 4:
+                out.append("line %d: '<!-->' or '<!--->' (renderers disagree on where it ends); write '<!-- text -->'" % no)
+            elif "<!--" in raw[indent + 4:]:
+                out.append("line %d: two HTML comments on one line" % no)
+            elif k < 0:
+                comment = no
+            elif raw.rstrip(" \t") != raw[:k + 3]:
+                out.append("line %d: text after an HTML comment on the same line (a comment must be whole lines)" % no)
+            prev_para = False
+            continue
+        if "<!--" in raw or "-->" in raw:
+            out.append("line %d: '<!--' or '-->' that is not part of a whole-line HTML comment" % no)
+        if SETEXT_RE.match(raw) and prev_para:
+            out.append("line %d: a line of only '-' or '=' right under text turns that text into a heading; "
+                       "leave a blank line before a rule, and write headings with #" % no)
+        if LINKDEF_RE.match(raw):
+            out.append("line %d: a link reference definition (it renders nothing); write the link inline" % no)
+        elif bracket is not None and "]:" in raw:
+            out.append("line %d: a link reference definition (it renders nothing); write the link inline" % bracket)
+        if OPEN_BRACKET_RE.match(raw):
+            bracket = no
+        bad = _inline_bad(raw)
+        if bad:
+            out.append("line %d: %s; a plan holds no raw HTML or character references (put code in backticks)" % (no, bad))
+        prev_para = not (_atx(raw) or SETEXT_RE.match(raw))
+    if comment is not None:
+        out.append("an HTML comment opened on line %d never closes" % comment)
+    return out
+
+
+def opts_in(text):
+    """True when a file under docs/plans/ is a factory plan: it has a Scenarios heading in any form a reader may see as
+    one (ATX at any level, in a list or quote, an HTML heading or a setext heading), or a heading-like line with an
+    evidence tag. A `# Plan:` title alone does not opt in."""
+    prev = ""
+    for raw in text.split("\n"):
+        f = _fold(raw)
+        if any(rx.match(f) for rx in SCEN_HEAD_RES):
+            return True
+        if SETEXT_RE.match(f) and re.match(r"[ \t>]*scenarios[ \t]*\Z", prev):
+            return True
+        if HEADINGISH_RE.match(raw) and TAG_TOKEN_RE.search(raw):
+            return True
+        prev = f
+    return False
+
+
 def _atx(head):
     m = ATX_RE.match(head)
     if not m:
@@ -539,10 +771,6 @@ def parse_plan(text):
             secs[cur].append(ln)
     return {"lines": lines, "secs": secs, "counts": counts, "first_h1": first_h1, "statuses": statuses,
             "scen_heads": scen_heads}
-
-
-def is_factory_plan(p):
-    return bool((p["first_h1"] or "").lower().startswith("plan:") or p["counts"].get("scenarios"))
 
 
 def _glossary(lines, fails):
@@ -630,22 +858,22 @@ def _check_test(root, arg):
 
 
 class Receipts:
-    """Takes the git fingerprint once, on the first @receipt a built or shipped plan names (with --receipts)."""
+    """Takes the git fingerprint once, on the first @receipt a built or shipped plan names (with --receipts).
+    ROOT is the project root: the receipts folder is ROOT/.factory/receipts; the fingerprint covers ROOT's git repo."""
 
     def __init__(self, root):
-        self.root, self.tree, self.gitroot, self.err = root, None, None, None
+        self.root, self.tree, self.err = root, None, None
 
     def status(self, name):
         if self.tree is None and self.err is None:
             try:
-                self.gitroot = git_root(self.root)
-                self.tree = fingerprint(self.gitroot)
+                self.tree = fingerprint(git_root(self.root), self.root)
             except Unchecked as ex:
                 self.err = str(ex)
         if self.err:
-            return "unchecked", "unchecked %s: %s" % (name, self.err)
-        st, line, rc = receipt_status(self.gitroot, name, self.tree)
-        return st, _with_cmd(line, st, rc)
+            return "unchecked", "unchecked %s: %s" % (name, self.err), None
+        st, line, rc = receipt_status(self.root, name, self.tree)
+        return st, _with_cmd(line, st, rc), rc
 
 
 def read_plan(path):
@@ -669,7 +897,7 @@ def read_plan(path):
 
 def check_plan(p, root, receipts, check_receipts):
     """('pass'|'fail'|'unchecked', [reasons], [notes]) for a parsed plan."""
-    fails, unchecked, notes = [], [], []
+    fails, unchecked, notes = list(p.get("grammar", [])), [], []
     status = None
     if not p["statuses"]:
         fails.append("no 'Status:' line")
@@ -680,16 +908,18 @@ def check_plan(p, root, receipts, check_receipts):
         if status not in STATUSES:
             fails.append("Status %r is not one of %s" % (status, ", ".join(STATUSES)))
     known = set(id(s) for s in p["statuses"])
+    gloss = set(id(ln) for ln in p["secs"].get("glossary", []) if any(rx.match(ln.vis) for rx in GLOSS_RES))
     for ln in p["lines"]:
-        if id(ln) not in known and STATUS_ANY_RE.match(ln.raw):
-            fails.append("line %d reads like another 'Status:' line (in a code block, comment, list, quote or heading); keep exactly one" % ln.no)
+        if id(ln) not in known and id(ln) not in gloss and STATUS_ANY_RE.match(_fold(ln.raw)):
+            fails.append("line %d reads like another Status line (only one line of the exact form 'Status: VALUE' may "
+                         "name it, not in a code block, comment, list, quote, heading or emphasis); keep exactly one" % ln.no)
     for h in REQUIRED:
         n = p["counts"].get(h.lower(), 0)
         if n == 0:
             fails.append("missing heading '## %s'" % h)
         elif n > 1:
             fails.append("heading '## %s' appears %d times; keep exactly one" % (h, n))
-    # every line that could render as a ###-or-deeper heading and carries a tag must be a scenario heading
+    # every line that could render as a heading (any level) and carries a tag must be a scenario heading
     scen_ok = set(id(ln) for ln, level, _ in p["scen_heads"] if level == 3)
     for ln in p["lines"]:
         if id(ln) in scen_ok or not HEADINGISH_RE.match(ln.raw):
@@ -736,9 +966,11 @@ def check_plan(p, root, receipts, check_receipts):
                     if not notes:
                         notes.append("receipts not checked (use --receipts)")
                 else:
-                    st, line = receipts.status(name)
+                    st, line, rc = receipts.status(name)
                     if st != "pass":
                         (unchecked if st == "unchecked" else fails).append("%s: receipt %s" % (label, line))
+                    else:
+                        notes.append("receipt %s ok  cmd: %s" % (name, cmd_text(rc)))
     if p["counts"].get("scenarios") and nscen == 0:
         fails.append("no scenarios ('### ' headings under '## Scenarios')")
     scen = p["secs"].get("scenarios", [])
@@ -762,27 +994,37 @@ def check_plan(p, root, receipts, check_receipts):
     return "pass", [], notes
 
 
+PLAN_SUFFIXES = (".md", ".markdown")
+
+
 def _walk_plans(root):
+    """(plan files, None) under ROOT/docs/plans (sub-folders and hidden files included, .md and .markdown in any case),
+    or (None, path) when docs, docs/plans or anything under it is a symlink: nothing outside the repo is read."""
+    base = os.path.join(root, "docs", "plans")
+    for p in (os.path.join(root, "docs"), base):
+        if os.path.islink(p):
+            return None, p
     found = []
-    for d, dirs, files in os.walk(os.path.join(root, "docs", "plans")):
+    for d, dirs, files in os.walk(base):
         dirs.sort()
-        found.extend(os.path.join(d, f) for f in files if f.endswith(".md"))
-    return sorted(found)
+        for x in sorted(dirs) + sorted(files):
+            if os.path.islink(os.path.join(d, x)):
+                return None, os.path.join(d, x)
+        found.extend(os.path.join(d, f) for f in files if f.lower().endswith(PLAN_SUFFIXES))
+    return sorted(found), None
 
 
 def cmd_plan_check(files, root_arg, check_receipts=False):
-    if root_arg:
-        root = os.path.abspath(root_arg)
-    else:
-        try:
-            root = git_root(os.getcwd())
-        except Unchecked:
-            root = os.getcwd()
+    root = os.path.abspath(root_arg) if root_arg else project_root()
     explicit = bool(files)
     if explicit:
         shown = list(files)
     else:
-        files = _walk_plans(root)
+        files, link = _walk_plans(root)
+        if files is None:
+            say("fail docs/plans: %s is a symlink; plans are read only from real folders inside the project"
+                % os.path.relpath(link, root))
+            return 1
         if not files:
             print("no plans")
             return 0
@@ -795,22 +1037,25 @@ def cmd_plan_check(files, root_arg, check_receipts=False):
             say("unchecked %s: %s" % (s, why))
             anyunch = True
             continue
+        if not explicit and not opts_in(text):
+            say("skip %s: not a factory plan" % s)
+            continue
+        gram = grammar(text)
         try:
             p = parse_plan(text)
         except ValueError as ex:
-            say("fail %s: %s" % (s, ex))
+            for w in gram or [str(ex)]:
+                say("fail %s: %s" % (s, w))
             anyfail = True
             continue
-        if not explicit and not is_factory_plan(p):
-            say("skip %s: not a factory plan" % s)
-            continue
+        p["grammar"] = gram
         st, why, notes = check_plan(p, root, receipts, check_receipts)
         if st == "pass":
             say("pass %s" % s)
         for w in why:
             say("%s %s: %s" % (st, s, w))
         for n in notes:
-            say("note %s: %s" % (s, n))
+            say("%s %s: %s" % ("pass" if st == "pass" and n.startswith("receipt ") else "note", s, n))
         anyfail = anyfail or st == "fail"
         anyunch = anyunch or st == "unchecked"
     return 1 if anyfail else 2 if anyunch else 0
@@ -826,20 +1071,25 @@ def main(argv):
     ap = argparse.ArgumentParser(prog="factory-verify.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
     pc = sub.add_parser("plan-check", help="check plan files (default: the factory plans under docs/plans/)")
-    pc.add_argument("--root", help="repo root (default: the git top level, else the current folder)")
+    pc.add_argument("--root", help="project root: @test paths, docs/plans/ and .factory/receipts/ are read from it (default: found as "
+                                   "scripts/factory-check.sh finds it, see above)")
     pc.add_argument("--receipts", action="store_true", help="also check the @receipt tags of built and shipped plans")
     pc.add_argument("plans", nargs="*", metavar="PLAN.md")
     rp = sub.add_parser("receipt", help="record, check or list evidence receipts in .factory/receipts/")
     rs = rp.add_subparsers(dest="rcmd")
-    rr = rs.add_parser("record", help="run CMD (after --, no shell) in the repo root and record a receipt")
+    root_help = "project root: CMD runs here and receipts live in its .factory/receipts/ (default: found as scripts/factory-check.sh finds it)"
+    rr = rs.add_parser("record", help="run CMD (after --, no shell) in the project root and record a receipt")
     rr.add_argument("--name", required=True)
-    rr.add_argument("--root", help="a folder in the git repo (default: the current folder)")
-    rc = rs.add_parser("check", help="check receipts against the current files")
-    rc.add_argument("--root", help="a folder in the git repo (default: the current folder)")
+    rr.add_argument("--root", help=root_help)
+    rc = rs.add_parser("check", help="check receipts against the current files",
+                       description="Exit 0 when every receipt passes; 1 if any is failed, stale, none or fails --expect-cmd; "
+                                   "else 2 if any is unchecked (also outside a git repository, or when the tree cannot be "
+                                   "fingerprinted). Unchecked is never a pass.")
+    rc.add_argument("--root", help=root_help)
     rc.add_argument("--expect-cmd", metavar="CMD", help="fail unless the recorded command, shell-joined, is CMD")
     rc.add_argument("names", nargs="+", metavar="NAME")
     rl = rs.add_parser("list", help="list receipts: name, exit, status, command")
-    rl.add_argument("--root", help="a folder in the git repo (default: the current folder)")
+    rl.add_argument("--root", help=root_help)
     a = ap.parse_args(argv)
     if command is not None and not (a.cmd == "receipt" and a.rcmd == "record"):
         ap.error("'--' is only for receipt record")

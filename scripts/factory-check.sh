@@ -22,7 +22,7 @@
 #                    REF must resolve to one commit (an ambiguous tag/remote/branch name is rejected); the caller names it (trusted base such as
 #                    origin/main); nothing in the project can switch this on. --changed is re-run with the resolved base SHA.
 #   --install-hook   write .git/hooks/pre-commit that runs `--staged --quick` (never overwrites an existing hook)
-# Plans step: when any *.md is under docs/plans/, runs `scripts/factory-verify.py plan-check` (shape and evidence tags of factory plans; other files are skipped); a fail or unchecked fails the gate, a missing script is UNVERIFIED and fails it; it is not a code check for --require-checks.
+# Plans step: when any *.md or *.markdown (any case) is under docs/plans/, runs `scripts/factory-verify.py plan-check` (shape and evidence tags of factory plans, files with a Scenarios heading; others are skipped); a fail or unchecked fails the gate, so does a symlink in or as docs/plans, a missing script is UNVERIFIED and fails it; it is not a code check for --require-checks.
 # --changed and --staged scope only the panic scan; fmt and clippy always cover the whole workspace (use --quick to skip clippy).
 #   In CI, --changed needs history back to the base (fetch-depth: 0); on pushes to main use --changed HEAD^.
 # Checks (stack-aware): for Rust, production panics (same scanner the agent hooks use; markers need a reason), `cargo fmt
@@ -56,7 +56,8 @@ done
 command -v jq >/dev/null || { echo "factory-check: jq is required" >&2; exit 1; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Run from the project root: from a subdirectory (or via a relative script path) nothing would be detected and the gate would be a false green.
-# Walk up from here to the git toplevel and stop at the first directory that is the kit's parent or holds scripts/factory-check.sh (a project with its
+# Walk up from here to the git toplevel and stop at the first directory that is the kit's parent or holds scripts/factory-check.sh or
+# scripts/factory-verify.py (factory-verify.py picks its project root the same way; a project with its
 # own copy of the kit is its own root); none found: the toplevel. If that directory has no Cargo.toml but one nearer to the start does (the kit sits above
 # a Rust project, as in examples/*), that Cargo.toml's directory is the root so the Rust gate still runs.
 herep=$(cd "$here/.." && pwd -P)
@@ -67,7 +68,7 @@ if [ "$nowalk" = 0 ] && gtop=$(git rev-parse --show-toplevel 2>/dev/null) && [ -
   case "$wd/" in "$gtop"/*) walk=1;; *) walk=0;; esac
   if [ "$walk" = 1 ]; then
     while :; do
-      if [ "$wd" = "$herep" ] || [ -f "$wd/scripts/factory-check.sh" ]; then stop=$wd; break; fi
+      if [ "$wd" = "$herep" ] || [ -f "$wd/scripts/factory-check.sh" ] || [ -f "$wd/scripts/factory-verify.py" ]; then stop=$wd; break; fi
       [ "$wd" != "$gtop" ] && [ "$wd" != / ] && [ -n "$wd" ] || break
       wd=${wd%/*}
     done
@@ -225,13 +226,21 @@ if [ -f scripts/factory-memory.py ] && [ -d .factory/memory ] && want project-me
   echo "== project memory"
   if command -v python3 >/dev/null; then python3 -I scripts/factory-memory.py check >&2 || mark project-memory; else echo "FAIL: python3 missing, lessons were not checked" >&2; mark project-memory; fi
 fi
-# plan files (any *.md under docs/plans/, sub-folders and hidden files included; plan-check skips files that are not
-# factory plans): shape and evidence tags, not @receipt (receipts are local, and this gate records the check receipt).
+# plan files (any *.md or *.markdown under docs/plans/, sub-folders and hidden files included; plan-check skips files
+# with no Scenarios heading): shape and evidence tags, not @receipt (receipts are local, and this gate records the check receipt).
 # Unchecked (exit 2) fails the gate like a fail. Not a code check, so it does not count toward --require-checks.
-hasplans=0; [ -d docs/plans ] && [ -n "$(find docs/plans/ -name '*.md' -print 2>/dev/null | head -n 1)" ] && hasplans=1
+# Plan files are *.md or *.markdown in any case; nothing outside the repo is followed, so a symlinked docs, docs/plans
+# or anything under it fails the step instead of being read.
+hasplans=0; planlink=""
+if [ -L docs ] || [ -L docs/plans ]; then planlink=1; hasplans=1
+elif [ -d docs/plans ]; then
+  [ -n "$(find docs/plans -type l -print 2>/dev/null | head -n 1)" ] && { planlink=1; hasplans=1; }
+  [ -n "$(find docs/plans \( -iname '*.md' -o -iname '*.markdown' \) -print 2>/dev/null | head -n 1)" ] && hasplans=1
+fi
 if [ "$hasplans" = 1 ] && want plans; then
   echo "== plans"
-  if [ ! -f scripts/factory-verify.py ]; then echo "plans: UNVERIFIED (scripts/factory-verify.py missing)" >&2; mark plans
+  if [ -n "$planlink" ]; then echo "plans: docs/plans contains a symlink (plans are read only from real folders inside the project)" >&2; mark plans
+  elif [ ! -f scripts/factory-verify.py ]; then echo "plans: UNVERIFIED (scripts/factory-verify.py missing)" >&2; mark plans
   elif command -v python3 >/dev/null; then python3 -I scripts/factory-verify.py plan-check --root . >&2 || mark plans
   else echo "plans: UNVERIFIED (python3 missing, plans were not checked)" >&2; mark plans; fi
 fi

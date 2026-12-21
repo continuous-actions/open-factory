@@ -76,8 +76,8 @@ Lint checks a skill's shape; `rules` checks that load-bearing sentences are stil
 
 | Behaviour | Result |
 |---|---|
-| Pattern (Python regex, case-insensitive, `^`/`$` match lines) found in the rule's `file` (default `SKILL.md`) under `.agents/skills/<skill>/`; `.claude/skills/<skill>/` is used when there is no `.agents` copy. HTML comments are removed first. A match after folding runs of whitespace into one space also counts, so re-wrapping a line keeps it passing | `ok <id>` |
-| Pattern not found (deleted, moved to another file, or only inside an HTML comment) | `FAIL <id>: pattern not found in <skill>/<file> (<why>)` |
+| Pattern (Python regex, case-insensitive, `^`/`$` match lines) found in the rule's `file` (default `SKILL.md`) under `.agents/skills/<skill>/`; `.claude/skills/<skill>/` is used when there is no `.agents` copy. HTML comments, fenced code blocks (``` or ~~~, at any indentation; an unclosed one runs to the end) and link reference definitions with their titles are removed first, since none of them renders as a rule. A match after folding runs of whitespace into one space also counts, so re-wrapping a line keeps it passing | `ok <id>` |
+| Pattern not found (deleted, moved to another file, or only inside an HTML comment, a code fence or a link reference definition) | `FAIL <id>: pattern not found in <skill>/<file> (<why>)` |
 | `file` is not a bare `.md` name (a path, `..`, a leading dot, another extension) | `FAIL <id>: file must be a plain .md file name ...`; nothing is read |
 | `file` names a file the skill does not have | `FAIL <id>: <skill> has no file <file>` |
 | Pattern still running after 3 seconds (catastrophic backtracking, such as `(\w+\s?)+$X`); each pattern runs in a child `python3 -I` that is killed at the limit | `FAIL <id>: pattern did not finish within 3s ...` |

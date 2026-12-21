@@ -9,7 +9,8 @@ Usage: python3 -I scripts/factory-skills.py lint|propose|report [--skills DIR] [
   report   one line per skill (sizes, manual-only flag, lint counts) plus totals; exit 0.
   rules    rule-presence check: each rule in FILE (default <root>/.factory/skill-rules.json) names a skill, an
            optional file in its folder (default SKILL.md) and a regex that must still match that file with HTML
-           comments removed; each pattern runs in a child process with a time limit; exit 1 on any FAIL.
+           comments, fenced code blocks and link reference definitions removed (they do not render as rules);
+           each pattern runs in a child process with a time limit; exit 1 on any FAIL.
 
 --root defaults to $FACTORY_MEMORY_ROOT, else the current directory. Exit 2 means a usage or environment
 problem (missing skills directory, unreadable lesson store). Standard library only, Python 3.9+.
@@ -631,6 +632,8 @@ def cmd_propose(a):
 MAX_RULES_FILE = 1024 * 1024
 RULE_FILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\.md\Z")
 COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+RULE_FENCE_RE = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)\Z")
+REFDEF_RE = re.compile(r" {0,3}\[[^\]]+\]:(.*)\Z")
 RULE_TIMEOUT = 3.0  # seconds per pattern; a pattern that backtracks past this fails instead of hanging the run
 # Runs in a child `python3 -I` so a catastrophically backtracking pattern can be killed (re cannot be interrupted).
 MATCH_CHILD = (
@@ -655,8 +658,66 @@ def skill_dir(root, skill):
     return None
 
 
+def rendered_text(text):
+    """Drop what does not render as a rule: HTML comments, fenced code blocks and link reference definitions.
+
+    Deliberately simple and on the side of dropping too much: a fence opens at any indentation (``` or ~~~, 3 or
+    more; a backtick fence's info has no backtick), closes on the same character at least as long, and an unclosed
+    one runs to the end. A link reference definition is a line `[label]: ...` (0-3 spaces); when its title opens
+    with ", ' or ( and does not close on that line (or opens on the next line), the lines up to the closing
+    character or a blank line go too. Erring this way makes a rule fail, not pass."""
+    out, fence, close, pending = [], None, None, None
+
+    def title_closer(t):
+        """The character that still has to close a title starting t, or None if t is no open title."""
+        if t[:1] not in ("\"", "'", "("):
+            return None
+        c = ")" if t[0] == "(" else t[0]
+        return None if c in t[1:] else c
+
+    def after_dest(rest):
+        """Given the text after `]:`, return the new (pending, close) state."""
+        dest = re.match(r"<[^>]*>|\S+", rest)
+        if not dest:
+            return "dest", None
+        title = rest[dest.end():].strip()
+        return ("title", None) if not title else (None, title_closer(title))
+
+    for ln in COMMENT_RE.sub("", text).split("\n"):
+        s = ln.strip()
+        if close:
+            if not s or close in ln:
+                close = None
+            continue
+        if pending == "dest":
+            pending = None
+            if s:
+                pending, close = after_dest(s)
+                continue
+        elif pending == "title":
+            pending = None
+            if s[:1] in ("\"", "'", "("):
+                close = title_closer(s)
+                continue
+        if fence:
+            m = RULE_FENCE_RE.match(ln)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+                fence = None
+            continue
+        m = RULE_FENCE_RE.match(ln)
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+            continue
+        m = REFDEF_RE.match(ln)
+        if m:
+            pending, close = after_dest(m.group(1).strip())
+            continue
+        out.append(ln)
+    return "\n".join(out)
+
+
 def rule_text(d, fname):
-    """Text of one regular .md file in a skill folder with HTML comments removed (they do not render), or None if absent."""
+    """Text of one regular .md file in a skill folder as it renders (see rendered_text), or None if absent."""
     fp = os.path.join(d, fname)
     try:
         st = os.lstat(fp)
@@ -664,7 +725,7 @@ def rule_text(d, fname):
         return None
     if not stat.S_ISREG(st.st_mode):
         return None
-    return COMMENT_RE.sub("", read_text(fp))
+    return rendered_text(read_text(fp))
 
 
 def pattern_matches(pattern, text):

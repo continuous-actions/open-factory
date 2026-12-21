@@ -14,7 +14,7 @@ A "done" should point at evidence that still holds for the files as they are now
 
 For large, risky, cross-cutting or ambiguous work, the `write-plan` skill writes `docs/plans/<key>.md` between `understand-plan` and `implement-verify`. Small work keeps the plan in the reply.
 
-Plans are opt-in. With no file named, `plan-check` reads every `*.md` under `docs/plans/` (subfolders and hidden files included) and checks only factory plans: the first `#` heading starts with `Plan:`, or the file has a `## Scenarios` heading. Any other Markdown there (design notes, older free-form plans) is listed as `skip PATH: not a factory plan` and left alone, so adopting the kit does not fail on existing notes. A file named on the command line is always checked. If any Markdown is under `docs/plans/` but `scripts/factory-verify.py` (or `python3`) is missing, the gate fails the plans step as UNVERIFIED instead of skipping it. The plans step never counts as "something checked" for `factory-check.sh --require-checks`: a repo whose only check is its plans still fails that flag.
+Plans are opt-in. With no file named, `plan-check` reads every `*.md` and `*.markdown` file (any case) under `docs/plans/` (subfolders and hidden files included) and checks only factory plans: files with a Scenarios heading (in any form) or a heading-like line carrying an evidence tag. A `# Plan:` title alone does not opt a file in, so a free-form `# Plan: migrate to Postgres` note, like any other Markdown there (design notes, older plans), is listed as `skip PATH: not a factory plan` and left alone; adopting the kit does not fail on existing notes. A file named on the command line is always checked. If `docs`, `docs/plans` or anything under it is a symlink, plan-check fails and reads nothing there. If any Markdown is under `docs/plans/` but `scripts/factory-verify.py` (or `python3`) is missing, the gate fails the plans step as UNVERIFIED instead of skipping it. The plans step never counts as "something checked" for `factory-check.sh --require-checks`: a repo whose only check is its plans still fails that flag.
 
 ```
 # Plan: <title>
@@ -28,7 +28,7 @@ Status: draft            # draft | ready | built | shipped
 ## Assumptions           # optional: - TRUSTED: <what is relied on and why>
 ```
 
-Each `###` heading under `## Scenarios` carries exactly one evidence tag at its end; a tagged heading anywhere else fails the plan:
+Each `###` heading under `## Scenarios` carries exactly one evidence tag at its end; a tagged heading at any other level (`#` to `######`) or anywhere else fails the plan:
 
 | Tag | Means |
 |---|---|
@@ -37,7 +37,7 @@ Each `###` heading under `## Scenarios` carries exactly one evidence tag at its 
 | `@receipt(NAME)` | The receipt `NAME` (below) is the evidence; `plan-check --receipts` requires it to pass |
 | `@refuted(REASON)` | The scenario was shown wrong or deliberately dropped; the reason goes in the report |
 
-A plan has exactly one `Status:` line; zero or two fail, and so does a second line that reads like one anywhere (a code block, a comment, a list or a quote). HTML comments are removed before parsing, and one left open fails the plan. Code fences follow CommonMark, so a scenario cannot hide behind a line the checker reads as a fence and a renderer does not. Each of Goal, Glossary, Scenarios and Out of scope appears exactly once. Words listed under `_Avoid_` in the glossary may not appear in the scenarios, so each claim uses one defined term. A plan moves `draft` → `ready` after two independent reviewers pass it in the same round (any fix starts a new round; at most 5 rounds; a plan that could not be reviewed is reported as "not reviewed") and plan-check passes. `implement-verify` retags scenarios as evidence lands. `built` and `shipped` plans may not keep `@planned` scenarios.
+A plan has exactly one status line, written exactly `Status: <value>`; zero or two fail, and so does any other line that reads like a status label, anywhere (`**Status:** built`, `Status :`, `# Status`, or one in a code block, a comment, a list or a quote); a glossary entry `- **Status**: ...` is fine. Plans are plain Markdown, so what the checker reads is what a reader sees: a plan fails if it has raw HTML (a line or an inline tag outside code spans; autolinks such as `<https://example.com>` are fine), a comment that is not a whole line (an opener must start its line and a closer end its line), a link reference definition (`[label]: ...`), a setext heading (a line of only `-` or `=` right under text), a character reference such as `&amp;` outside code spans, or a look-alike for `@` anywhere (`&#64;`, `&#x40;`, `&commat;`, fullwidth or small `@`). HTML comments are removed before parsing, and one left open fails the plan. Code fences follow CommonMark, so a scenario cannot hide behind a line the checker reads as a fence and a renderer does not. Each of Goal, Glossary, Scenarios and Out of scope appears exactly once. Words listed under `_Avoid_` in the glossary may not appear in the scenarios, so each claim uses one defined term. A plan moves `draft` → `ready` after two independent reviewers pass it in the same round (any fix starts a new round; at most 5 rounds; a plan that could not be reviewed is reported as "not reviewed") and plan-check passes. `implement-verify` retags scenarios as evidence lands. `built` and `shipped` plans may not keep `@planned` scenarios.
 
 ```
 python3 -I scripts/factory-verify.py plan-check [PLAN.md ...]              # default: factory plans under docs/plans/
@@ -48,21 +48,24 @@ Plain `plan-check` (what the gate and CI run) checks shape and tags only; for a 
 
 1. Set `Status: built` (an edit, so it goes first).
 2. `receipt record --name check -- bash scripts/factory-check.sh` on the final files.
-3. `plan-check --receipts docs/plans/<key>.md`.
-4. `receipt check --expect-cmd "bash scripts/factory-check.sh" check`.
+3. Re-record every other receipt the plan cites, each with its own full command (`receipt list` shows it).
+4. `plan-check --receipts docs/plans/<key>.md`; each receipt line shows the command it recorded.
+5. `receipt check --expect-cmd "bash scripts/factory-check.sh" check`.
 
-Setting `built` after step 2 would make every receipt stale.
+Every receipt recorded before step 1 is stale after it, so setting `built` later, or skipping step 3, fails step 4.
 
 ## Receipts
 
-A receipt is a JSON record of one check run, kept in `.factory/receipts/NAME.json`: the command, its exit code, the tail of its output and a fingerprint of the working tree. The fingerprint is a sha256 over every file git lists as tracked, staged, or untracked and not ignored: each path, its kind, its owner-execute bit and its bytes on disk read raw (no git filters, so line-ending, clean-filter, `ident` and `fileMode` settings change nothing; a symlink counts by its target text). Submodules and untracked nested repositories are fingerprinted the same way, recursively; one that cannot be read makes the result unchecked. `.factory/receipts/` and `.factory/runs/` are left out. An edit to any covered file changes the fingerprint, so an old green run cannot be quoted for new files. Gitignored files (`.env`, build outputs, caches) are not covered: editing them leaves a receipt at `pass`. A receipt written by an older version of the script reads `stale`.
+A receipt is a JSON record of one check run, kept in `.factory/receipts/NAME.json`: the command, its exit code, the tail of its output and a fingerprint of the working tree. The fingerprint is a sha256 over every file git lists as tracked, staged, or untracked and not ignored: each path, its kind, its owner-execute bit and its bytes on disk read raw (no git filters, so line-ending, clean-filter, `ident` and `fileMode` settings change nothing; a symlink counts by its target text). Submodules and untracked nested repositories are fingerprinted the same way, recursively, honouring only their `.gitignore` files (a nested repo's own `info/exclude` and `core.excludesFile` cannot hide its files). The result is unchecked when a repository cannot be read, when a nested repository shares its git folder with the parent or another repository already read, past 200,000 listed files, or when one file is over 512 MiB. `.factory/receipts/` and `.factory/runs/` (at the git top level and in the project root) are left out. An edit to any covered file changes the fingerprint, so an old green run cannot be quoted for new files. Gitignored files (`.env`, build outputs, caches) are not covered: editing them leaves a receipt at `pass`. A receipt written by an older version of the script reads `stale`.
 
 ```
 python3 -I scripts/factory-verify.py receipt record --name check -- bash scripts/factory-check.sh
 python3 -I scripts/factory-verify.py receipt check --expect-cmd "bash scripts/factory-check.sh" check
 ```
 
-`receipt check` first prints `root: <repo>` so you can see which repository it read, then one line per name; a line for a receipt that exists ends with `  cmd: <recorded command>`. `receipt list` prints name, exit, status and command for every receipt.
+The project root is where `receipt record` runs the command, where receipts live and where `plan-check` finds `docs/plans/` and resolves `@test` paths. Without `--root` it is found the way `factory-check.sh` finds it: walking up from the current folder to the git top level, the first folder that is the kit's own parent or holds `scripts/factory-check.sh` or `scripts/factory-verify.py`; else the git top level; outside a git repository, the current folder. The git top level is used only to list the files of the fingerprint, so a kit installed in a sub-folder of a bigger repository (`mono/svc`) works from `svc` and its sub-folders, and the fingerprint still covers the whole repository.
+
+`receipt check` first prints `root: <project root>`, and `git: <git top level>` when that differs, so you can see what it read, then one line per name; a line for a receipt that exists ends with `  cmd: <recorded command>`. `receipt list` prints name, exit, status and command for every receipt.
 
 | Status | Means |
 |---|---|
@@ -73,13 +76,13 @@ python3 -I scripts/factory-verify.py receipt check --expect-cmd "bash scripts/fa
 | `unchecked` | Could not read the receipt or fingerprint the tree |
 | `fail NAME (recorded command was: ...)` | With `--expect-cmd "CMD"`: the recorded command, shell-joined, is not exactly `CMD` |
 
-`--expect-cmd` is what stops `receipt record --name check -- true` standing in for the gate. `receipt check` exits 0 only if every name is `pass`, 2 outside a git repository, else 1.
+`--expect-cmd` is what stops `receipt record --name check -- true` standing in for the gate. `receipt check` exits 0 when every name is `pass`; 1 when any is `failed`, `stale` or `none` or fails `--expect-cmd`; otherwise 2 when any is `unchecked` (also outside a git repository, or when the tree cannot be fingerprinted).
 
 ## Pass, fail, unchecked
 
 Every new check has three outcomes. Unchecked means it could not run or read its input; it is reported apart from pass and fail, exits 2, and is never counted as a pass. In reports and run records it becomes `UNVERIFIED` with the reason.
 
-`plan-check` prints one line per file: `pass PATH`, `fail PATH: reason`, `unchecked PATH: reason`, or `skip PATH: not a factory plan` for Markdown in `docs/plans/` that is not a factory plan. Skipped files are neither passes nor failures; they are listed so a plan that lost its `# Plan:` heading is visible. Exit 0 when every checked plan passes, 1 on any fail, 2 on unchecked with no fail.
+`plan-check` prints one line per file: `pass PATH`, `fail PATH: reason`, `unchecked PATH: reason`, or `skip PATH: not a factory plan` for Markdown in `docs/plans/` that is not a factory plan. Skipped files are neither passes nor failures; they are listed so a plan that lost its Scenarios heading is visible. Exit 0 when every checked plan passes, 1 on any fail, 2 on unchecked with no fail.
 
 ## Attack-verify and the cheat catalogue
 
@@ -95,15 +98,18 @@ Some skill sentences are load-bearing: "unchecked is never a pass", "Self-merge 
 python3 -I scripts/factory-skills.py rules [--file FILE] [--root DIR]
 ```
 
-`FILE` (default `.factory/skill-rules.json`) is `{"rules": [{"id", "skill", "file", "pattern", "why"}]}`. Each pattern is a Python regex searched, case-insensitively and per line (`^`/`$`), in one file of the skill under `.agents/skills/<skill>/` (falling back to `.claude/skills/<skill>/`): `file`, default `SKILL.md`, may name another `.md` file in that folder by bare name (no path). HTML comments are removed first, since they do not render. Each pattern runs in a child process with a 3-second limit, so a pattern that backtracks catastrophically fails instead of hanging CI. Rewording a rule so the pattern still matches keeps it passing; deleting it, moving it to another file or hiding it in a comment fails. Anchor patterns to whole sentences (sentence start, closing full stop) so a qualifier tacked on ("off by default only for forks") breaks the match. The kit's own list is `tests/skills/must-keep.json`, checked by `tests/skills/run.sh`. Add a rule to your project's `.factory/skill-rules.json` when you change a skill and want a sentence kept. Details: [skills lifecycle](skills-lifecycle.md#rule-presence-check).
+`FILE` (default `.factory/skill-rules.json`) is `{"rules": [{"id", "skill", "file", "pattern", "why"}]}`. Each pattern is a Python regex searched, case-insensitively and per line (`^`/`$`), in one file of the skill under `.agents/skills/<skill>/` (falling back to `.claude/skills/<skill>/`): `file`, default `SKILL.md`, may name another `.md` file in that folder by bare name (no path). HTML comments, fenced code blocks and link reference definitions (with their titles) are removed first, since none of them renders as a rule. Each pattern runs in a child process with a 3-second limit, so a pattern that backtracks catastrophically fails instead of hanging CI. Rewording a rule so the pattern still matches keeps it passing; deleting it, moving it to another file or hiding it in a comment, a code fence or a link reference definition fails. Anchor patterns to whole sentences (sentence start, closing full stop) so a qualifier tacked on ("off by default only for forks") breaks the match. The kit's own list is `tests/skills/must-keep.json`, checked by `tests/skills/run.sh`. Add a rule to your project's `.factory/skill-rules.json` when you change a skill and want a sentence kept. Details: [skills lifecycle](skills-lifecycle.md#rule-presence-check).
 
 ## Limits
 
 - Receipts are not tamper-proof. They are plain JSON in a gitignored folder; anyone who can write files can write a passing one. They guard against quoting a stale or partial run by mistake, not against forgery. CI reruns the checks itself.
 - A `@test(PATH::NAME)` tag is satisfied when `NAME` appears with identifier boundaries anywhere in `PATH`, even if only in a comment or a string. plan-check shows that the name is there, not that a test by that name runs; reviewers and attackers check that.
-- Gitignored files are outside the fingerprint (see Receipts).
+- Gitignored files are outside the fingerprint (see Receipts), and so are run records in `.factory/runs/`: editing one does not make a receipt stale.
+- A `@receipt(NAME)` other than `check` proves only that the recorded command passed on the current files, not that it is the right command: `receipt record --name payments -- true` satisfies `@receipt(payments)`. `plan-check --receipts` prints each receipt's command so a reviewer can read it, and `receipt check --expect-cmd` pins one.
+- A tree of more than 200,000 files, or one with a file over 512 MiB, cannot get a passing receipt: the result is unchecked.
+- The plan grammar is an allowlist of plain Markdown, not a full CommonMark parser. It refuses the constructs known to render differently from what the checker reads; reviewers still read the rendered plan.
 - Plan files and receipts are hand-written or tool-written text and JSON with no signature; a well-formed file proves only its shape.
-- Rule-presence tests catch a deleted or moved sentence and some inversions, not every rewording that changes the meaning while keeping the words.
+- Rule-presence tests catch a deleted or moved sentence and some inversions, not every rewording that changes the meaning while keeping the words (a following sentence that undoes the rule still passes). Indented code blocks are not removed before matching, only fences, comments and link reference definitions.
 
 ## Not done yet
 

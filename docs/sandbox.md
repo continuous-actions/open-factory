@@ -4,7 +4,7 @@ The secret guard and the other hooks are regex guardrails for honest mistakes. T
 
 ```
 scripts/factory-sandbox.sh [--engine auto|docker|bwrap] [--net none|default] [--env NAME]...
-                           [--guards ro|rw] [--image IMAGE] [--project DIR] [--bin DIR]... [--no-mask-secrets] [--mask GLOB]... [--minimal-root] [--git-readonly]
+                           [--guards ro|rw] [--image IMAGE] [--project DIR] [--bin DIR]... [--ro DIR]... [--no-mask-secrets] [--mask GLOB]... [--minimal-root] [--git-readonly]
                            [--dry-run] -- CMD [ARG...]
 
 scripts/factory-sandbox.sh --net default --env ANTHROPIC_API_KEY -- claude
@@ -37,7 +37,7 @@ The script refuses to use `/`, your home directory, or any directory that contai
 
 ## Recommended: `--minimal-root` (bwrap)
 
-By default bwrap binds the whole host root read-only (`--ro-bind / /`), so everything on the host that is not under a hidden home or `/run` stays **readable** to the agent: `/mnt`, `/media`, `/srv`, `/var`, most of `/etc`, other users' world-readable files. `--minimal-root` replaces that bind with only what a command needs to run: `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64` (bound, or recreated as symlinks when the host uses merged `/usr`), these `/etc` entries when present (`resolv.conf ssl ca-certificates passwd group hosts nsswitch.conf alternatives ld.so.cache ld.so.conf ld.so.conf.d localtime`). `/opt` is **not** exposed (its listing shows which tools the host has installed); a toolchain under `/opt` is added with `--bin /opt/tool/bin`, which binds only that directory. Toolchains installed elsewhere (`/usr/local` is inside `/usr`; `~/.cargo`, `~/.nvm` are in the hidden home) need `--bin DIR`. The default is unchanged to avoid breaking existing setups, but prefer `--minimal-root` for anything you do not fully trust. bwrap only: with Docker the container already sees only its image and the project, and the option is refused. `--dry-run` asserts the exact argument list (`tests/sandbox/run.sh`). A live `--minimal-root -- sh -c ...` smoke test passed with bubblewrap 0.9.0 in the test container; other engines and hosts are UNVERIFIED.
+By default bwrap binds the whole host root read-only (`--ro-bind / /`), so everything on the host that is not under a hidden home or `/run` stays **readable** to the agent: `/mnt`, `/media`, `/srv`, `/var`, most of `/etc`, other users' world-readable files. `--minimal-root` replaces that bind with only what a command needs to run: `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64` (bound, or recreated as symlinks when the host uses merged `/usr`), these `/etc` entries when present (`resolv.conf ssl ca-certificates passwd group hosts nsswitch.conf alternatives ld.so.cache ld.so.conf ld.so.conf.d localtime`). `/opt` is **not** exposed (its listing shows which tools the host has installed); a toolchain under `/opt` is added with `--bin /opt/tool/bin`, which binds only that directory. `--bin DIR` binds only that one directory (read-only, prepended to the PATH of the sandboxed command only, not of the launcher): a tool that needs a sibling such as `../lib` must get that directory too with `--ro DIR` (read-only bind at the same path, no PATH change), e.g. `--bin /opt/tool/bin --ro /opt/tool/lib`. Toolchains installed elsewhere (`/usr/local` is inside `/usr`; `~/.cargo`, `~/.nvm` are in the hidden home) need `--bin DIR`. The default is unchanged to avoid breaking existing setups, but prefer `--minimal-root` for anything you do not fully trust. bwrap only: with Docker the container already sees only its image and the project, and the option is refused. `--dry-run` asserts the exact argument list (`tests/sandbox/run.sh`). A live `--minimal-root -- sh -c ...` smoke test passed with bubblewrap 0.9.0 in the test container; other engines and hosts are UNVERIFIED.
 
 ## Secret masking: the real boundary for secret files
 
@@ -109,3 +109,51 @@ With `--engine docker` the image defaults to the first match in the project dire
 **Local branch state from a sandboxed run is not trustworthy.** `.git/hooks`, `.git/config` and `.git/info` are read-only, but `.git/refs`, `.git/objects`, `.git/HEAD` and the index stay writable (agents must be able to commit). A sandboxed agent can therefore forge or move branches, tags and commits. Do not trust a branch name, tag or `git log` from a sandboxed run for review or merge decisions: record the base commit before the run and review the diff against that commit (`git diff BASE..HEAD` on the host, ignoring what the branch claims to be).
 
 **`--git-readonly`.** Mounts the whole `.git` directory (and a worktree's git dir inside the project) read-only, so refs, objects, HEAD and the index cannot change (`git add`, `commit`, `checkout` and `branch` fail inside). Use it for read-only investigation, review and analysis runs where the agent edits no history; read-only git commands (`status` aside from index refresh, `log`, `diff`, `show`) work. It is not for runs that must commit. With `--guards rw` it still applies.
+
+## Egress allowlisting (out of scope for the script; untested recipe)
+
+The script gives you either all network or none; with `--net default` the agent can send anything it can read to any host, so a prompt-injected agent can exfiltrate whatever is readable in the sandbox (the project, `--env` values, the model API key). `--net none` blocks that but also blocks the model API. The only reliable middle is a network with no route out except through a proxy that allows a short host list.
+
+**Untested recipe (Docker + tinyproxy).** Nothing here has been run against a live Docker daemon in this repo; treat it as a starting point and verify step 4.
+
+```bash
+# 1. an internal network (no route out) and an allowlist
+docker network create --internal factory-int
+docker network create factory-out
+printf '%s\n' '^api\.anthropic\.com$' '^registry\.npmjs\.org$' '^github\.com$' > allowed-hosts.txt   # tinyproxy Filter is a regex list
+
+# 2. a proxy attached to both networks (tinyproxy; any image with tinyproxy installed)
+cat > tinyproxy.conf <<'CONF'
+Port 3128
+Listen 0.0.0.0
+Allow 0.0.0.0/0
+Filter "/etc/tinyproxy/allowed-hosts.txt"
+FilterDefaultDeny Yes
+FilterExtended No
+ConnectPort 443
+LogLevel Notice
+CONF
+docker run -d --name factory-proxy --network factory-out \
+  -v "$PWD/tinyproxy.conf:/etc/tinyproxy/tinyproxy.conf:ro" -v "$PWD/allowed-hosts.txt:/etc/tinyproxy/allowed-hosts.txt:ro" \
+  your-tinyproxy-image
+docker network connect factory-int factory-proxy
+
+# 3. run the sandbox on the internal network, pointing the tools at the proxy
+scripts/factory-sandbox.sh --engine docker --net default --env ANTHROPIC_API_KEY --dry-run -- claude > cmd.txt
+#    edit the printed command: replace "--network bridge" with "--network factory-int" and add
+#    -e HTTPS_PROXY=http://factory-proxy:3128 -e HTTP_PROXY=http://factory-proxy:3128 -e NO_PROXY=localhost
+#    (the script has no flag for this on purpose: a wrong network name must not fall back to the bridge)
+
+# 4. verify, from inside the same network
+docker run --rm --network factory-int -e HTTPS_PROXY=http://factory-proxy:3128 curlimages/curl -sS -o /dev/null -w '%{http_code}\n' https://api.anthropic.com   # any HTTP status: reachable
+docker run --rm --network factory-int -e HTTPS_PROXY=http://factory-proxy:3128 curlimages/curl -sS https://example.com                                          # must fail (filtered)
+docker run --rm --network factory-int curlimages/curl -sS --max-time 5 https://example.com                                                                    # must fail (no route, proxy not used)
+```
+
+Squid works the same way: an `acl allowed dstdomain .anthropic.com registry.npmjs.org`, `http_access allow CONNECT allowed` and `http_access deny all`, listening on 3128. Notes: the allowlist is by host name, so any allowed host that accepts uploads (`github.com`, a package registry) is still an exfiltration path; keep the list short. A process that ignores `HTTPS_PROXY` simply has no route (the network is internal), which is the point. Log denied requests and review them. bwrap: keep `--net none` and give the sandbox a Unix socket to the proxy (a forwarder such as `socat` on a bind-mounted socket), or run it in a network namespace whose only route is the proxy; this is also untested. Metadata endpoints are unreachable on an internal network.
+
+Claude Code's own sandbox settings (`docs/unattended.md`) can enforce a domain allowlist without a proxy of your own; prefer that when you run Claude Code directly.
+
+## Relation to the strict shell mode
+
+The guard's strict shell mode (`OPEN_FACTORY_STRICT_SHELL=1`, [`security.md`](security.md#strict-shell-mode)) narrows the cheap bypasses such as `cat $(printf ".e%s" nv)`. It is still a regex over text. The sandbox is the control that holds when the text trick is one nobody thought of: a file that is not mounted cannot be read.

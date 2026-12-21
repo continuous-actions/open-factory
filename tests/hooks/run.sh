@@ -1509,8 +1509,10 @@ sdeny 'sh -c "cat a"'
 sdeny 'zsh -c "cat a"'
 sdeny 'bash -lc "cat a"'
 sdeny 'bash -e -c "cat a"'
-t 'R6: strict: git ls-files | xargs grep foo allowed when no tracked file is secret-looking' $S "$(bj 'git ls-files | xargs grep foo')" 0 "" $SS
-t 'R6: strict: ls | xargs -0 cat allowed when no entry is secret-looking' $S "$(bj 'ls | xargs -0 cat')" 0 "" $SS
+sf=$(mktemp -d "${TMPDIR:-/tmp}/sflat.XXXXXX"); echo x > "$sf/a.txt"; ( cd "$sf" && git init -q . && git add . && git -c user.email=a@b -c user.name=t commit -qm i ) >/dev/null 2>&1
+sfj() { jq -cn --arg c "$1" --arg d "$sf" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}'; }
+t 'R6: strict: git ls-files | xargs grep foo allowed when no tracked file is secret-looking' $S "$(sfj 'git ls-files | xargs grep foo')" 0 "" $SS
+t 'R6: strict: ls | xargs -0 cat allowed when no entry is secret-looking (flat directory)' $S "$(sfj 'ls | xargs -0 cat')" 0 "" $SS
 sdeny 'diff <(cat a) b'
 sdeny 'cat <(echo a)'
 sdeny 'f=x; cat ${!f}'
@@ -1908,7 +1910,8 @@ t "R6 strict: f=src/a.go; cat \$f allowed" $S "$(r6j 'f=src/a.go; cat $f' "$r6/s
 for c in 'f=.env; cat "$f"' 'f=$HOME/x; cat $f' 'f=a; f=$(echo b); cat $f' 'f=config.env; cat $f' 'read f; cat $f' 'f=a; for f in .e*; do cat $f; done'; do
   t "R6 strict: indirection still denied: $c" $S "$(r6j "$c" "$r6/clean")" 2 "" $SS
 done
-t "R6 strict: ls | xargs cat allowed when no secret-looking name is listed" $S "$(r6j 'ls | xargs cat' "$r6/clean")" 0 "" $SS
+mkdir -p "$r6/flat"; echo x > "$r6/flat/a.txt"; echo x > "$r6/flat/b.go"
+t "R6 strict: ls | xargs cat allowed when no secret-looking name is listed" $S "$(r6j 'ls | xargs cat' "$r6/flat")" 0 "" $SS
 t "R6 strict: git ls-files | head -1 in cat allowed (no tracked secret)" $S "$(r6j 'cat $(git ls-files | head -1)' "$r6/sec")" 0 "" $SS
 t "R6 strict: git ls-files | xargs cat allowed (no tracked secret)" $S "$(r6j 'git ls-files | xargs cat' "$r6/sec")" 0 "" $SS
 echo x > "$r6/clean/secrets.json"
@@ -1916,6 +1919,52 @@ t "R6 strict: ls | xargs cat denied when a secret-looking file is listed" $S "$(
 ( cd "$r6/clean" && git add -f secrets.json ) >/dev/null 2>&1
 t "R6 strict: cat \$(git ls-files | head -1) denied when a secret is tracked" $S "$(r6j 'cat $(git ls-files | head -1)' "$r6/clean")" 2 "" $SS
 t "R6 strict: ls -a | xargs cat still denied" $S "$(r6j 'ls -a | xargs cat' "$r6/sec")" 2 "" $SS
+
+# ---- R6b: independent review findings (H3 H4 M4 M5 L1 L2 L3)
+echo x > "$r6/flat/.hidden"
+for c in 'a=e; b=nv; cat .$a$b' 'a=cre; b=dentials; cat ~/.aws/$a$b' 'f="x $y"; cat $f' 'f=a.go; cat x$f' 'f=a.go; cat $f.bak' 'f=a.go; cat "$f"y'; do
+  t "R6b H3 strict: split or partial-word variable denied: $c" $S "$(r6j "$c" "$r6/flat")" 2 "strict shell" $SS
+done
+for c in 'f=camelcase.go; cat "$f"' 'f=camelcase.go; cat ${f}' 'f=camelcase.go; cat "${f}" $f'; do
+  t "R6b H3 strict: whole-word literal variable still allowed: $c" $S "$(r6j "$c" "$r6/flat")" 0 "" $SS
+done
+for c in 'cat names.txt ls | xargs cat' 'ls | xargs -a names.txt cat' 'ls | xargs tar czf /tmp/x.tgz' 'ls | xargs cp -rt /tmp/d' $'cd\tconfig && ls | xargs cat' 'cd config && ls | xargs cat' 'ls | xargs cat | tar czf /tmp/x -T -' 'echo ls | xargs cat'; do
+  t "R6b H4 strict: ls | xargs relaxation needs the exact anchored form: $c" $S "$(r6j "$c" "$r6/flat")" 2 "strict shell" $SS
+done
+t "R6b H4 strict: ls | xargs cat with a directory among the entries denied" $S "$(r6j 'ls | xargs cat' "$r6/sec")" 2 "strict shell" $SS
+t "R6b H4 strict: ls | xargs head -n 3 allowed in a flat clean dir" $S "$(r6j 'ls | xargs head -n 3' "$r6/flat")" 0 "" $SS
+t "R6b H4 strict: git ls-files | xargs tar denied" $S "$(r6j 'git ls-files | xargs tar czf /tmp/x.tgz' "$r6/sec")" 2 "strict shell" $SS
+t "R6b H4 strict: git ls-files | xargs -a f cat denied" $S "$(r6j 'git ls-files | xargs -a f cat' "$r6/sec")" 2 "strict shell" $SS
+# M9: a big tracked list is not scanned file by file (cap: over 5000 files the relaxation is simply not applied)
+bigr=$(mktemp -d "${TMPDIR:-/tmp}/r6big.XXXXXX"); ( cd "$bigr" && git init -q . && seq 1 6000 | sed 's/^/f/' | xargs touch && git add . ) >/dev/null 2>&1
+st=$(date +%s); t "R6b M9 strict: git ls-files | xargs cat over a 6000-file repo is not relaxed (denied, fast)" $S "$(r6j 'git ls-files | xargs cat' "$bigr")" 2 "strict shell" $SS; en=$(date +%s)
+[ $((en-st)) -le 5 ] && ok "R6b M9: the check finished in $((en-st))s" || bad "R6b M9 slow" "$((en-st))s"
+rm -rf "$bigr"
+# M4: attacker printf widths are not executed
+for c in 'cat $(printf "%2000000000s" x)' 'cat $(printf "%*s" 2000000000 x)' 'cat $(printf "%.2000000000s" x)' 'cat $(printf "%-70s.env" x)'; do
+  st=$(date +%s); t "R6b M4: huge printf width not executed (and not denied): $c" $S "$(r6j "$c" "$r6/sec")" 0 ""; en=$(date +%s)
+  [ $((en-st)) -le 5 ] && ok "R6b M4: fast ($((en-st))s)" || bad "R6b M4 slow: $c" "$((en-st))s"
+done
+# M5: secrets.* as ordinary source
+sr=$(mktemp -d "${TMPDIR:-/tmp}/r6s.XXXXXX"); mkdir -p "$sr/chart/templates" "$sr/i18n"
+echo x > "$sr/chart/templates/secrets.yaml"; echo x > "$sr/i18n/secrets.json"; echo x > "$sr/secrets.yaml"
+( cd "$sr" && git init -q . && git add chart i18n && git -c user.email=a@b -c user.name=t commit -qm i ) >/dev/null 2>&1
+t "R6b M5: tracked secrets.json is ordinary source (cat)" $S "$(r6j 'cat i18n/secrets.json' "$sr")" 0 ""
+t "R6b M5: a path under templates/ is not a secret (cat)" $S "$(r6j 'cat chart/templates/secrets.yaml' "$sr")" 0 ""
+t "R6b M5: untracked secrets.yaml still denied" $S "$(r6j 'cat secrets.yaml' "$sr")" 2 "off-limits"
+t "R6b M5: Read of templates/secrets.yaml allowed" $S "$(jq -cn '{tool_name:"Read",tool_input:{file_path:"/p/chart/templates/secrets.yaml"}}')" 0 ""
+t "R6b M5: Read of a tracked secrets.json allowed" $S "$(jq -cn --arg p "$sr/i18n/secrets.json" '{tool_name:"Read",tool_input:{file_path:$p}}')" 0 ""
+t "R6b M5: commit message naming secrets.yaml is text" $S "$(r6j 'git commit -m "rename secrets.yaml to vault.yaml"' "$sr")" 0 ""
+t "R6b M5: PR title naming secrets.json is text" $S "$(r6j 'gh pr create --title "drop secrets.json" --body "see secrets.json"' "$sr")" 0 ""
+t "R6b M5: a read next to the commit is still denied" $S "$(r6j 'git commit -m "x" && cat secrets.yaml' "$sr")" 2 "off-limits"
+rm -rf "$sr"
+# L1-L3
+for c in 'cat $( printf "\056env")' 'cat $(command printf "\056env")' 'cat $(builtin printf "\x2eenv")' 'for f in ./.e*; do cat $f; done' 'for f in sub/.e*; do cat $f; done' 'for f in .e* in x; do cat $f; done'; do
+  t "R6b L: denied when a .env exists: $c" $S "$(r6j "$c" "$r6/sec")" 2 "printf builds|for loop over the glob"
+done
+for c in "cat \$(printf 'process.env.%s' X)" 'for f in .*; do echo; done | sort' 'for f in .e*; do echo; done | sort -u'; do
+  t "R6b L: false positive avoided: $c" $S "$(r6j "$c" "$r6/sec")" 0 ""
+done
 rm -rf "$r6"
 
 echo; echo "$pass passed, $fail failed"

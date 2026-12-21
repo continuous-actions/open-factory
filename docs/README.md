@@ -11,7 +11,8 @@
 | [Project memory](memory.md) | You want the agent to keep lessons across sessions, or to review, expire or roll one back |
 | [Eval baselines](eval-baselines.md) | You want to know if a change made the factory better: baselines, the promote/reject gate, dev vs held-out |
 | [Run insights](insights.md) | You want recurring problems mined from past runs and turned into candidate lessons |
-| [Skills lifecycle](skills-lifecycle.md) | You want to lint the skills or turn repeated lessons into a skill proposal |
+| [Skills lifecycle](skills-lifecycle.md) | You want to lint the skills, keep key skill rules from being deleted, or turn repeated lessons into a skill proposal |
+| [Verification](verification.md) | You want "done" tied to current evidence: plan files with tagged scenarios, receipts, pass/fail/unchecked, adversarial attack rounds and the cheat catalogue |
 | [Issue to pull request](issue-to-pr.md) | You want a labelled GitHub issue to become a draft PR. Needs an Anthropic API key, the Claude GitHub App and the Actions pull-request setting; the PR does not start CI by itself |
 | [Stack profiles](stacks.md) | Your project is Node, Python, Go or Java, or you want to know what `factory-check.sh` actually ran. [Writing a new profile](stack-profiles.md) |
 | [Parallel lanes](parallel-lanes.md) | You want several agents on separate files at once, in git worktrees, with the file-ownership rule machine-checked |

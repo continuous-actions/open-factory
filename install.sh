@@ -67,12 +67,12 @@ old_gi_nonl="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -
 # ignore lines the installer added, one per line; older manifests that say "created" (it made the whole file) own all five
 manifest_ignored() {
   [ -f "$old_manifest" ] || return 0
-  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split(".claude/settings.local.json|.open-factory/audit/|.open-factory/trust/|.open-factory/scan/|.factory/lanes/|.factory/runs/|__pycache__/|*.pyc|.gradle/|.env|.env.*|!.env.example|node_modules/|*.egg-info/|.venv/|/build/|/dist/|build/|dist/|/target/|target/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
+  tr -d '\r' < "$old_manifest" | awk 'BEGIN{n=split(".claude/settings.local.json|.open-factory/audit/|.open-factory/trust/|.open-factory/scan/|.factory/lanes/|.factory/runs/|.factory/receipts/|__pycache__/|*.pyc|.gradle/|.env|.env.*|!.env.example|node_modules/|*.egg-info/|.venv/|/build/|/dist/|build/|dist/|/target/|target/",a,"|"); for(i=1;i<=n;i++) k[a[i]]=1}
     /^  "ignored": \[/{f=1; if ($0 ~ /\]/) f=0; next} f&&/^  \]/{f=0} f{l=$0; sub(/^    "/,"",l); sub(/",?$/,"",l); if (l in k) print l}'
   if [ "$old_gitignore" = created ] && ! grep -q '"ignored"' "$old_manifest"; then printf '%s\n' .claude/settings.local.json .open-factory/audit/ .open-factory/trust/ .factory/lanes/ .factory/runs/; fi
 }
 kept_dir() { # ignore line -> folder whose presence keeps the line on uninstall (empty: the line never needs keeping)
-  case "$1" in .open-factory/audit/) echo .open-factory/audit;; .factory/runs/) echo .factory/runs;; .gradle/) echo .gradle;; node_modules/) echo node_modules;; .venv/) echo .venv;;
+  case "$1" in .open-factory/audit/) echo .open-factory/audit;; .factory/runs/) echo .factory/runs;; .factory/receipts/) echo .factory/receipts;; .gradle/) echo .gradle;; node_modules/) echo node_modules;; .venv/) echo .venv;;
     build/|/build/) echo build;; dist/|/dist/) echo dist;; target/|/target/) echo target;; esac; }
 old_eslintignore="$( { [ -f "$old_manifest" ] && tr -d '\r' < "$old_manifest" | sed -n 's/^  "eslintignore": \(.*\)$/\1/p' | head -1 | tr -d '",'; } || true)"   # created | appended | false
 manifest_eslintignored() { # .eslintignore lines the installer added, one per line
@@ -120,7 +120,7 @@ valid_rel() {
   case "$1" in
     AGENTS.md|CLAUDE.md|GEMINI.md|.agents/*|.claude/*|.codex/*|.cursor/*|.gemini/*|rules-src/*) ;;
     .github/instructions/*|.github/agents/*|.github/hooks/*|.github/workflows/factory.yml) ;;
-    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-ui-capture.mjs|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/factory-scan.sh|scripts/reviewer-trust.sh|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-demo.sh|scripts/factory-sandbox.sh|scripts/factory-outcomes.sh|scripts/safe-merge.sh) ;;
+    scripts/factory-check.sh|scripts/pr-guard-paths.sh|scripts/factory-publish.sh|scripts/factory-memory.py|scripts/factory-insights.py|scripts/factory-skills.py|scripts/factory-trace-eval.py|scripts/factory-verify.py|scripts/factory-ui-capture.mjs|scripts/risk-tier.sh|scripts/audit-report.sh|scripts/audit-seal.sh|scripts/audit-export.sh|scripts/factory-scan.sh|scripts/reviewer-trust.sh|scripts/factory-stack.sh|scripts/factory-allowlist.sh|scripts/factory-docs.sh|scripts/factory-lanes.sh|scripts/factory-run.sh|scripts/factory-demo.sh|scripts/factory-sandbox.sh|scripts/factory-outcomes.sh|scripts/safe-merge.sh) ;;
     *) return 1;;
   esac
   return 0
@@ -190,7 +190,7 @@ if [ "$uninstall" = 1 ]; then
   if [ -n "$(manifest_ignored)" ] && plain_write .gitignore && [ -f "$dst/.gitignore" ]; then
     gi_drop="$(mktemp)"; manifest_ignored | LC_ALL=C sort -u > "$gi_drop"
     # local data written by the audit log and the runner stays ignored while it is on disk
-    for pair in ".open-factory/audit/:.open-factory/audit" ".factory/runs/:.factory/runs" ".gradle/:.gradle" "node_modules/:node_modules" ".venv/:.venv" "build/:build" "/build/:build" "dist/:dist" "/dist/:dist" "target/:target" "/target/:target"; do
+    for pair in ".open-factory/audit/:.open-factory/audit" ".factory/runs/:.factory/runs" ".factory/receipts/:.factory/receipts" ".gradle/:.gradle" "node_modules/:node_modules" ".venv/:.venv" "build/:build" "/build/:build" "dist/:dist" "/dist/:dist" "target/:target" "/target/:target"; do
       if [ -d "$dst/${pair#*:}" ] && grep -qxF "${pair%%:*}" "$gi_drop"; then
         grep -vxF "${pair%%:*}" "$gi_drop" > "$gi_drop.n" || true; mv "$gi_drop.n" "$gi_drop"
         echo "kept ${pair%%:*} in .gitignore: ${pair#*:} still holds local data"
@@ -474,7 +474,7 @@ safe_exec scripts/factory-check.sh
 copy scripts/pr-guard-paths.sh scripts/pr-guard-paths.sh   # land-pr / address-review protected-path gate
 safe_exec scripts/pr-guard-paths.sh
 copy scripts/factory-memory.py scripts/factory-memory.py   # lessons store CLI (the learn skill and understand-plan call it)
-for s in factory-insights factory-skills factory-trace-eval; do copy "scripts/$s.py" "scripts/$s.py"; done   # optional maintenance tools: mine run records, lint skills, behavioral trace checks
+for s in factory-insights factory-skills factory-trace-eval factory-verify; do copy "scripts/$s.py" "scripts/$s.py"; done   # optional maintenance tools: mine run records, lint skills, behavioral trace checks, plan checks and receipts
 copy scripts/factory-ui-capture.mjs scripts/factory-ui-capture.mjs   # headless-browser screenshots for the ui-review skill
 for s in risk-tier audit-report audit-seal audit-export factory-scan reviewer-trust factory-stack factory-allowlist factory-docs factory-lanes factory-run factory-demo factory-sandbox factory-outcomes safe-merge; do   # risk tiers (land-pr, audit-deliver); opt-in audit report and reviewer trust ledger
   copy "scripts/$s.sh" "scripts/$s.sh"; safe_exec "scripts/$s.sh"
@@ -521,8 +521,8 @@ else
     elif has_line "$dst/.gitignore" "target/" || has_line "$dst/.gitignore" "/target/" || has_line "$dst/.gitignore" "/target" || has_line "$dst/.gitignore" "target"; then :
     else stack_ign+=(/target/); fi
   fi
-  # audit log, trust ledger and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
-  for g in ${claude_ign[@]+"${claude_ign[@]}"} .open-factory/audit/ .open-factory/trust/ .open-factory/scan/ .factory/lanes/ .factory/runs/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' ${stack_ign[@]+"${stack_ign[@]}"}; do
+  # audit log, trust ledger, run records, receipts and Python bytecode (the kit's .py scripts, Python stack checks) are local data, never committed
+  for g in ${claude_ign[@]+"${claude_ign[@]}"} .open-factory/audit/ .open-factory/trust/ .open-factory/scan/ .factory/lanes/ .factory/runs/ .factory/receipts/ __pycache__/ '*.pyc' .gradle/ .env '.env.*' '!.env.example' ${stack_ign[@]+"${stack_ign[@]}"}; do
     case "$g" in *$'\n'*|*$'\r'*) continue;; esac
     if ! has_line "$dst/.gitignore" "$g"; then
       if append_line "$dst/.gitignore" "$g"; then
@@ -605,10 +605,10 @@ if [ -f "$dst/pom.xml" ] && grep -Eq 'apache-rat-plugin|org\.apache\.rat' "$dst/
   note "      (merge with your existing <excludes>; do not use -Drat.skip=true, it turns the check off for your own files too). The factory gate runs 'mvn -q verify' from .factory/stack.conf; once the excludes are committed it needs no override."
 fi
 if [ -f "$dst/.flake8" ] || { [ -f "$dst/setup.cfg" ] && grep -q '^\[flake8\]' "$dst/setup.cfg" 2>/dev/null; } || { [ -f "$dst/tox.ini" ] && grep -q '^\[flake8\]' "$dst/tox.ini" 2>/dev/null; }; then
-  note "flake8 config found: add to its [flake8] section:  extend-exclude = .claude,.agents,.open-factory,.factory,scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py"
+  note "flake8 config found: add to its [flake8] section:  extend-exclude = .claude,.agents,.open-factory,.factory,scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py,scripts/factory-verify.py"
 fi
 if [ -f "$dst/ruff.toml" ] || [ -f "$dst/.ruff.toml" ] || { [ -f "$dst/pyproject.toml" ] && grep -q '^\[tool\.ruff' "$dst/pyproject.toml" 2>/dev/null; }; then
-  note "ruff config found: add to [tool.ruff] (pyproject.toml) or the top of ruff.toml:  extend-exclude = [\".claude\", \".agents\", \".open-factory\", \".factory\", \"scripts/factory-memory.py\", \"scripts/factory-insights.py\", \"scripts/factory-skills.py\", \"scripts/factory-trace-eval.py\"]"
+  note "ruff config found: add to [tool.ruff] (pyproject.toml) or the top of ruff.toml:  extend-exclude = [\".claude\", \".agents\", \".open-factory\", \".factory\", \"scripts/factory-memory.py\", \"scripts/factory-insights.py\", \"scripts/factory-skills.py\", \"scripts/factory-trace-eval.py\", \"scripts/factory-verify.py\"]"
 fi
 if [ -f "$dst/package.json" ]; then note "lane worktrees live in .factory/lanes/ while lanes exist: add '.factory/**' to the exclude of vitest/jest (exclude: ['.factory/**']) and to tsconfig \"exclude\", or they run and compile the lane copies."; fi
 if [ -f "$dst/pyproject.toml" ] && [ ! -d "$dst/.venv" ] && [ ! -d "$dst/venv" ] && ! grep -qs '^python-venv=' "$dst/.factory/stack.conf" && [ "${OPEN_FACTORY_VENV:-}" != 1 ]; then note "Python checks run the tools on PATH; to run them from a project virtualenv instead, set python-venv=1 in .factory/stack.conf or OPEN_FACTORY_VENV=1 (docs/stacks.md in the kit)."; fi

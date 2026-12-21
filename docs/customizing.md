@@ -42,6 +42,7 @@ Claude Code enforces `access` with a tool list; Gemini CLI and Copilot get a `to
 
 ## Skills
 Add `<name>/SKILL.md` with a `description` that states when it applies. For anything with side effects (merging, deploying, publishing) set `disable-model-invocation: true`, and for Codex add `agents/openai.yaml` with `allow_implicit_invocation: false` (as `land-pr` does). That is honored on Claude Code, so only you can start it; on other tools treat it as a written instruction, not a guarantee.
+To stop a load-bearing sentence being edited away, add a rule for it to `.factory/skill-rules.json` and run `python3 -I scripts/factory-skills.py rules` in CI ([Skills lifecycle](skills-lifecycle.md#rule-presence-check)).
 
 ## Hooks
 Hooks are verified on Claude Code only (the other tools' hook configs are listed in [How it works](how-it-works.md#tool-support)). Edit `.claude/settings.json`. Keep hooks fast and mechanical.

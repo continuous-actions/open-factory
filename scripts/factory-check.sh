@@ -224,6 +224,12 @@ if [ -f scripts/factory-memory.py ] && [ -d .factory/memory ] && want project-me
   echo "== project memory"
   if command -v python3 >/dev/null; then python3 -I scripts/factory-memory.py check >&2 || mark project-memory; else echo "FAIL: python3 missing, lessons were not checked" >&2; mark project-memory; fi
 fi
+# plan files (docs/plans/*.md): shape, evidence tags and receipts; unchecked (exit 2) fails the gate like a fail
+hasplans=0; for p in docs/plans/*.md; do [ -f "$p" ] && { hasplans=1; break; }; done
+if [ "$hasplans" = 1 ] && [ -f scripts/factory-verify.py ] && want plans; then
+  ran=1; echo "== plans"
+  if command -v python3 >/dev/null; then python3 -I scripts/factory-verify.py plan-check --root . >&2 || mark plans; else echo "FAIL: python3 missing, plans were not checked" >&2; mark plans; fi
+fi
 if [ "$ran" = 0 ]; then
   if [ -n "$qskip" ]; then echo "factory-check: NOTHING CHECKED (--quick skipped every detected check: $qskip)"
   elif [ ! -f Cargo.toml ] && [ "$nstack" = 0 ]; then echo "factory-check: NOTHING CHECKED (no supported stack detected)"

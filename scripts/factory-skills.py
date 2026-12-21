@@ -2,10 +2,13 @@
 """factory-skills: lint skills, propose new ones from recurring lessons, report on both.
 
 Usage: python3 -I scripts/factory-skills.py lint|propose|report [--skills DIR] [--root DIR] [--json]
+       python3 -I scripts/factory-skills.py rules [--file FILE] [--root DIR]
 
   lint     check every SKILL.md under --skills (default <root>/.agents/skills); exit 1 on any error.
   propose  print text proposals for skills that recurring active lessons suggest. Never writes files.
   report   one line per skill (sizes, manual-only flag, lint counts) plus totals; exit 0.
+  rules    rule-presence check: each rule in FILE (default <root>/.factory/skill-rules.json) names a skill
+           and a regex that must still match its SKILL.md or sibling .md files; exit 1 on any FAIL.
 
 --root defaults to $FACTORY_MEMORY_ROOT, else the current directory. Exit 2 means a usage or environment
 problem (missing skills directory, unreadable lesson store). Standard library only, Python 3.9+.
@@ -622,6 +625,102 @@ def cmd_propose(a):
     return 0
 
 
+# ---- rules: must-keep rule presence ------------------------------------------
+MAX_RULES_FILE = 1024 * 1024
+
+
+def rule_texts(root, skill):
+    """Text of SKILL.md and sibling .md files of one skill: .agents/skills/<skill>/, else .claude/skills/<skill>/. None if neither exists."""
+    for base in ((root, ".agents", "skills"), (root, ".claude", "skills")):
+        for p in (os.path.join(*base[:2]), os.path.join(*base)):
+            if os.path.islink(p):
+                raise Fatal(f"refusing symlinked skills root: {esc(p)}")
+        d = os.path.join(*base, skill)
+        if os.path.islink(d) or not os.path.isdir(d):
+            continue
+        parts = []
+        for fn in sorted(os.listdir(d)):
+            fp = os.path.join(d, fn)
+            if not fn.endswith(".md"):
+                continue
+            try:
+                st = os.lstat(fp)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            parts.append(read_text(fp))
+        return parts
+    return None
+
+
+def cmd_rules(a):
+    """Each rule's pattern must still match its skill's text, so deleting a load-bearing rule fails a test."""
+    explicit = a.file is not None
+    path = a.file if explicit else os.path.join(a.root, ".factory", "skill-rules.json")
+    if not os.path.lexists(path):
+        print(f"no rules file: {esc(path)}")
+        return 1 if explicit else 0
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise Fatal(f"rules file is not a regular file: {esc(path)}")
+        if st.st_size > MAX_RULES_FILE:
+            raise Fatal(f"rules file is larger than 1 MB: {esc(path)}")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        raise Fatal(f"cannot read rules file {esc(path)}: {esc(e, 200)}")
+    rules = data.get("rules") if isinstance(data, dict) else None
+    if not isinstance(rules, list):
+        raise Fatal(f'rules file must be a JSON object with a "rules" list: {esc(path)}')
+    if not rules:
+        print(f"UNCHECKED: no rules in {esc(path)}")
+        return 2
+    fails, seen, cache = 0, set(), {}
+    for i, r in enumerate(rules):
+        rid = r.get("id") if isinstance(r, dict) else None
+        label = esc(rid) if isinstance(rid, str) and rid else f"#{i + 1}"
+        if not isinstance(r, dict) or not all(isinstance(r.get(k), str) and r.get(k) for k in ("id", "skill", "pattern")):
+            print(f"FAIL {label}: rule needs non-empty string id, skill and pattern")
+            fails += 1
+            continue
+        why = r.get("why") if isinstance(r.get("why"), str) else ""
+        if rid in seen:
+            print(f"FAIL {label}: duplicate rule id")
+            fails += 1
+            continue
+        seen.add(rid)
+        skill = r["skill"]
+        try:
+            rx = re.compile(r["pattern"], re.M | re.I)
+        except re.error as e:
+            print(f"FAIL {label}: invalid regex ({esc(e, 200)})")
+            fails += 1
+            continue
+        if not NAME_RE.match(skill):
+            texts = None
+        else:
+            if skill not in cache:
+                try:
+                    cache[skill] = rule_texts(a.root, skill)
+                except (OSError, UnicodeDecodeError, ValueError) as e:
+                    raise Fatal(f"cannot read skill {esc(skill)}: {esc(e, 200)}")
+            texts = cache[skill]
+        if texts is None:
+            print(f"FAIL {label}: unknown skill {esc(skill)} (no .agents/skills/ or .claude/skills/ folder)")
+            fails += 1
+            continue
+        # A match in the raw text or in the whitespace-folded text counts, so re-wrapping a line keeps the rule passing.
+        if any(rx.search(x) or rx.search(" ".join(x.split())) for x in texts):
+            print(f"ok {label}")
+        else:
+            print(f"FAIL {label}: pattern not found in {esc(skill)} ({esc(why, 200) or 'no reason given'})")
+            fails += 1
+    print(f"{len(rules)} rules, {fails} failed")
+    return 1 if fails else 0
+
+
 def main(argv):
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -638,6 +737,10 @@ def main(argv):
         if name == "propose":
             p.add_argument("--today", help="YYYY-MM-DD (tests)")
         p.set_defaults(fn=fn)
+    p = sub.add_parser("rules", help="check that each must-keep rule's pattern still matches its skill")
+    p.add_argument("--file", help="rules JSON (default <root>/.factory/skill-rules.json)")
+    p.add_argument("--root", default=os.environ.get("FACTORY_MEMORY_ROOT") or os.getcwd(), help="repository root")
+    p.set_defaults(fn=cmd_rules)
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:

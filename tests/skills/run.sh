@@ -486,6 +486,49 @@ want "kebab name truncated at 64 never ends in dash" "^proposal: skill \"$(rep a
 newroot; ml a-one "$(rep a 63)-bbb" "scripts/**"; ml a-two "$(rep a 63)-bbb" "scripts/**"; prop
 want "64-char cut falling on '-' is trimmed" "proposal: skill \"$(rep a 63)\" "
 
+# ---- rules: must-keep rule presence ----
+# rules_file NAME JSON: write $R/NAME
+rules_file() { printf '%s\n' "$2" > "$R/$1"; }
+newroot; rules_file r.json '{"rules":[{"id":"alpha-tool","skill":"alpha","pattern":"Run `scripts/tool\\.sh`","why":"keeps the tool step"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: present pattern passes" 0
+want "rules: ok line names the id" '^ok alpha-tool$'
+want "rules: summary line" '^1 rules, 0 failed$'
+newroot; rules_file r.json '{"rules":[{"id":"gone-rule","skill":"alpha","pattern":"never deploy on Fridays","why":"deploy freeze"},{"id":"kept","skill":"beta","pattern":"rerun the generator"}]}'
+run rules --root "$R" --file "$R/r.json"
+if [ "$RC" = 1 ] && grep -qE '^FAIL gone-rule: pattern not found in alpha \(deploy freeze\)$' <<<"$OUT" && grep -q '^ok kept$' <<<"$OUT"; then ok "must-keep-missing"; else bad "must-keep-missing" "rc=$RC ${OUT:0:400}"; fi
+newroot; rules_file r.json '{"rules":[{"id":"bad-rx","skill":"alpha","pattern":"Run (unclosed"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: invalid regex exits 1" 1
+want "rules: invalid regex is a FAIL" '^FAIL bad-rx: invalid regex'
+newroot; rules_file r.json '{"rules":[{"id":"ghost","skill":"no-such-skill","pattern":"x"},{"id":"trav","skill":"../alpha","pattern":"Run"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: unknown skill exits 1" 1
+want "rules: unknown skill is a FAIL" '^FAIL ghost: unknown skill no-such-skill'
+want "rules: path-like skill name is unknown, not followed" '^FAIL trav: unknown skill'
+newroot; run rules --root "$R"; rc_is "rules: default-path-absent exits 0" 0
+want "rules: default-path-absent says so" '^no rules file'
+newroot; run rules --root "$R" --file "$R/missing.json"; rc_is "rules: explicit missing file exits 1" 1
+newroot; mkdir -p "$R/.factory"; rules_file .factory/skill-rules.json '{"rules":[{"id":"dflt","skill":"beta","pattern":"no such words here"}]}'
+run rules --root "$R"; rc_is "rules: default path is read" 1
+want "rules: default path rule fails" '^FAIL dflt'
+newroot; mkdir -p "$R/.claude/skills/claude-only"; printf -- '---\nname: claude-only\n---\nKeep the guard.\n' > "$R/.claude/skills/claude-only/SKILL.md"
+rules_file r.json '{"rules":[{"id":"fallback","skill":"claude-only","pattern":"keep THE guard"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: falls back to .claude/skills, case-insensitive" 0
+newroot; printf '# Notes\nNever skip\n   the gate.\n' > "$R/.agents/skills/beta/notes.md"
+rules_file r.json '{"rules":[{"id":"sibling","skill":"beta","pattern":"Never skip the gate"},{"id":"anchored","skill":"beta","pattern":"^# Notes$"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: sibling .md searched, whitespace folded, ^ and $ match lines" 0
+newroot; rules_file r.json '{"rules":[{"id":"d","skill":"alpha","pattern":"Run"},{"id":"d","skill":"alpha","pattern":"Run"},{"skill":"alpha","pattern":"x"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: duplicate id and missing id exit 1" 1
+want "rules: duplicate id is a FAIL" '^FAIL d: duplicate rule id'
+want "rules: rule without id is a FAIL" '^FAIL #3: rule needs'
+newroot; rules_file r.json '{"rules":[{"id":"x\u202ey","skill":"alpha","pattern":"absent","why":"w\u001b[31m"}]}'
+run rules --root "$R" --file "$R/r.json"
+if printf '%s' "$OUT" | python3 -I -c 'import sys; o=sys.stdin.read(); assert "\u202e" not in o and "\x1b" not in o and "\\u202e" in o and "\\u001b" in o, o'; then ok "rules: control and bidi characters are escaped"; else bad "rules: control and bidi characters are escaped" "${OUT:0:300}"; fi
+newroot; rules_file r.json '{not json'; run rules --root "$R" --file "$R/r.json"; rc_is "rules: malformed JSON exits 2" 2
+newroot; rules_file r.json '{"rules":[]}'; run rules --root "$R" --file "$R/r.json"; rc_is "rules: empty rule list is unchecked (exit 2)" 2
+want "rules: empty rule list says UNCHECKED" '^UNCHECKED'
+newroot; rules_file r.json '["not an object"]'; run rules --root "$R" --file "$R/r.json"; rc_is "rules: wrong JSON shape exits 2" 2
+OUT=$(python3 -I "$S" rules --root "$REPO" --file "$REPO/tests/skills/must-keep.json" 2>&1); RC=$?
+if [ "$RC" = 0 ] && ! grep -q '^FAIL' <<<"$OUT"; then ok "the real repo keeps every must-keep rule"; else bad "real repo must-keep rules" "rc=$RC ${OUT:0:600}"; fi
+
 # ---- the real repository ----
 OUT=$(python3 -I "$S" lint --root "$REPO" 2>&1); RC=$?
 if [ "$RC" = 0 ] && grep -qE ' 0 errors, [0-9]+ warnings$' <<<"$OUT" && ! grep -q '^error' <<<"$OUT"; then ok "the real repo's .agents/skills lints with 0 errors"; else bad "real repo lint" "rc=$RC ${OUT:0:600}"; fi

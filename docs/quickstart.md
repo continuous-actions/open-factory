@@ -84,7 +84,7 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 **Already have a codebase with old `unwrap()` calls?** The hooks only flag lines the agent changes, so old code never blocks it. For the CI and pre-commit gate, use `bash scripts/factory-check.sh --changed` instead of the default `--all`: it scans only the lines you changed since `main`. Fmt and clippy still cover the whole project (add `--quick` to skip clippy until the old code is clean). In CI, check out with `fetch-depth: 0`.
 
 ## What you should see
-- Your tool reads `AGENTS.md` (Claude Code via `CLAUDE.md`, Gemini CLI via `GEMINI.md`), then typically works through the three skills in order: `understand-plan`, `implement-verify`, `audit-deliver`.
+- Your tool reads `AGENTS.md` (Claude Code via `CLAUDE.md`, Gemini CLI via `GEMINI.md`), then typically works through the three skills in order: `understand-plan`, `implement-verify`, `audit-deliver`. Large or risky work adds `write-plan` after the first and `attack-verify` after the second ([Verification](verification.md)).
 - Read-only subagents (researcher, reviewers) are spawned for exploration and review.
 - On Claude Code: if it writes `unwrap()` in production code, the panic hook flags it right after the edit and it fixes the code. On finishing a turn with changed Rust files, `cargo fmt --check` runs and a failure is sent back to fix. Codex, Cursor and Gemini CLI have similar hooks that are unverified in live sessions (on Cursor the panic check reports as extra context instead of blocking). The end-of-turn hook runs `cargo test` on the crates you changed, not just formatting.
 - The final report lists checks as passed with evidence, or marked UNVERIFIED.
@@ -97,7 +97,7 @@ Describe an outcome, not steps: *"Add retry with backoff to the HTTP client in c
 Delete only what the installer printed as `installed`, never what it printed as `kept existing`: your tool folders (`.codex/`, `.cursor/`, `.gemini/`, `.claude/`) and `AGENTS.md` may hold your own files. The factory files are:
 
 - `AGENTS.md`, `scripts/factory-check.sh`, and `.agents/open-factory.md` if the installer wrote it
-- For non-Claude tools: `.agents/skills/` (the seven skills `understand-plan`, `implement-verify`, `audit-deliver`, `debug-incident`, `learn`, `address-review`, `land-pr`), `.agents/hooks/`, and `rules-src/` (Codex, Gemini)
+- For non-Claude tools: `.agents/skills/` (the skills `understand-plan`, `write-plan`, `implement-verify`, `attack-verify`, `audit-deliver`, `debug-incident`, `fan-out`, `ui-review`, `learn`, `address-review`, `land-pr`), `.agents/hooks/`, and `rules-src/` (Codex, Gemini)
 - Claude Code: `CLAUDE.md`, `.claude/settings.json` (if you had your own, remove only the kit's entries; restore from `.factory-backup`), `.claude/hooks/` (three scripts), the eight agents, seven skills and two rules under `.claude/`, plus the `.claude/settings.local.json` line in `.gitignore`
 - Codex: the eight files in `.codex/agents/` and `.codex/hooks.json`
 - Cursor: the two files in `.cursor/rules/`, the eight files in `.cursor/agents/` and `.cursor/hooks.json`

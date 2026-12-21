@@ -105,7 +105,7 @@ if ($oldManifestText) {
   }
 }
 # the manifest is untrusted: only lines the installer can itself add are ever removed
-$knownIgnored = @('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.open-factory/scan/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example', 'node_modules/', '*.egg-info/', '.venv/', '/build/', '/dist/', 'build/', 'dist/', '/target/', 'target/')
+$knownIgnored = @('.claude/settings.local.json', '.open-factory/audit/', '.open-factory/trust/', '.open-factory/scan/', '.factory/lanes/', '.factory/runs/', '.factory/receipts/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example', 'node_modules/', '*.egg-info/', '.venv/', '/build/', '/dist/', 'build/', 'dist/', '/target/', 'target/')
 $knownEslintIgnored = @('scripts/factory-*', '.claude/', '.agents/', '.open-factory/', '.factory/lanes/', '.factory/runs/')
 $knownPrettierIgnored = @('scripts/factory-*', '.claude/', '.agents/', '.open-factory/', '.factory/')
 $oldPrettierIgnored = New-Object System.Collections.Generic.List[string](, [string[]]@($oldPrettierIgnored | Where-Object { $knownPrettierIgnored -ccontains $_ }))
@@ -139,7 +139,7 @@ function Get-LinesLf([string]$path) {
 }
 
 function Get-KeptDir([string]$g) { # ignore line -> folder whose presence keeps the line on uninstall ('' when it never needs keeping)
-  if ($g -ceq '.open-factory/audit/') { return '.open-factory/audit' } elseif ($g -ceq '.factory/runs/') { return '.factory/runs' } elseif ($g -ceq '.gradle/') { return '.gradle' } elseif ($g -ceq 'node_modules/') { return 'node_modules' } elseif ($g -ceq '.venv/') { return '.venv' }
+  if ($g -ceq '.open-factory/audit/') { return '.open-factory/audit' } elseif ($g -ceq '.factory/runs/') { return '.factory/runs' } elseif ($g -ceq '.factory/receipts/') { return '.factory/receipts' } elseif ($g -ceq '.gradle/') { return '.gradle' } elseif ($g -ceq 'node_modules/') { return 'node_modules' } elseif ($g -ceq '.venv/') { return '.venv' }
   elseif ($g -ceq 'build/' -or $g -ceq '/build/') { return 'build' } elseif ($g -ceq 'dist/' -or $g -ceq '/dist/') { return 'dist' } elseif ($g -ceq 'target/' -or $g -ceq '/target/') { return 'target' }
   return ''
 }
@@ -177,7 +177,7 @@ function Test-ValidRel([string]$p) {
   foreach ($seg in $p.Split('/')) {   # also Windows spellings of .git (trailing dot or space, 8.3 short name)
     if ($seg -ieq '.git' -or $seg.StartsWith('.git.', [StringComparison]::OrdinalIgnoreCase) -or $seg.StartsWith('.git ', [StringComparison]::OrdinalIgnoreCase) -or $seg -imatch '^git~[0-9]') { return $false }
   }
-  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-trace-eval.py', 'scripts/factory-ui-capture.mjs', 'scripts/factory-publish.sh', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/audit-seal.sh', 'scripts/audit-export.sh', 'scripts/factory-scan.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-allowlist.sh', 'scripts/factory-docs.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/factory-demo.sh', 'scripts/factory-sandbox.sh', 'scripts/factory-outcomes.sh', 'scripts/safe-merge.sh') -ccontains $p) { return $true }
+  if (@('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/workflows/factory.yml', 'scripts/factory-check.sh', 'scripts/pr-guard-paths.sh', 'scripts/factory-memory.py', 'scripts/factory-insights.py', 'scripts/factory-skills.py', 'scripts/factory-trace-eval.py', 'scripts/factory-verify.py', 'scripts/factory-ui-capture.mjs', 'scripts/factory-publish.sh', 'scripts/risk-tier.sh', 'scripts/audit-report.sh', 'scripts/audit-seal.sh', 'scripts/audit-export.sh', 'scripts/factory-scan.sh', 'scripts/reviewer-trust.sh', 'scripts/factory-stack.sh', 'scripts/factory-allowlist.sh', 'scripts/factory-docs.sh', 'scripts/factory-lanes.sh', 'scripts/factory-run.sh', 'scripts/factory-demo.sh', 'scripts/factory-sandbox.sh', 'scripts/factory-outcomes.sh', 'scripts/safe-merge.sh') -ccontains $p) { return $true }
   foreach ($pre in '.agents/', '.claude/', '.codex/', '.cursor/', '.gemini/', 'rules-src/', '.github/instructions/', '.github/agents/', '.github/hooks/') { if ($p.StartsWith($pre, [StringComparison]::Ordinal)) { return $true } }
   return $false
 }
@@ -647,7 +647,7 @@ if (($sel -contains 'codex') -or ($sel -contains 'gemini')) { Copy-Tree 'rules-s
 Copy-Kit 'scripts\factory-check.sh' 'scripts\factory-check.sh'
 Copy-Kit 'scripts\pr-guard-paths.sh' 'scripts\pr-guard-paths.sh'
 Copy-Kit 'scripts\factory-memory.py' 'scripts\factory-memory.py'
-foreach ($s in 'factory-insights', 'factory-skills', 'factory-trace-eval') { Copy-Kit "scripts\$s.py" "scripts\$s.py" }
+foreach ($s in 'factory-insights', 'factory-skills', 'factory-trace-eval', 'factory-verify') { Copy-Kit "scripts\$s.py" "scripts\$s.py" }
 Copy-Kit 'scripts\factory-ui-capture.mjs' 'scripts\factory-ui-capture.mjs'
 foreach ($s in 'risk-tier', 'audit-report', 'audit-seal', 'audit-export', 'factory-scan', 'reviewer-trust', 'factory-stack', 'factory-allowlist', 'factory-docs', 'factory-lanes', 'factory-run', 'factory-demo', 'factory-sandbox', 'factory-outcomes', 'safe-merge') { Copy-Kit "scripts\$s.sh" "scripts\$s.sh" }
 if ($skipRust) {
@@ -694,7 +694,7 @@ if (Test-PlainWrite '.gitignore') {
     elseif (-not $have) { $stackIgn += '/target/' }
   }
   $claudeIgn = @(); if ($useClaude) { $claudeIgn = @('.claude/settings.local.json') }
-  foreach ($g in ($claudeIgn + @('.open-factory/audit/', '.open-factory/trust/', '.open-factory/scan/', '.factory/lanes/', '.factory/runs/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') + $stackIgn)) {
+  foreach ($g in ($claudeIgn + @('.open-factory/audit/', '.open-factory/trust/', '.open-factory/scan/', '.factory/lanes/', '.factory/runs/', '.factory/receipts/', '__pycache__/', '*.pyc', '.gradle/', '.env', '.env.*', '!.env.example') + $stackIgn)) {
     if ($g.Contains("`n") -or $g.Contains("`r")) { continue }
     try { $addedLine = Add-Line (Join-Path $dst '.gitignore') $g } catch { $warnings.Add(".gitignore: could not add $g"); continue }
     if ($addedLine) {

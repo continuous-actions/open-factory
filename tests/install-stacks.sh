@@ -33,11 +33,12 @@ miss=1; for f in $RUST; do [ -e "$T/node/$f" ] && miss=0; done
 grep -q 'Rust-only' "$T/out" && grep -q -- '--with-rust' "$T/out" && ok "node: says what it skipped" || bad "node: says what it skipped"
 [ -e "$T/node/.claude/agents/test-engineer.md" ] && ok "node: other agents kept" || bad "node: other agents kept"
 grep -q 'rust-specialist\|rust.md\|wasm' "$T/node/.open-factory/manifest.json" && bad "node: manifest lists skipped files" || ok "node: manifest lists no skipped files"
-for g in .factory/lanes/ .factory/runs/ .open-factory/audit/; do grep -qxF "$g" "$T/node/.gitignore" && ok "node: gitignore $g" || bad "node: gitignore $g"; done
+for g in .factory/lanes/ .factory/runs/ .factory/receipts/ .open-factory/audit/; do grep -qxF "$g" "$T/node/.gitignore" && ok "node: gitignore $g" || bad "node: gitignore $g"; done
 grep -qxF '.open-factory/audit.enabled' "$T/node/.gitignore" && bad "audit.enabled must not be ignored" || ok "audit.enabled not ignored"
 [ -x "$T/node/scripts/safe-merge.sh" ] && grep -q '"scripts/safe-merge.sh"' "$T/node/.open-factory/manifest.json" && ok "safe-merge installed, executable, in manifest" || bad "safe-merge installed, executable, in manifest"
 grep -qxF '.gradle/' "$T/node/.gitignore" && ok "node: gitignore .gradle/" || bad "node: gitignore .gradle/"
 [ -x "$T/node/scripts/factory-allowlist.sh" ] && grep -q '"scripts/factory-allowlist.sh"' "$T/node/.open-factory/manifest.json" && ok "allowlist installed, executable, in manifest" || bad "allowlist installed, executable, in manifest"
+[ -f "$T/node/scripts/factory-verify.py" ] && grep -q '"scripts/factory-verify.py"' "$T/node/.open-factory/manifest.json" && ok "factory-verify.py installed, in manifest" || bad "factory-verify.py installed, in manifest"
 grep -q 'safe-merge' "$T/out" && ok "closing note mentions safe-merge" || bad "closing note mentions safe-merge"
 [ -f "$T/node/.factory/stack.conf" ] && ok "node: stack.conf scaffolded" || bad "node: stack.conf scaffolded"
 # hooks and settings never point at a skipped file

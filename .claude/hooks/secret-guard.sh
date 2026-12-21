@@ -68,7 +68,7 @@ check_path() {
     */.env|*/.env.*|.env|.env.*|*.env|*/.envrc|.envrc)
       rule=env-file; echo "Blocked: .env files are off-limits. Do not work around this; the user must handle .env themselves.${BASH_CTX:+ If you only need to mention the name (commit message, docs), write the text to a file and use git commit -F or gh pr create --body-file; never read or write the file itself.}" >&2; exit 2;;
     */id_rsa|*/id_dsa|*/id_ecdsa|*/id_ed25519|id_rsa|id_dsa|id_ecdsa|id_ed25519|*/.aws/credentials|*/.netrc|.netrc|*/.pgpass|*/.git-credentials|*/.ssh|.ssh|\
-    */.gradle/gradle.properties|*/.kube/config|*/.docker/config.json|*/.pypirc|.pypirc|\
+    */.gradle/gradle.properties|*/.kube/config|*/.docker/config.json|*/.pypirc|.pypirc|*/secrets.json|secrets.json|*/secrets.yml|secrets.yml|*/secrets.yaml|secrets.yaml|*/secrets.toml|secrets.toml|\
     */.config/gcloud/application_default_credentials.json|*/.config/gcloud/credentials.db|*/.config/gcloud/access_tokens.db|*/.config/gcloud/legacy_credentials|*/.config/gcloud/legacy_credentials/*|\
     /proc/*/environ|*/proc/*/environ)
       rule=credential-file; echo "Blocked: private key / credential files are off-limits unless the user explicitly authorizes." >&2; exit 2;;
@@ -283,6 +283,58 @@ glob_guard() {
   done <<GGEOF
 $c
 GGEOF
+}
+# build_guard <command>: two cheap gaps of glob_guard in the default mode.
+#  - a command substitution whose printf builds a dotenv name from octal/hex escapes or %s pieces ($(printf "\056env"),
+#    $(printf '%s%s' . env), x=$(printf '\x2eenv'); cat "$x"): the printf is run here as a pure builtin on its literal arguments
+#    (no expansion) and the decoded text is judged; denied only when a .env-like file exists in the project (payload cwd, hook cwd,
+#    CLAUDE_PROJECT_DIR; find depth <= 3), so a printf of any other text, or in a tree without .env files, passes.
+#  - a for loop over a dot-glob that can match .env (.e* .en? .[e]nv .*) whose command holds a reading verb (for f in .e*; do cat $f; done).
+# Not covered: other ways to build the name (brace expansion, variables, interpreters) and printf with its own expansions as arguments.
+build_guard() {
+  local inner dec a f w d found=0 reads v n verbs=" cat tac less more head tail nl od xxd hexdump strings base64 grep egrep fgrep rg ag cp mv source bat sort uniq cut paste awk sed diff jq tar zip "
+  local -a pa
+  while IFS= read -r inner; do
+    [ -n "$inner" ] || continue
+    inner=${inner#\$(}; inner=${inner%)}; inner=${inner#\`}; inner=${inner%\`}
+    case "$inner" in *\$*|*\`*) continue;; esac
+    pa=(); set -f
+    # shellcheck disable=SC2206  # word splitting of the literal printf arguments is the point; quotes are removed by hand
+    for a in ${inner#printf}; do a=${a//[\"\']/}; pa+=("$a"); done
+    set +f
+    [ "${#pa[@]}" -gt 0 ] || continue
+    case "${pa[0]}" in -*) pa=("${pa[@]:1}");; esac
+    [ "${#pa[@]}" -gt 0 ] || continue
+    dec=$(printf -- "${pa[0]}" "${pa[@]:1}" 2>/dev/null | tr '[:upper:]' '[:lower:]')
+    case "$dec" in *.env*|.|.e|.en) ;; *) continue;; esac
+    for d in "$(printf '%s' "$in" | jq -r '.cwd // empty' 2>/dev/null)" "$PWD" "${CLAUDE_PROJECT_DIR:-}"; do
+      [ -n "$d" ] && [ -d "$d" ] || continue
+      f=$(find "$d" -maxdepth 3 \( -name node_modules -o -name .git \) -prune -o -type f \( -name .env -o -name '.env.*' -o -name '*.env' -o -name .envrc \) ! -name '*.example' ! -name '*.sample' ! -name '*.template' -print -quit 2>/dev/null)
+      [ -n "$f" ] && found=1 && break
+    done
+    if [ "$found" = 1 ]; then
+      rule=env-printf-build; echo "Blocked: printf builds a .env file name at run time ($(san "$dec")) and a .env-like file exists in the project; .env files are off-limits (the user must handle .env themselves). Name the file you need explicitly." >&2; exit 2
+    fi
+  done < <(printf '%s\n' "$1" | grep -oE '\$\(printf[[:space:]][^()]*\)|`printf[[:space:]][^`]*`')
+  # for NAME in WORDS; do ... : a dot-glob that can match .env, with a reading verb in the command
+  if printf '%s\n' "$1" | grep -Eq '(^|[;&|(`[:space:]])for[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]+in[[:space:]]'; then
+    reads=0; set -f; for w in $(printf '%s\n' "$1" | tr ';&|()`<>' '          '); do v=${w##*/}; case "$verbs" in *" $v "*) reads=1; break;; esac; done; set +f
+    if [ "$reads" = 1 ]; then
+      while IFS= read -r inner; do
+        set -f
+        for w in $inner; do
+          case "$w" in *[\"\'\\\$]*) continue;; esac
+          case "$w" in .*) ;; *) continue;; esac
+          case "$w" in *[\*\?\[]*) ;; *) continue;; esac
+          for n in .env .env.local .envrc; do
+            # shellcheck disable=SC2254  # $w is deliberately a pattern here
+            case "$n" in $w) set +f; rule=env-glob-loop; echo "Blocked: a for loop over the glob $w can reach $n and feeds a reader; .env files are off-limits (the user must handle .env themselves). Name the files you need explicitly." >&2; exit 2;; esac
+          done
+        done
+        set +f
+      done < <(printf '%s\n' "$1" | grep -oE '(^|[;&|(`[:space:]])for[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]+in[[:space:]]+[^;&|)]*' | sed -E 's/^.*[[:space:]]in[[:space:]]+//')
+    fi
+  fi
 }
 # secret_path <path>: 0 when the path names a secret file by the same matchers as the file tools: .env* (not
 # .example/.sample/.template), private keys (*.pem *.key ... but not *.pub.pem, *.crt, CA bundles), id_rsa and the credential files.
@@ -672,6 +724,9 @@ strict_extra() {
       if printf '%s\n' "$c" | grep -Eq "(^|[[:space:];&|(])for[[:space:]]+$nm[[:space:]]+in[[:space:]]" &&
          ! printf '%s\n' "$c" | grep -Eq '(^|[[:space:];&|(])for[[:space:]]+'"$nm"'[[:space:]]+in[[:space:]][^;]*[*?[{]' &&
          ! printf '%s\n' "$c" | grep -Eq "(^|[[:space:];&|(])($nm\\+?=|read[[:space:]]([^;&|]*[[:space:]])?$nm([[:space:]]|;|\$))"; then continue; fi
+      # relax: every assignment of the name is a plain literal that cannot be a secret name (f=camelcase.go; cat "$f"), and the name is
+      # not also set by read or a for loop, or with an expansion
+      if ! printf '%s\n' "$c" | grep -Eq "(^|[[:space:];&|(])(read[[:space:]]([^;&|]*[[:space:]])?$nm([[:space:]]|;|\$)|for[[:space:]]+$nm[[:space:]])" && strict_literal_only "$c" "$nm"; then continue; fi
       deny="the variable $nm is set and then expanded in the same command"; break
     done
   fi
@@ -680,6 +735,42 @@ strict_extra() {
   fi
   [ -n "$deny" ] || return 0
   rule=strict-shell; echo "Blocked (strict shell mode): this command reads or copies files and also builds its target through shell indirection ($deny), which hides what it touches from the secret guard. Name the file literally, or compute the value in one command and read the literal path in the next. See docs/security.md (Strict shell mode)." >&2; exit 2
+}
+# strict_literal_only <command> <name>: 0 when every assignment of NAME in the command is a plain literal (letters, digits, _ . / + -;
+# quotes removed) with no secret-looking part: so f=camelcase.go; cat "$f" is no indirection. Any other value (an expansion, a glob, a
+# ~, "env", secret, key, pem, cred, token, pass, id_, ssh, aws, kube, docker, gnupg, netrc, npmrc, pypirc, shadow, proc, ..) is not.
+strict_literal_only() {
+  local v n=0
+  while IFS= read -r v; do
+    n=$((n+1))
+    v=${v//[\"\']/}
+    case "$v" in ''|*[!A-Za-z0-9_./+-]*|.*|*/.*) return 1;; esac   # a dot-leading name or path part could be a dotfile or a fragment of .env
+    case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in *env*|*secret*|*key*|*pem*|*cred*|*token*|*pass*|*id_*|*ssh*|*aws*|*kube*|*docker*|*gnupg*|*netrc*|*npmrc*|*pypirc*|*shadow*|*proc*|*..*|*p12*|*pfx*|*jks*) return 1;; esac
+  done < <(printf '%s\n' "$1" | grep -oE "(^|[[:space:];&|(])$2\\+?=[^[:space:];&|)]*" | sed -E "s/^[[:space:];&|(]*$2\\+?=//")
+  [ "$n" -gt 0 ]
+}
+# strict_relax_list <command>: prints the command with `ls | xargs`, `git ls-files | xargs` and $(git ls-files [| head -N]) reduced to
+# nothing/X when the listing provably holds no secret-looking name: plain `ls` (non-hidden entries of the cwd) or tracked files of the
+# repository in the cwd, each judged by secret_path. Left untouched otherwise, and when the command changes directory (cd is not modelled).
+strict_relax_list() {
+  local d f ok=1 c=$1
+  case "$c" in *"cd "*|*pushd*|*"git -C"*) printf '%s\n' "$c"; return 0;; esac
+  d=$(printf '%s' "$in" | jq -r '.cwd // empty' 2>/dev/null); [ -n "$d" ] || d=$PWD
+  [ -d "$d" ] || { printf '%s\n' "$c"; return 0; }
+  if printf '%s\n' "$c" | grep -Eq '(^|[;&|(`[:space:]])ls[[:space:]]*\|[[:space:]]*xargs[[:space:]]'; then
+    for f in "$d"/*; do [ -e "$f" ] || continue; secret_path "$f" && ok=0; done
+    [ "$ok" = 1 ] && c=$(printf '%s\n' "$c" | sed -E 's/(^|[;&|(`[:space:]])ls[[:space:]]*\|[[:space:]]*xargs[[:space:]]+/\1/')
+  fi
+  if printf '%s\n' "$c" | grep -Eq 'git[[:space:]]+ls-files([[:space:]]*\|[[:space:]]*(head|tail|sort)([[:space:]]+-[0-9n]*[[:space:]0-9]*)?)*[[:space:]]*(\)|`|\|[[:space:]]*xargs)'; then
+    ok=1
+    while IFS= read -r -d '' f; do secret_path "$f" && ok=0; done < <(git -C "$d" ls-files -z 2>/dev/null)
+    if [ "$ok" = 1 ]; then
+      c=$(printf '%s\n' "$c" | sed -E -e 's/\$\(git[[:space:]]+ls-files([[:space:]]*\|[[:space:]]*(head|tail|sort)([[:space:]]+-[0-9n]*[[:space:]0-9]*)?)*[[:space:]]*\)/X/g' \
+        -e 's/`git[[:space:]]+ls-files([[:space:]]*\|[[:space:]]*(head|tail|sort)([[:space:]]+-[0-9n]*[[:space:]0-9]*)?)*[[:space:]]*`/X/g' \
+        -e 's/(^|[;&|(`[:space:]])git[[:space:]]+ls-files[[:space:]]*\|[[:space:]]*xargs[[:space:]]+/\1/')
+    fi
+  fi
+  printf '%s\n' "$c"
 }
 strict_shell() {
   local pd c on=0 q="'" safe verbs pfx
@@ -707,6 +798,7 @@ strict_shell() {
       { if (match($0, re) && substr($0, RSTART + RLENGTH) ~ /^[ \t]*$/ && substr($0, 1, RSTART - 1) ~ /(^|[ \t])(-m|--message|--body|--title)([ \t]+|=)"$/ && index(substr($0, 1, RSTART - 1), "#") == 0 && index(substr($0, 1, RSTART - 1), q) == 0) { tag = substr($0, RSTART, RLENGTH); gsub(/^.*<<-?[ \t]*["'"'"']|["'"'"']$/, "", tag); pend = substr($0, 1, RSTART - 1) "X"; buf = $0; skip = 1; next } print }
       END { if (skip) print buf }')
   fi
+  c=$(strict_relax_list "$c")
   strict_extra "$c" "$pfx$verbs"
   safe='(pwd|date([ ]-u)?([ ]\+%(F|s|T|Y%m%d|Y-%m-%d|H%M%S|Y%m%d%H%M%S))?|whoami|hostname|nproc|uname([ ]-[smrno])?|git[ ](rev-parse[ ](HEAD|--short[ ]HEAD|--show-toplevel|--abbrev-ref[ ]HEAD)|branch[ ]--show-current))'
   c=$(printf '%s\n' "$c" | sed -E -e 's/\$\(\([-0-9A-Za-z_ +*\/%()]*\)\)/X/g' -e 's/\$\('"$safe"'\)/X/g' -e 's/`'"$safe"'`/X/g' -e 's/\$\{[A-Za-z_][A-Za-z0-9_]*\}/X/g')
@@ -1378,7 +1470,7 @@ if [ -n "$cmd" ]; then
   fi
   words=$(printf '%s\n' "$hcmd" | tr '\t;&|<>(){}=`$"'"'"',:@' '\n' | tr ' ' '\n' | tr '[:upper:]' '[:lower:]' |
     sed -e 's#\\#/#g' -e 's#[/.]*$##' |
-    grep -E '(^|/)(\.env([.*?[~].*)?|\.envrc|id_(rsa|dsa|ecdsa|ed25519)|credentials|\.netrc|\.pgpass|\.git-credentials|gradle\.properties|config|config\.json|\.pypirc|\.npmrc|application_default_credentials\.json|credentials\.db|access_tokens\.db|legacy_credentials|environ)$|(^|/)\.config/gcloud(/|$)')
+    grep -E '(^|/)(\.env([.*?[~].*)?|\.envrc|id_(rsa|dsa|ecdsa|ed25519)|credentials|\.netrc|\.pgpass|\.git-credentials|gradle\.properties|config|config\.json|\.pypirc|secrets\.(json|ya?ml|toml)|\.npmrc|application_default_credentials\.json|credentials\.db|access_tokens\.db|legacy_credentials|environ)$|(^|/)\.config/gcloud(/|$)')
   set -f; BASH_CTX=1
   for w in $words; do
     check_path "$w"
@@ -1386,6 +1478,7 @@ if [ -n "$cmd" ]; then
   done
   set +f
   glob_guard "$cmd"
+  build_guard "$cmd"
   search_guard "$cmd"
   exfil_guard "$cmd"
   kit_bash_guard "$cmd"

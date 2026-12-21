@@ -288,3 +288,25 @@ chk "H2: an explicit --mask still masks a tracked file" 0 "$H/tracked.pem"
 qx="$tmp/qx"; mkdir -p "$qx"; : > "$qx/my token.json"
 out=$(cd "$qx" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
 chk "L7: warning quotes names with spaces" 0 "my\\ token.json"
+# R6: /opt hidden under --minimal-root, --git-readonly, root-on-foreign-owner
+out=$(cd "$xm" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --minimal-root --dry-run -- true 2>&1); rc=$?
+chk "R6: --minimal-root does not expose /opt" 0 "!--ro-bind /opt"
+gr="$tmp/gr"; mkdir -p "$gr/.claude"; (cd "$gr" && git init -q . ) >/dev/null 2>&1
+out=$(cd "$gr" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --git-readonly --dry-run -- true 2>&1); rc=$?
+chk "R6: --git-readonly binds the whole .git read-only (bwrap)" 0 "--ro-bind $gr/.git $gr/.git"
+out=$(cd "$gr" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine docker --git-readonly --dry-run -- true 2>&1); rc=$?
+chk "R6: --git-readonly binds .git read-only (docker)" 0 "$gr/.git:/work/.git:ro"
+out=$(cd "$gr" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "R6: without --git-readonly .git itself stays writable" 0 "!--ro-bind $gr/.git $gr/.git "
+if [ "$(id -u)" = 0 ] && command -v setpriv >/dev/null 2>&1; then
+  fo="$tmp/fo"; mkdir -p "$fo"; chmod 755 "$tmp"; (cd "$fo" && git init -q . && echo a > f && git add f && git -c user.email=a@b -c user.name=t commit -qm i) >/dev/null 2>&1; chown -R 1234:1234 "$fo"
+  out=$(cd "$fo" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  chk "R6: root on a foreign-owned project drops to the owner (setpriv)" 0 "setpriv --reuid 1234 --regid 1234"
+  if command -v bwrap >/dev/null 2>&1 && bwrap --unshare-all --ro-bind / / true >/dev/null 2>&1; then
+    out=$(cd "$fo" && HOME="$fh" "$BASH_BIN" "$S" --engine bwrap --minimal-root -- sh -c 'touch w && git status --short && test ! -e /opt' 2>&1); rc=$?
+    chk "R6: live bwrap: foreign-owned project is writable and git works as root" 0 "?? w" "!dubious"
+    out=$(cd "$fo" && HOME="$fh" "$BASH_BIN" "$S" --engine bwrap --git-readonly -- sh -c 'touch .git/refs/heads/evil; echo r=$?; touch ok && echo w=$?' 2>&1); rc=$?
+    chk "R6: live bwrap: --git-readonly blocks .git writes, project stays writable" 0 "Read-only" "w=0"
+  fi
+else echo "skip  R6: needs root and setpriv for the foreign-owner test"; fi
+echo "sandbox tests: $pass passed, $fail failed"; [ "$fail" = 0 ]

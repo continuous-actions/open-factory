@@ -1497,5 +1497,16 @@ expect_fail "--finish with --into-default is refused" '--finish cannot be combin
 printf 'alpha: a/\nalpha: b/\n' > "$T/dup.m"; expect_fail "duplicate lane names the format and init" "name: glob glob.*'lanes init'" lc "$R" plan "$T/dup.m"
 printf 'just words\n' > "$T/bad.m"; expect_fail "unknown format names the format and init" "'lane-name: globs'.*'lanes init'" lc "$R" plan "$T/bad.m"
 
+# ---- round 7: flat repo example manifest and python setup script ----
+R="$T/flatpy"; mkdir -p "$R"; git -C "$R" init -q; git -C "$R" symbolic-ref HEAD refs/heads/main
+printf '[project]\nname="x"\n' > "$R/pyproject.toml"; echo 1 > "$R/app.py"; echo 1 > "$R/test_app.py"; echo r > "$R/README.md"
+git -C "$R" add -A; git -C "$R" commit -q -m init
+expect_fail "flat init prints a ready-to-paste example by role" 'Example manifest for this flat repo' lc "$R" init "$T/flatpy.lanes"
+grep -q '^  tests: test_app.py' "$T/out" && grep -q '^  docs: README.md' "$T/out" && ok "flat example has tests and docs roles" || bad "flat example roles" "$(tr '\n' '|' <"$T/out")"
+[ -f "$R/.factory/lanes-setup.sh" ] && bash -n "$R/.factory/lanes-setup.sh" && grep -q "venv" "$R/.factory/lanes-setup.sh" && grep -q "pip install -q -e" "$R/.factory/lanes-setup.sh" && ok "python init writes .factory/lanes-setup.sh" || bad "python setup script"
+grep -q "\-\-setup 'bash .factory/lanes-setup.sh'" "$T/out" && ok "python init prints the one-line --setup instruction" || bad "setup instruction" "$(tr '\n' '|' <"$T/out")"
+echo "# mine" > "$R/.factory/lanes-setup.sh"; lc "$R" init "$T/flatpy.lanes" >/dev/null 2>&1
+[ "$(cat "$R/.factory/lanes-setup.sh")" = "# mine" ] && ok "existing lanes-setup.sh is never overwritten" || bad "setup overwritten"
+
 [ "$fail" -eq 0 ] && echo "all lanes tests passed"
 exit "$fail"

@@ -286,7 +286,7 @@ bfind() {
       for (k = 1; k <= 2; k++) { r = (k == 1 ? R1 : R2); if (r == "" || r == "/") continue
         while ((i = index(p, r "/")) > 0) p = substr(p, 1, i - 1) substr(p, i + length(r) + 1) }
       sub(/^\.\//, "", p); return p }
-    function emitF(f, m) { print nm "|F|" strip(f) "|" m }
+    function emitF(f, m) { gsub(/[ \t][ \t]+/, " ", m); print nm "|F|" strip(f) "|" m }
     function emitU(t) { t = strip(t); gsub(/[0-9]+/, "N", t); gsub(/^[ \t]+|[ \t]+$/, "", t); print nm "|U|" t }
     function flush() { if (hdr != "") { emitU(hdr); hdr = "" } }
     BEGIN { R1 = norm(r1); R2 = norm(r2); sub(/\/+$/, "", R1); sub(/\/+$/, "", R2); nm = "" }
@@ -298,6 +298,10 @@ bfind() {
     nm == "" { next }
     /^[ \t]*$/ { next }
     /^(FAIL|HINT|NOTE): / || /^factory-(check|stack):/ || /^::(end)?group::/ { next }
+    # tool summary lines and source-context gutters (ruff full format, eslint/ruff totals) carry no finding and change with every edit
+    /^[ \t]*[0-9]*[ \t]*\|([ \t]|$)/ || /^[ \t]*help: / || /^[ \t]*= (help|note): / || /^[ \t]+[0-9]*[ \t]*[-+] / { next }
+    /^Found [0-9]+ errors?\.?$/ || /^\[\*\] [0-9]+ fixable/ || /^No fixes available/ || /^[0-9]+ fixable with/ { next }
+    /^[ \t]*✖ [0-9]+ problems? / || /^[ \t]*[0-9]+ errors? and [0-9]+ warnings? potentially fixable/ { next }
     /^[A-Z]+[0-9]+ / { flush(); hdr = $0; next }
     /^[ \t]*--> / && hdr != "" { q = $0; sub(/^[ \t]*--> /, "", q); sub(/:[0-9]+(:[0-9]+)?$/, "", q); emitF(q, hdr); hdr = ""; next }
     { flush() }
@@ -343,7 +347,7 @@ if [ -n "$baseref" ] && [ "$fail" != 0 ] && [ "$reqfail" = 0 ] && [ -z "$only" ]
       [ -z "$bcf" ] || rm -f "$bcf"
       [ -n "$fnames" ] || allx=0
       for nmf in $(printf '%s' "$fnames" | tr ',' ' '); do excusable "$nmf" || allx=0; done
-      if [ "$allx" = 0 ]; then echo "factory-check: --baseline-ref: not every failed check is a formatting/lint check ($(printf '%s' "$fnames" | sed 's/,/, /g')); only those (and custom names listed in baseline-excusable= in $baseref's .factory/stack.conf) can be pre-existing noise; failing as usual" >&2
+      if [ "$allx" = 0 ]; then echo "factory-check: --baseline-ref: baseline refused: $(printf '%s' "$fnames" | sed 's/,/, /g') failed, and not every failed check is a formatting/lint check. Tests, panic-scan, clippy, type and compile checks can never be excused as pre-existing, so fix those; only formatting/lint checks (and custom names listed in baseline-excusable= in $baseref's .factory/stack.conf) can be pre-existing noise; failing as usual" >&2
       else bgo=1; fi
     fi
     if [ "$bgo" = 1 ]; then

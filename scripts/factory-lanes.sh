@@ -1931,6 +1931,46 @@ mvn_units() {
   printf '%s' "$lines" >> "$TMPF.units"
   return 0
 }
+# flat_example: a ready-to-paste manifest for a flat repo, split by file role (source, tests, docs) from the tracked files
+flat_example() {
+  local f top src="" tst="" doc="" ns=0 nt=0 nd=0 seen=" "
+  while IFS= read -r f; do
+    case $f in *[[:space:]]*|.*|AGENTS.md|CLAUDE.md|scripts/pr-guard-paths.sh|scripts/risk-tier.sh) continue ;; esac
+    case $f in */*) top=${f%%/*}/ ;; *) top=$f ;; esac
+    case $seen in *" $top "*) continue ;; esac; seen="$seen$top "
+    case $top in
+      test/|tests/|spec/|__tests__/|*_test.*|test_*|*.test.*|*.spec.*) [ "$nt" -ge 12 ] || { tst="$tst $top"; nt=$((nt + 1)); } ;;
+      docs/|doc/|*.md|*.rst|*.txt|LICENSE*) [ "$nd" -ge 12 ] || { doc="$doc $top"; nd=$((nd + 1)); } ;;
+      *) [ "$ns" -ge 12 ] || { src="$src $top"; ns=$((ns + 1)); } ;;
+    esac
+  done < <(g ls-files 2>/dev/null)
+  echo "Example manifest for this flat repo (split by file role; paste it into a file OUTSIDE the repo, check with 'plan FILE', then 'start FILE'):"
+  [ -z "$src" ] || echo "  source:$src"
+  [ -z "$tst" ] || echo "  tests:$tst"
+  [ -z "$doc" ] || echo "  docs:$doc"
+  [ -n "$src$tst$doc" ] || echo "  (no files to split)"
+}
+# py_setup_script: for a Python project, write .factory/lanes-setup.sh (never overwrites) that makes a venv with the project installed editable plus test deps
+py_setup_script() {
+  local f py=0 t=$TOP/.factory/lanes-setup.sh
+  for f in pyproject.toml setup.py setup.cfg requirements.txt; do g ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && py=1; done
+  [ "$py" -eq 1 ] || return 0
+  if [ -e "$t" ]; then echo "note: $t already exists; left as it is. Use it with: --setup 'bash .factory/lanes-setup.sh'" >&2; return 0; fi
+  mkdir -p "$TOP/.factory" && cat > "$t" <<'PYS'
+#!/usr/bin/env bash
+# Written by factory-lanes.sh init: creates .venv, installs this project in editable mode with test deps. Edit as needed.
+set -eu
+python3 -m venv .venv
+.venv/bin/python -m pip install -q --upgrade pip
+for r in requirements.txt requirements-dev.txt requirements-test.txt; do [ ! -f "$r" ] || .venv/bin/python -m pip install -q -r "$r"; done
+if [ -f pyproject.toml ] || [ -f setup.py ] || [ -f setup.cfg ]; then
+  .venv/bin/python -m pip install -q -e '.[test]' || .venv/bin/python -m pip install -q -e '.[dev]' || .venv/bin/python -m pip install -q -e .
+fi
+.venv/bin/python -m pip install -q pytest
+PYS
+  [ -s "$t" ] || return 0
+  echo "note: Python project: wrote .factory/lanes-setup.sh (venv + editable install + test deps). Commit it on main (git add .factory/lanes-setup.sh && git commit), then pass: --setup 'bash .factory/lanes-setup.sh'  (and set python-venv=1 in .factory/stack.conf)" >&2
+}
 cmd_init() {
   local nreal mc cwd0 out="" top n i f u c nm base lane sub rest ctr fl root_ok units="" cnt unit nl=0 txt tmp rootf=""
   [ $# -le 1 ] || die "usage: init [FILE]   (FILE '-' prints to stdout)"
@@ -2009,6 +2049,8 @@ cmd_init() {
   nl=$(wc -l < "$TMPF.sorted" | tr -d ' ')
   if [ "$nl" -le 0 ]; then
     init_tmp_rm
+    flat_example >&2
+    [ "$out" = - ] || py_setup_script
     die "no lane-able directories found (tracked, not protected, safe names). This looks like a flat project (for example one Go package at the root): lanes need disjoint paths, so there is nothing to split automatically. Write a manifest by hand if you can name disjoint file groups, for example:
   api: api/ handlers.go
   docs: docs/ README.md
@@ -2083,10 +2125,12 @@ cmd_init() {
   [ "$mvn" -ne 1 ] || echo "note: Maven/Gradle layout: lanes are src/main and src/test; build files at the root (pom.xml, build.gradle) belong to no lane, edit the manifest by hand if a lane must change them" >&2
   if [ "$nreal" -lt 2 ]; then
     echo "WARNING: this project looks flat (${nreal} lane-able top-level director$([ "$nreal" -eq 1 ] && echo y || echo ies) with their own files): lanes may not parallelise. Lanes only help when their paths are disjoint; edit the manifest to split by real module boundaries, or skip lanes for this repo" >&2
+    flat_example >&2
   elif [ -n "$root_ok" ] && [ "$(printf '%s\n' $root_ok | wc -l | tr -d ' ')" -gt 20 ]; then
     echo "WARNING: more than 20 loose files at the repo root belong to no lane; a lane that edits them needs a manifest line by hand" >&2
   fi
   if [ "$out" = - ]; then cat "$tmp"; rm -f "$tmp"; return 0; fi
+  py_setup_script
   # fails if $out appeared meanwhile (hard link never replaces; noclobber covers filesystems without links)
   if ! ln "$tmp" "$out" 2>/dev/null; then
     ( set -C; cat "$tmp" > "$out" ) 2>/dev/null || { rm -f "$tmp"; die "cannot create $out (exists, or its directory is not writable); pass another FILE"; }

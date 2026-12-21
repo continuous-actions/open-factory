@@ -268,12 +268,15 @@ grep -q '\.\.\. and 5 more' "$T/out" && [ "$(grep -c '^  ?? u' "$T/out")" = 20 ]
 
 # ---- merge gate: checks in each lane, risk tier per lane, integration branch ----
 R=$(newrepo g1); BASE=$(git -C "$R" rev-parse HEAD)
-expect_ok "start g1" lc "$R" start "$(m g1 $'alpha: a/\nbeta: b/\nsec: auth/')"
+MG1=$(m g1 $'alpha: a/\nbeta: b/\nsec: auth/')
+expect_ok "start g1" lc "$R" start "$MG1"
 for l in alpha beta; do d=a; [ "$l" = beta ] && d=b; echo "$l" > "$R/.factory/lanes/$l/$d/new-$l.txt"; git -C "$R/.factory/lanes/$l" add -A; git -C "$R/.factory/lanes/$l" commit -qm "$l"; done
 mkdir -p "$R/.factory/lanes/sec/auth"; echo k > "$R/.factory/lanes/sec/auth/secrets.py"; git -C "$R/.factory/lanes/sec" add -A; git -C "$R/.factory/lanes/sec" commit -qm sec
 expect_fail "merge refuses unknown lane" 'unknown lane' lc "$R" merge nope
+[ "$(wc -l < "$T/out" | tr -d ' ')" -le 3 ] && grep -q 'usage: merge' "$T/out" && ok "merge: unknown argument gives a usage error of at most 3 lines" || bad "merge usage error shape" "$(tr '\n' '|' <"$T/out")"
 rm -f "$T/checks.log"
-STUB_CHECK_LOG="$T/checks.log" STUB_CHECK_FAIL=beta lc "$R" merge >"$T/out" 2>&1; rc=$?
+# R6 #2: merge takes the manifest like plan/start does
+STUB_CHECK_LOG="$T/checks.log" STUB_CHECK_FAIL=beta lc "$R" merge "$MG1" >"$T/out" 2>&1; rc=$?
 [ "$rc" -ne 0 ] && ok "merge exits nonzero when a lane is refused" || bad "merge exits nonzero when a lane is refused"
 grep -q '^lane alpha: checks pass .*tier T1' "$T/out" && ok "tier printed per lane" || bad "tier printed per lane" "$(tr '\n' '|' <"$T/out")"
 grep -q '^refuse beta: checks failed' "$T/out" && grep -q 'stub tests FAILED in beta' "$T/out" && ok "failing checks refuse the lane and show the log tail" || bad "failing checks refuse the lane" "$(tr '\n' '|' <"$T/out")"
@@ -309,6 +312,15 @@ expect_fail "existing lanes/<plan> without the base refused" 'not this run.s int
 expect_ok "--into-default merges into main" lc "$R" merge --into-default
 grep -q 'merging into the default branch main' "$T/out" && [ "$(git -C "$R" log --merges --oneline main | wc -l | tr -d ' ')" = 1 ] && ok "--into-default says so and merges into main" || bad "--into-default" "$(tr '\n' '|' <"$T/out")"
 expect_fail "start --name rejects bad names" '--name' lc "$(newrepo g3b)" start --name 'Bad_Name' "$(m g3b 'p: a/')"
+
+# merge FILE must be the manifest recorded at start (also for --name runs); anything else is an error and merges nothing
+R=$(newrepo g3m); MF=$(m g3m 'p: a/'); OTHER=$(m g3m-other 'p: a/')
+expect_ok "start g3m (--name)" lc "$R" start --name feat-m "$MF"
+echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" commit -qam p
+expect_fail "merge with a different manifest file is refused" 'not the manifest this run was started from' lc "$R" merge --no-checks "$OTHER"
+! git -C "$R" show-ref --quiet --verify refs/heads/lanes/feat-m && ok "refused manifest merged nothing" || bad "refused manifest merged nothing"
+expect_ok "merge with the recorded manifest (--name run) works" lc "$R" merge --no-checks "$MF"
+git -C "$R" show-ref --quiet --verify refs/heads/lanes/feat-m && ok "recorded manifest merged the lane" || bad "recorded manifest merged the lane"
 
 # no factory-check.sh in the main checkout: refused unless --no-checks
 R=$(newrepo g4); git -C "$R" rm -q scripts/factory-check.sh; git -C "$R" commit -qm nocheck

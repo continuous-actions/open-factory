@@ -24,9 +24,12 @@ set -u
 # installer's source, serves the directory it was started in) and never with --no-root. A project that carries its own copy of the kit
 # (this script's parent directory is the current directory) is its own root.
 sdir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P); origpwd=$PWD; noroot=0
+# go-fmt body (kept out of the check list so --list stays readable); run as: factory-stack.sh --gofmt-check, in the project directory
+gofmt_check() { ( l=$(mktemp) || exit 1; f=$(mktemp) || exit 1; trap "rm -f $l $f" EXIT; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -z --cached --others --exclude-standard -- "*.go" > "$l" || exit 1; else find . \( -name .factory -o -name .git -o -name vendor \) -prune -o -type f -name "*.go" -print0 > "$l" || exit 1; fi; : > "$f"; while IFS= read -r -d "" p; do case "$p" in .factory/*|./.factory/*) continue;; esac; if [ -f "$p" ]; then printf "%s\0" "$p" >> "$f"; fi; done < "$l"; out=""; if [ -s "$f" ]; then out=$(xargs -0 gofmt -l -- < "$f") || exit 1; fi; [ -z "$out" ] || { printf "%s\n" "$out"; echo "gofmt: files above are not formatted" >&2; exit 1; } ); }
 mode=""; only=""; failfile=""; fullout=0; norust=0; quick=0; reqcomplete=0; incomplete=0; conf=.factory/stack.conf; confset=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --gofmt-check) gofmt_check; exit $?;;
     --check-rust-tests) mode=rustreg;; --print-baseline-excusable) mode=bexc;; --list) mode=list;; --run) mode=run;; --no-rust) norust=1;; --quick) quick=1;; --init) mode=init;; --require-complete) reqcomplete=1;; --no-root) noroot=1;; --full-output) fullout=1;;
     --only) [ $# -ge 2 ] || { echo "factory-stack: --only needs a comma-separated list of check names" >&2; exit 2; }; only=$2; shift;;
     --failed-file) [ $# -ge 2 ] && [ -n "$2" ] || { echo "factory-stack: --failed-file needs a path" >&2; exit 2; }; failfile=$2; shift;;
@@ -340,7 +343,7 @@ fi
 # Go
 if mfok go.mod; then
   # git-tracked and untracked-but-not-ignored .go files only (never the .factory/ lane worktrees, .git or other tool dirs); outside git a pruned find
-  add go go-fmt 'l=$(mktemp) || exit 1; f=$(mktemp) || exit 1; trap "rm -f $l $f" EXIT; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -z --cached --others --exclude-standard -- "*.go" > "$l" || exit 1; else find . \( -name .factory -o -name .git -o -name vendor \) -prune -o -type f -name "*.go" -print0 > "$l" || exit 1; fi; : > "$f"; while IFS= read -r -d "" p; do case "$p" in .factory/*|./.factory/*) continue;; esac; if [ -f "$p" ]; then printf "%s\0" "$p" >> "$f"; fi; done < "$l"; out=""; if [ -s "$f" ]; then out=$(xargs -0 gofmt -l -- < "$f") || exit 1; fi; [ -z "$out" ] || { printf "%s\n" "$out"; echo "gofmt: files above are not formatted" >&2; exit 1; }'
+  add go go-fmt "bash $(printf '%q' "$sdir/factory-stack.sh") --gofmt-check"
   add go go-vet 'go vet ./...'
   add go go-test 'go test ./...' 1
   # extra analyzers run only when installed (never a failure for being absent); opt in to others in .factory/stack.conf

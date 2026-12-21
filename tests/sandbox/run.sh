@@ -288,3 +288,52 @@ chk "H2: an explicit --mask still masks a tracked file" 0 "$H/tracked.pem"
 qx="$tmp/qx"; mkdir -p "$qx"; : > "$qx/my token.json"
 out=$(cd "$qx" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
 chk "L7: warning quotes names with spaces" 0 "my\\ token.json"
+# R6: /opt hidden under --minimal-root, --git-readonly, root-on-foreign-owner
+out=$(cd "$xm" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --minimal-root --dry-run -- true 2>&1); rc=$?
+chk "R6: --minimal-root does not expose /opt" 0 "!--ro-bind /opt"
+gr="$tmp/gr"; mkdir -p "$gr/.claude"; (cd "$gr" && git init -q . ) >/dev/null 2>&1
+out=$(cd "$gr" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --git-readonly --dry-run -- true 2>&1); rc=$?
+chk "R6: --git-readonly binds the whole .git read-only (bwrap)" 0 "--ro-bind $gr/.git $gr/.git"
+out=$(cd "$gr" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine docker --git-readonly --dry-run -- true 2>&1); rc=$?
+chk "R6: --git-readonly binds .git read-only (docker)" 0 "$gr/.git:/work/.git:ro"
+out=$(cd "$gr" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "R6: without --git-readonly .git itself stays writable" 0 "!--ro-bind $gr/.git $gr/.git "
+# R6b: --bin sets PATH for the sandboxed command only; --ro binds without PATH
+mkdir -p "$tmp/tb/bin" "$tmp/tb/lib"
+out=$(cd "$tmp/p" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --bin "$tmp/tb/bin" --ro "$tmp/tb/lib" --dry-run -- true 2>&1); rc=$?
+chk "R6b: --bin sets PATH via --setenv (child only) and --ro binds read-only" 0 "--ro-bind $tmp/tb/bin $tmp/tb/bin" "--ro-bind $tmp/tb/lib $tmp/tb/lib" "--setenv PATH $tmp/tb/bin:" "!--setenv PATH $tmp/tb/lib"
+out=$(cd "$tmp/p" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine docker --ro "$tmp/tb/lib" --dry-run -- true 2>&1); rc=$?
+chk "R6b: --ro on docker" 0 "$tmp/tb/lib:$tmp/tb/lib:ro"
+# R6b L5: --git-readonly --guards rw with a .git file pointing at a git dir inside the project
+mkdir -p "$tmp/gw"; (cd "$tmp/gw" && git init -q main && cd main && echo a > f && git add f && git -c user.email=a@b -c user.name=t commit -qm i && git worktree add -q "$tmp/gw/wt" -b wtb) >/dev/null 2>&1
+mkdir -p "$tmp/gw2"; (cd "$tmp/gw2" && git init -q . && echo a > f && git add f && git -c user.email=a@b -c user.name=t commit -qm i && git worktree add -q "$tmp/gw2/wt" -b wtb) >/dev/null 2>&1
+out=$(cd "$tmp/gw2/wt" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --git-readonly --guards rw --dry-run -- true 2>&1); rc=$?
+chk "R6b: --git-readonly --guards rw binds the in-project git dir of a .git file read-only" 0 "--ro-bind $tmp/gw2/wt/.git $tmp/gw2/wt/.git"
+out=$(cd "$tmp/gw2" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --git-readonly --guards rw --project "$tmp/gw2" --dry-run -- true 2>&1); rc=$?
+chk "R6b: --git-readonly --guards rw binds .git of a normal repo" 0 "--ro-bind $tmp/gw2/.git $tmp/gw2/.git"
+if [ "$(id -u)" = 0 ] && command -v setpriv >/dev/null 2>&1; then
+  fo="$tmp/fo"; mkdir -p "$fo"; chmod 755 "$tmp"; (cd "$fo" && git init -q . && echo a > f && git add f && git -c user.email=a@b -c user.name=t commit -qm i) >/dev/null 2>&1; chown -R 1234:1234 "$fo"
+  out=$(cd "$fo" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  chk "R6: root on a foreign-owned project drops to the owner (setpriv)" 0 "setpriv --reuid 1234 --regid 1234"
+  # R6b M6: host-side git as root on a foreign-owned repo must still list tracked files (dubious ownership), so a tracked .env is not masked
+  echo K=1 > "$fo/.env"; (cd "$fo" && git add -f .env && git -c user.email=a@b -c user.name=t commit -qm e) >/dev/null 2>&1; chown -R 1234:1234 "$fo"
+  out=$(cd "$fo" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  chk "R6b: root + foreign-owned repo: tracked .env is seen as tracked (safe.directory), not masked" 0 "!--ro-bind /tmp/factory-sandbox-mask.DRYRUN $fo/.env" "!masked secret files (1"
+  # R6b L: owner 1000:0 (gid root) must still drop privileges
+  fo2="$tmp/fo2"; mkdir -p "$fo2"; chown 1000:0 "$fo2"
+  out=$(cd "$fo2" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  chk "R6b: owner 1000:0 still drops to uid 1000" 0 "setpriv --reuid 1000 --regid 0"
+  # R6b M7: .factory/runs created by root is owned by the project owner
+  mkdir -p "$tmp/fr/.factory"; chown 1234:1234 "$tmp/fr" "$tmp/fr/.factory"
+  out=$(cd "$tmp/fr" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  [ ! -d "$tmp/fr/.factory/runs" ] && ok "R6b: --dry-run does not create .factory/runs" || bad "dry-run created runs" "$out"
+  out=$(cd "$tmp/fr" && HOME="$fh" PATH="$tmp/fb:/usr/bin:/bin" "$BASH_BIN" "$S" --engine bwrap -- true 2>&1); rc=$?
+  [ "$(stat -c %u "$tmp/fr/.factory/runs" 2>/dev/null)" = 1234 ] && ok "R6b: .factory/runs is owned by the project owner" || bad ".factory/runs owner" "$(stat -c %u "$tmp/fr/.factory/runs" 2>&1) $out"
+  if command -v bwrap >/dev/null 2>&1 && bwrap --unshare-all --ro-bind / / true >/dev/null 2>&1; then
+    out=$(cd "$fo" && HOME="$fh" "$BASH_BIN" "$S" --engine bwrap --minimal-root -- sh -c 'touch w && git status --short && test ! -e /opt' 2>&1); rc=$?
+    chk "R6: live bwrap: foreign-owned project is writable and git works as root" 0 "?? w" "!dubious"
+    out=$(cd "$fo" && HOME="$fh" "$BASH_BIN" "$S" --engine bwrap --git-readonly -- sh -c 'touch .git/refs/heads/evil; echo r=$?; touch ok && echo w=$?' 2>&1); rc=$?
+    chk "R6: live bwrap: --git-readonly blocks .git writes, project stays writable" 0 "Read-only" "w=0"
+  fi
+else echo "skip  R6: needs root and setpriv for the foreign-owner test"; fi
+echo "sandbox tests: $pass passed, $fail failed"; [ "$fail" = 0 ]

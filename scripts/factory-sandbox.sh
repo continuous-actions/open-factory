@@ -2,7 +2,7 @@
 # Run a command inside an OS-level sandbox (bubblewrap or Docker): read-only system, the project directory the only writable
 # place, no home directory, no ~/.ssh ~/.aws ~/.config/gcloud, no docker socket, optionally no network.
 # Usage: scripts/factory-sandbox.sh [--engine auto|docker|bwrap] [--net none|default] [--env NAME]... [--guards ro|rw]
-#          [--image IMAGE] [--project DIR] [--bin DIR]... [--no-mask-secrets] [--mask GLOB]... [--minimal-root] [--dry-run] -- CMD [ARG...]
+#          [--image IMAGE] [--project DIR] [--bin DIR]... [--ro DIR]... [--no-mask-secrets] [--mask GLOB]... [--minimal-root] [--git-readonly] [--dry-run] -- CMD [ARG...]
 #   e.g. scripts/factory-sandbox.sh --net none -- bash scripts/factory-run.sh "fix the bug" --tool claude
 # --dry-run prints the exact engine command (shell-quoted) and runs nothing; it does not need the engine installed
 # when --engine is given. --env NAME passes that one host variable through (the environment is otherwise empty apart from
@@ -16,19 +16,24 @@
 # *.pem, *.env, the exact SSH key names id_rsa id_dsa id_ecdsa id_ed25519, .pypirc, .netrc, the exact names credentials credentials.json credentials.db, files under .aws; .npmrc is not masked by default (use --mask .npmrc); depth <= 4, node_modules and .git skipped) are hidden by
 # binding an empty read-only file over them, so the agent reads an empty file. --no-mask-secrets turns that off; --mask GLOB adds a pattern
 # (a name glob such as '*.p12', or a path glob such as 'config/*.key'). --dry-run lists the masked paths. See docs/sandbox.md for what this does and does not protect.
-# --minimal-root (bwrap only; recommended): bind only /usr /bin /sbin /lib /lib64, a short list of /etc files and /opt instead of the whole
+# --minimal-root (bwrap only; recommended): bind only /usr /bin /sbin /lib /lib64 and a short list of /etc files (not /opt) instead of the whole
 # host root, so the rest of the host filesystem (/mnt /media /srv /var, other /etc files) is not readable. Default stays --ro-bind / /.
 # Also masked: .envrc, secrets.{env,json,yaml,yml,toml}, *.key *.p12 *.pfx *.keystore, (git-tracked files are never masked, only warned about; --mask still forces), .git-credentials,
 # .docker/config.json. A WARNING lists secret-looking config files that stay unmasked (add --mask). .envrc is a guard; .direnv stays writable (direnv layout writes there).
+# --git-readonly: mount the whole .git directory read-only (for read-only investigation: git add/commit/checkout/branch then fail inside).
+# Without it .git/refs and .git/objects stay writable: a sandboxed agent can forge branches, so never trust local branch state from a run.
+# --bin DIR binds only that directory (read-only) and prepends it to the PATH of the sandboxed command (not of this launcher); --ro DIR binds
+# one more directory read-only without touching PATH (a tool in /opt/x/bin that needs /opt/x/lib gets --bin /opt/x/bin --ro /opt/x/lib).
+# As root on a project owned by another user, bwrap starts under setpriv as that owner so the project is writable and git works.
 # Bash 3.2 compatible. Exit 2 on a usage error or when no engine is available; otherwise the command's own exit code.
 set -u
 orig_args=("$@")
 die() { echo "factory-sandbox: $*" >&2; exit 2; }
 have() { command -v "$1" >/dev/null 2>&1; }
-usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
 
 engine=auto; net=none; guards=ro; dry=0; image=${OPEN_FACTORY_SANDBOX_IMAGE:-}; proj=""
-minroot=0; envs=(); mask=1; masks=(); bins=(); maskf=""
+gitro=0; minroot=0; envs=(); mask=1; masks=(); bins=(); ros=(); maskf=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --engine) [ $# -ge 2 ] || die "--engine needs a value"; engine=$2; shift 2;;
@@ -38,9 +43,11 @@ while [ $# -gt 0 ]; do
     --project) [ $# -ge 2 ] || die "--project needs a value"; proj=$2; shift 2;;
     --env) [ $# -ge 2 ] || die "--env needs a variable name"; envs+=("$2"); shift 2;;
     --bin) [ $# -ge 2 ] || die "--bin needs a directory"; [ -d "$2" ] || die "--bin: not a directory: $2"; case "$2" in /*[[:space:]]*|/*:*|/*,*) die "--bin path must not contain spaces, colons or commas";; /*) ;; *) die "--bin needs an absolute path";; esac; bins+=("$2"); shift 2;;
+    --ro) [ $# -ge 2 ] || die "--ro needs a directory"; [ -d "$2" ] || die "--ro: not a directory: $2"; case "$2" in /*[[:space:]]*|/*:*|/*,*) die "--ro path must not contain spaces, colons or commas";; /*) ;; *) die "--ro needs an absolute path";; esac; ros+=("$2"); shift 2;;
     --no-mask-secrets) mask=0; shift;;
     --mask) [ $# -ge 2 ] || die "--mask needs a glob"; case "$2" in ''|*$'\n'*|/*|*..*) die "--mask takes a relative name or path glob inside the project, not '$2'";; esac; masks+=("$2"); shift 2;;
     --minimal-root) minroot=1; shift;;
+    --git-readonly) gitro=1; shift;;
     --dry-run) dry=1; shift;;
     -h|--help) usage; exit 0;;
     --) shift; break;;
@@ -98,7 +105,7 @@ explicit_mask() { # explicit_mask <rel>: true when a user --mask glob names this
   done; return 1
 }
 if [ "$mask" = 1 ] && have git && [ -e "$proj/.git" ]; then
-  tracked=$'\n'$(git -C "$proj" ls-files 2>/dev/null)$'\n'
+  tracked=$'\n'$(git -c safe.directory="$proj" -C "$proj" ls-files 2>/dev/null)$'\n'
 fi
 if [ "$mask" = 1 ] || [ ${#masks[@]} -gt 0 ]; then
   fargs=()
@@ -121,7 +128,7 @@ if [ "$mask" = 1 ] || [ ${#masks[@]} -gt 0 ]; then
     fi
     case "$mrel" in *$'\n'*) die "cannot mask a path with a newline in it";; esac
     mpaths+=("$mrel")
-  done < <(find "$proj" -maxdepth 4 \( -name node_modules -o -name .git \) -prune -o -type f \( "${fargs[@]}" \) -print0 2>/dev/null | LC_ALL=C sort -z)
+  done < <(PATH=/usr/bin:/bin find "$proj" -maxdepth 4 \( -name node_modules -o -name .git \) -prune -o -type f \( "${fargs[@]}" \) -print0 2>/dev/null | PATH=/usr/bin:/bin LC_ALL=C sort -z)
 fi
 
 # WARNING: secret-looking config files that are NOT masked (name says secret/token/password/credential/apikey + a config extension)
@@ -166,13 +173,17 @@ if [ "$guards" = ro ]; then
            .open-factory/trust .open-factory/manifest.json .open-factory/strict-shell; do gadd "$g"; done
   [ -L "$proj/.factory" ] && die "refusing: guard path .factory is a symlink"
   [ -L "$proj/.open-factory" ] && die "refusing: guard path .open-factory is a symlink"
-  if [ -d "$proj/.factory" ] && [ ! -d "$proj/.factory/runs" ] && [ "$dry" = 0 ]; then mkdir -p "$proj/.factory/runs" || die "cannot create .factory/runs"; fi
+  if [ -d "$proj/.factory" ] && [ ! -d "$proj/.factory/runs" ] && [ "$dry" = 0 ]; then
+    mkdir -p "$proj/.factory/runs" || die "cannot create .factory/runs"
+    # created by root on a project owned by someone else, the directory would be unwritable for the sandbox user: give it to the owner
+    if [ "$(id -u 2>/dev/null)" = 0 ]; then chown "$(stat -c '%u:%g' "$proj/.factory" 2>/dev/null || stat -f '%u:%g' "$proj/.factory" 2>/dev/null || echo 0:0)" "$proj/.factory/runs" 2>/dev/null || true; fi
+  fi
   # git: hooks, config and info of the repository. .git is a directory, or a file (worktree) pointing at a git dir that may
   # live inside the project; a git dir outside the project is already read-only (the rest of the host is mounted read-only).
   [ -d "$proj/.git" ] && gdirs=".git"
   [ -f "$proj/.git" ] && gadd .git
   if [ -e "$proj/.git" ] && have git; then
-    for gd in "$(git -C "$proj" rev-parse --absolute-git-dir 2>/dev/null)" "$(git -C "$proj" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; do
+    for gd in "$(git -c safe.directory="$proj" -C "$proj" rev-parse --absolute-git-dir 2>/dev/null)" "$(git -c safe.directory="$proj" -C "$proj" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; do
       case "$gd" in "$proj"/*) rel=${gd#"$proj"/}; case " $gdirs " in *" $rel "*) ;; *) gdirs="$gdirs $rel";; esac;; esac
     done
   fi
@@ -183,9 +194,20 @@ if [ "$guards" = ro ]; then
     esac
     for g in hooks config info; do gadd "$gd/$g"; done
     # a missing hooks dir is protected too (otherwise the agent creates one that runs on the next host-side git command)
-    [ -e "$proj/$gd/hooks" ] || [ -L "$proj/$gd/hooks" ] || placeholders+=("$gd/hooks")
+    [ -e "$proj/$gd/hooks" ] || [ -L "$proj/$gd/hooks" ] || [ "$gitro" = 1 ] || placeholders+=("$gd/hooks")
   done
 fi
+if [ "$gitro" = 1 ] && [ "$guards" != ro ]; then
+  # --git-readonly with --guards rw: the git dir must still be found when .git is a file pointing at a git dir inside the project
+  [ -d "$proj/.git" ] && gdirs=".git"
+  [ -f "$proj/.git" ] && gadd .git
+  if [ -e "$proj/.git" ] && have git; then
+    for gd in "$(git -c safe.directory="$proj" -C "$proj" rev-parse --absolute-git-dir 2>/dev/null)" "$(git -c safe.directory="$proj" -C "$proj" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; do
+      case "$gd" in "$proj"/*) rel=${gd#"$proj"/}; case " $gdirs " in *" $rel "*) ;; *) gdirs="$gdirs $rel";; esac;; esac
+    done
+  fi
+fi
+[ "$gitro" = 0 ] || [ -n "$gdirs" ] || [ ! -d "$proj/.git" ] || gdirs=".git"
 # mask file: an empty regular file (chmod 444), so reads give empty content (not EACCES like /dev/null as a char device can on some engines)
 maskfile=/dev/null
 if [ ${#mpaths[@]} -gt 0 ]; then
@@ -196,15 +218,26 @@ fi
 emptyd=""
 if [ ${#placeholders[@]} -gt 0 ]; then
   if [ "$dry" = 1 ]; then emptyd="${TMPDIR:-/tmp}/factory-sandbox-empty.DRYRUN"
-  else emptyd=$(mktemp -d "${TMPDIR:-/tmp}/factory-sandbox-empty.XXXXXX") || die "cannot create a temporary directory"; trap 'rm -f "$maskfile"; rm -rf "$emptyd"' EXIT; fi
+  else emptyd=$(mktemp -d "${TMPDIR:-/tmp}/factory-sandbox-empty.XXXXXX") || die "cannot create a temporary directory"; chmod 755 "$emptyd"; trap 'rm -f "$maskfile"; rm -rf "$emptyd"' EXIT; fi
   case "$emptyd" in *[[:space:]]*|*:*|*,*) die "temporary directory path must not contain spaces, colons or commas: $emptyd";; esac
 fi
-cmd=()
+cmd=(); childpath=""
 if [ "$engine" = bwrap ]; then
   # the environment is cleared by this script, not by --clearenv + --setenv: --env values must never be on a command line
   # (visible in /proc/*/cmdline and ps). bwrap inherits PATH HOME TERM LANG and the named --env variables.
   cmd=(bwrap --unshare-all --die-with-parent --new-session)
   [ "$net" = default ] && cmd+=(--share-net)
+  # running as root on a project owned by another user: a root-mapped user namespace shows that owner as nobody inside, so the project is
+  # read-only and git refuses it ("dubious ownership"; --uid/--gid cannot map a second host uid). Drop to the project owner (never to
+  # root) before bwrap starts, so the sandbox runs as the owner and sees the project as its own.
+  if [ "$(id -u 2>/dev/null)" = 0 ]; then
+    powner=$(stat -c '%u:%g' "$proj" 2>/dev/null || stat -f '%u:%g' "$proj" 2>/dev/null || echo 0:0)
+    case "$powner" in 0:*|'') ;;
+      [0-9]*:[0-9]*)
+        have setpriv || die "running as root on a project owned by uid ${powner%%:*}: the sandbox would see it read-only (git 'dubious ownership'). Install setpriv (util-linux), run as the project owner, or chown the project to root"
+        cmd=(setpriv --reuid "${powner%%:*}" --regid "${powner##*:}" --clear-groups "${cmd[@]}");;
+    esac
+  fi
   if [ "$minroot" = 1 ]; then
     for d in /usr /bin /sbin /lib /lib64 /lib32 /libx32; do
       if [ -L "$d" ]; then cmd+=(--symlink "$(readlink "$d")" "$d"); elif [ -d "$d" ]; then cmd+=(--ro-bind "$d" "$d"); fi
@@ -212,7 +245,7 @@ if [ "$engine" = bwrap ]; then
     for d in resolv.conf ssl pki crypto-policies os-release ca-certificates passwd group hosts nsswitch.conf alternatives ld.so.cache ld.so.conf ld.so.conf.d localtime; do
       [ -e "/etc/$d" ] && cmd+=(--ro-bind "/etc/$d" "/etc/$d")
     done
-    if [ -L /opt ]; then cmd+=(--symlink "$(readlink /opt)" /opt); elif [ -d /opt ]; then cmd+=(--ro-bind /opt /opt); fi
+    # /opt is not exposed (its listing shows the host's installed tools); a --bin DIR under /opt is bound on its own below
   else
     cmd+=(--ro-bind / /)
   fi
@@ -234,11 +267,15 @@ if [ "$engine" = bwrap ]; then
         fi;;
   esac
   cmd+=(--bind "$proj" "$proj")
+  [ "$gitro" = 0 ] || for g in $gdirs; do cmd+=(--ro-bind "$proj/$g" "$proj/$g"); done
   for g in ${gpaths[@]+"${gpaths[@]}"}; do cmd+=(--ro-bind "$proj/$g" "$proj/$g"); done
   for g in ${placeholders[@]+"${placeholders[@]}"}; do cmd+=(--ro-bind "$emptyd" "$proj/$g"); done
   for g in ${mpaths[@]+"${mpaths[@]}"}; do cmd+=(--ro-bind "$maskfile" "$proj/$g"); done
   for b in ${bins[@]+"${bins[@]}"}; do cmd+=(--ro-bind "$b" "$b"); done
-  [ ${#bins[@]} -eq 0 ] || PATH="$(IFS=:; echo "${bins[*]}"):${PATH:-/usr/local/bin:/usr/bin:/bin}"   # inherited by bwrap
+  for b in ${ros[@]+"${ros[@]}"}; do cmd+=(--ro-bind "$b" "$b"); done
+  # the extended PATH is for the sandboxed command only (bwrap --setenv PATH below); the launcher (and the lookup of bwrap/setpriv) keeps its own PATH
+  [ ${#bins[@]} -eq 0 ] || childpath="$(IFS=:; echo "${bins[*]}"):${PATH:-/usr/local/bin:/usr/bin:/bin}"
+  [ -z "$childpath" ] || cmd+=(--setenv PATH "$childpath")
   cmd+=(--chdir "$proj" --setenv HOME "$home")
   cmd+=(-- "$@")
   passed=()
@@ -251,10 +288,12 @@ else
        --tmpfs /tmp:rw,nosuid,size=512m --tmpfs /home/sandbox:rw,nosuid,uid="$uid",gid="$gid",size=512m
        -e HOME=/home/sandbox -e TERM="${TERM:-dumb}" -e LANG="${LANG:-C.UTF-8}"
        -v "$proj:/work:rw" -w /work)
+  [ "$gitro" = 0 ] || for g in $gdirs; do cmd+=(-v "$proj/$g:/work/$g:ro"); done
   for g in ${gpaths[@]+"${gpaths[@]}"}; do cmd+=(-v "$proj/$g:/work/$g:ro"); done
   for g in ${placeholders[@]+"${placeholders[@]}"}; do cmd+=(-v "$emptyd:/work/$g:ro"); done
   for g in ${mpaths[@]+"${mpaths[@]}"}; do cmd+=(-v "$maskfile:/work/$g:ro"); done
   for b in ${bins[@]+"${bins[@]}"}; do cmd+=(-v "$b:$b:ro"); done
+  for b in ${ros[@]+"${ros[@]}"}; do cmd+=(-v "$b:$b:ro"); done
   [ ${#bins[@]} -eq 0 ] || cmd+=(-e "PATH=$(IFS=:; echo "${bins[*]}"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
   for e in ${envs[@]+"${envs[@]}"}; do [ -n "${!e+x}" ] && cmd+=(-e "$e"); done   # -e NAME copies the host value without printing it
   [ -t 0 ] && [ -t 1 ] && cmd+=(-t)
@@ -266,7 +305,7 @@ if [ "$dry" = 1 ]; then
   if [ ${#mpaths[@]} -gt 0 ]; then printf '# masked secret files (%s, bound to an empty read-only file):' "${#mpaths[@]}"; for g in "${mpaths[@]}"; do printf ' %q' "$g"; done; printf '\n'
   elif [ "$mask" = 1 ]; then printf '# masked secret files: none found\n'; else printf '# secret masking off (--no-mask-secrets)\n'; fi
   if [ "$engine" = bwrap ]; then
-    if [ "$minroot" = 1 ]; then printf '# root: minimal (only /usr /bin /sbin /lib* , listed /etc files and /opt are visible)\n'
+    if [ "$minroot" = 1 ]; then printf '# root: minimal (only /usr /bin /sbin /lib*, and the listed /etc files are visible; /opt is hidden)\n'
     else printf '# root: the whole host filesystem, read-only (add --minimal-root to expose only system directories)\n'; fi
     printf '# environment (values not shown): PATH HOME TERM LANG%s\n' "$(for e in ${passed[@]+"${passed[@]}"}; do printf ' %s' "$e"; done)"
   fi
@@ -296,13 +335,13 @@ if [ "$engine" = bwrap ]; then
   fi
 fi
 # git-dir integrity: the engine runs as a child (not exec) so the files that redirect git can be checked after it exits.
-hooks_sig() { [ -d "$1" ] && (cd "$1" 2>/dev/null && { find . -mindepth 1 2>/dev/null | LC_ALL=C sort; find . -mindepth 1 -type f -exec cksum {} + 2>/dev/null | LC_ALL=C sort; }); return 0; }
+hooks_sig() { [ -d "$1" ] && (cd "$1" 2>/dev/null && { PATH=/usr/bin:/bin find . -mindepth 1 2>/dev/null | PATH=/usr/bin:/bin LC_ALL=C sort; PATH=/usr/bin:/bin find . -mindepth 1 -type f -exec cksum {} + 2>/dev/null | PATH=/usr/bin:/bin LC_ALL=C sort; }); return 0; }
 snap() {
   local gd
   for gd in $gdirs; do
-    printf '%s %s %s [%s]\n' "$gd" "$([ -e "$proj/$gd/commondir" ] && echo 1 || echo 0)" "$([ -e "$proj/$gd/config.worktree" ] && echo 1 || echo 0)" "$(hooks_sig "$proj/$gd/hooks" | cksum)"
+    printf '%s %s %s [%s]\n' "$gd" "$([ -e "$proj/$gd/commondir" ] && echo 1 || echo 0)" "$([ -e "$proj/$gd/config.worktree" ] && echo 1 || echo 0)" "$(hooks_sig "$proj/$gd/hooks" | PATH=/usr/bin:/bin cksum)"
   done
-  [ -f "$proj/.git" ] && cksum < "$proj/.git"
+  [ -f "$proj/.git" ] && PATH=/usr/bin:/bin cksum < "$proj/.git"
   return 0
 }
 before=""; [ "$guards" = ro ] && before=$(snap)

@@ -233,7 +233,7 @@ out=$(fp "$g" sed -i 's/$/\r/' "$g/run.sh"); t "J CRLF with core.autocrlf is sta
 g=$(newrepo mode); printf '#!/bin/sh\nexit 0\n' > "$g/run.sh"; chmod +x "$g/run.sh"; commit "$g"; git -C "$g" config core.fileMode false
 out=$(fp "$g" chmod -x "$g/run.sh"); t "K chmod -x with core.fileMode=false is stale" 1 "stale t" $? "$out"
 g=$(newrepo forced); printf 'secret.cfg\n' > "$g/.gitignore"; echo v1 > "$g/secret.cfg"; commit "$g"; git -C "$g" add -f secret.cfg
-out=$(fp "$g" sh -c "echo v2 > '$g/secret.cfg'"); t "B staged ignored file (add -f) edit is stale" 1 "stale t" $? "$out"
+out=$(fp "$g" sh -c "echo v2 > '$g/secret.cfg'"); t "B staged ignored file (add -f) edited after staging is never a pass" 2 "the staged copy of secret.cfg differs" $? "$out"
 g=$(newrepo ident); printf '*.py ident\n' > "$g/.gitattributes"; printf '# $Id$\nx = 1\n' > "$g/a.py"; commit "$g"
 out=$(fp "$g" sh -c "printf '# \$Id: evil \$\nx = 1\n' > '$g/a.py'"); t "H ident attribute edit is stale" 1 "stale t" $? "$out"
 g=$(newrepo filt); echo 'def f(): return 1' > "$g/a.py"; commit "$g"; mkdir -p "$g/.git/info"; echo '*.py filter=freeze' > "$g/.git/info/attributes"
@@ -608,7 +608,7 @@ rm -f "$r"/docs/plans/*.md
 g=$(newrepo idx); echo 'print("ok")' > "$g/app.py"; printf 'python3 app.py | grep -q ok\n' > "$g/check.sh"; commit "$g"
 (cd "$g" && python3 -I "$V" receipt record --name check -- bash check.sh >/dev/null 2>&1)
 cp "$g/app.py" "$tmp/good.py"; echo 'raise SystemExit(1)' > "$g/app.py"; git -C "$g" add app.py; cp "$tmp/good.py" "$g/app.py"
-out=$(cd "$g" && fv receipt check --expect-cmd "bash check.sh" check); t "MEDIUM staged content that differs from disk is stale" 1 "stale check" $? "$out"
+out=$(cd "$g" && fv receipt check --expect-cmd "bash check.sh" check); t "MEDIUM staged content that differs from disk is never a pass" 2 "the staged copy of app.py differs" $? "$out"
 git -C "$g" add app.py
 out=$(cd "$g" && fv receipt check check); t "MEDIUM restaging the recorded content passes again" 0 "pass check" $? "$out"
 echo '# note' >> "$g/check.sh"; (cd "$g" && python3 -I "$V" receipt record --name check -- bash check.sh >/dev/null 2>&1); git -C "$g" add check.sh
@@ -617,6 +617,20 @@ git -C "$g" commit -qm y
 out=$(cd "$g" && fv receipt check check); t "G1 committing the recorded bytes still passes" 0 "pass check" $? "$out"
 echo '# again' >> "$g/check.sh"
 out=$(cd "$g" && fv receipt check check); t "G1 an unstaged edit after recording is stale" 1 "stale check" $? "$out"
+g=$(newrepo rmc); echo k > "$g/k.txt"; echo a > "$g/a.txt"; commit "$g"
+(cd "$g" && python3 -I "$V" receipt record --name t -- true >/dev/null 2>&1); git -C "$g" rm -q --cached k.txt
+out=$(cd "$g" && fv receipt check t); t "R5 a staged deletion of a file still on disk is never a pass" 2 "k.txt is staged for deletion but still on disk" $? "$out"
+git -C "$g" commit -qm drop
+out=$(cd "$g" && fv receipt check t); t "R5 after committing the deletion the file still on disk counts as untracked (documented limit)" 0 "pass t" $? "$out"
+g=$(newrepo prestaged); echo good > "$g/app.txt"; commit "$g"; echo bad > "$g/app.txt"; git -C "$g" add app.txt; echo good > "$g/app.txt"
+out=$(cd "$g" && fv receipt record --name t -- true); t "R5 record refuses while a staged copy differs from disk" 2 "the command was not run" $? "$out"
+g=$(newrepo conflict); echo base > "$g/c.txt"; commit "$g"; git -C "$g" checkout -qb other; echo theirs > "$g/c.txt"; commit "$g"
+git -C "$g" checkout -q -; echo ours > "$g/c.txt"; commit "$g"; git -C "$g" merge -q other >/dev/null 2>&1
+out=$(cd "$g" && fv receipt record --name t -- true); t "R5 record refuses during a merge conflict" 2 "merge conflict" $? "$out"
+s=$(newrepo subsrc); echo s > "$s/s.txt"; commit "$s"; echo s2 > "$s/s.txt"; commit "$s"; old=$(git -C "$s" rev-parse HEAD~1)
+g=$(newrepo super); git -C "$g" -c protocol.file.allow=always submodule -q add "$s" sub >/dev/null 2>&1; commit "$g"
+(cd "$g" && python3 -I "$V" receipt record --name t -- true >/dev/null 2>&1); git -C "$g" update-index --cacheinfo "160000,$old,sub"
+out=$(cd "$g" && fv receipt check t); t "R5 a staged submodule pointer other than its checkout is never a pass" 2 "the staged copy of sub differs" $? "$out"
 
 # ---------------------------------------------------------------- round 4: second Scenarios headings, ignored plans
 r4=$(newrepo r4); mkdir -p "$r4/tests"; printf '#!/bin/sh

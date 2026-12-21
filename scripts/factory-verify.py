@@ -66,10 +66,11 @@ its exit code, the last 40 lines of its output and a fingerprint of the working 
 every file git lists in the repo at the git top level as tracked, staged or untracked-and-not-ignored (`git ls-files
 --cached --others --exclude-standard`, read-only): path, kind, the owner-execute bit and the bytes on disk read raw
 (no git filters, so line-ending, clean-filter, ident and fileMode settings change nothing; a symlink counts by its
-target text, not what it points to; a tracked file that is gone counts as deleted), plus any index entry (`git
-ls-files -s`) staged away from HEAD whose blob or mode differs from the file on disk, or that is a merge conflict, so a staged copy
-that would be committed in place of the checked bytes makes the receipt stale; staging or committing the same bytes
-does not. Every git call runs with core.ignorecase=false,
+target text, not what it points to; a tracked file that is gone counts as deleted), and the index is compared with
+HEAD: when anything is staged away from HEAD with content (or mode, or submodule commit) other than what is on disk,
+including a staged deletion of a file still on disk, or the index holds a merge conflict, the fingerprint is
+unchecked, because a commit would ship bytes no check ran on (record refuses to run; check never passes). An ordinary
+unstaged edit, staging the checked bytes and committing them leave the fingerprint alone. Every git call runs with core.ignorecase=false,
 so a repo setting cannot hide an untracked file that differs from a tracked one only in case. Submodules and untracked nested
 repos are fingerprinted recursively, honouring only their .gitignore files (their own info/exclude and
 core.excludesFile are not read). The result is unchecked when a repo cannot be read, when a nested repo shares its
@@ -285,7 +286,8 @@ def _staged_matches_disk(root, rel, meta, prefix):
     if stage != b"0":
         return False
     if mode == b"160000":
-        return True
+        r = _git(os.path.join(root, os.fsdecode(rel)), ["rev-parse", "-q", "--verify", "HEAD"])
+        return r.returncode == 0 and r.stdout.strip() == oid
     full = os.path.join(root, os.fsdecode(rel))
     try:
         st = os.lstat(full)
@@ -349,6 +351,7 @@ def _collect(root, prefix, depth, out, walk):
         if r.returncode != 0:
             raise Unchecked("could not compare the index of %s with HEAD: %s" % (where, _err(r)))
         moved = set(x for x in r.stdout.split(b"\0") if x)
+        moved_all = set(moved)
     else:
         moved = None  # no commit yet: every staged entry is staged away from HEAD
     for e in staged:
@@ -358,10 +361,22 @@ def _collect(root, prefix, depth, out, walk):
         if _excluded(rel) or (not depth and _excluded(rel, walk.extra)):
             continue
         conflict = meta.split()[-1:] != [b"0"]
-        if not conflict and moved is not None and rel not in moved:
+        if conflict:
+            raise Unchecked("%s has a merge conflict in the index; resolve it first" % os.fsdecode(prefix + rel))
+        if moved is not None:
+            moved.discard(rel)
+            if rel not in moved_all:
+                continue
+        if not _staged_matches_disk(root, rel, meta, prefix):
+            raise Unchecked("the staged copy of %s differs from the file on disk, so a commit would ship bytes no "
+                            "check ran on; stage or restore it, then record again" % os.fsdecode(prefix + rel))
+    # paths staged for deletion (no index entry left) while the file is still on disk
+    for rel in sorted(moved or ()):
+        if _excluded(rel) or (not depth and _excluded(rel, walk.extra)):
             continue
-        if conflict or not _staged_matches_disk(root, rel, meta, prefix):
-            out.append((prefix + rel, b"index", meta))
+        if os.path.lexists(os.path.join(root, os.fsdecode(rel))):
+            raise Unchecked("%s is staged for deletion but still on disk, so a commit would ship something no check "
+                            "ran on; stage or restore it, then record again" % os.fsdecode(prefix + rel))
     parents = set()
     for rel in listed:
         rel = rel.rstrip(b"/")

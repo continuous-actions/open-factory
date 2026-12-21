@@ -66,11 +66,11 @@ its exit code, the last 40 lines of its output and a fingerprint of the working 
 every file git lists in the repo at the git top level as tracked, staged or untracked-and-not-ignored (`git ls-files
 --cached --others --exclude-standard`, read-only): path, kind, the owner-execute bit and the bytes on disk read raw
 (no git filters, so line-ending, clean-filter, ident and fileMode settings change nothing; a symlink counts by its
-target text, not what it points to; a tracked file that is gone counts as deleted), plus every index entry (`git
-ls-files -s`: mode, blob id, stage and path), so staging content other than what is on disk, or staging anything after
-the receipt was recorded, makes it stale: stage first, then record. Every git call runs with core.ignorecase=false,
-so a repo setting cannot hide an untracked file that differs from a tracked one only in case. Submodules and
-untracked nested
+target text, not what it points to; a tracked file that is gone counts as deleted), plus any index entry (`git
+ls-files -s`) staged away from HEAD whose blob or mode differs from the file on disk, or that is a merge conflict, so a staged copy
+that would be committed in place of the checked bytes makes the receipt stale; staging or committing the same bytes
+does not. Every git call runs with core.ignorecase=false,
+so a repo setting cannot hide an untracked file that differs from a tracked one only in case. Submodules and untracked nested
 repos are fingerprinted recursively, honouring only their .gitignore files (their own info/exclude and
 core.excludesFile are not read). The result is unchecked when a repo cannot be read, when a nested repo shares its
 git folder with the parent or another repo here, past 200000 listed files, or when one file is over 512 MiB.
@@ -274,6 +274,40 @@ def _common_dir(root, where):
     return os.path.realpath(os.path.join(root, out))
 
 
+def _staged_matches_disk(root, rel, meta, prefix):
+    """True when the index entry META (mode, blob id, stage) for REL holds exactly what is on disk, so staging or
+    committing unchanged content leaves the fingerprint alone, while a staged copy that differs from the file on
+    disk (it would be committed in place of what was checked) changes it. Submodule entries are left to the walk."""
+    parts = meta.split()
+    if len(parts) != 3:
+        return False
+    mode, oid, stage = parts
+    if stage != b"0":
+        return False
+    if mode == b"160000":
+        return True
+    full = os.path.join(root, os.fsdecode(rel))
+    try:
+        st = os.lstat(full)
+        if mode == b"120000":
+            if not stat.S_ISLNK(st.st_mode):
+                return False
+            data = os.readlink(os.fsencode(full))
+        else:
+            if not stat.S_ISREG(st.st_mode) or bool(st.st_mode & stat.S_IXUSR) != (mode == b"100755"):
+                return False
+            if st.st_size > MAX_FILE:
+                raise Unchecked("%s is larger than %d MiB" % (os.fsdecode(prefix + rel), MAX_FILE // (1024 * 1024)))
+            with open(full, "rb") as f:
+                data = f.read()
+    except OSError:
+        return False
+    algo = {40: hashlib.sha1, 64: hashlib.sha256}.get(len(oid))
+    if algo is None:
+        return False
+    return algo(b"blob %d\0" % len(data) + data).hexdigest().encode("ascii") == oid
+
+
 def _collect(root, prefix, depth, out, walk):
     """Add (path, kind, meta) for every file git lists in the repo at ROOT (read-only) to OUT; recurse into nested repos."""
     where = os.fsdecode(prefix.rstrip(b"/")) or "."
@@ -307,13 +341,27 @@ def _collect(root, prefix, depth, out, walk):
     walk.count += len(listed) + len(staged)
     if walk.count > MAX_ENTRIES:
         raise Unchecked("more than %d files to fingerprint" % MAX_ENTRIES)
+    # only entries staged away from HEAD matter: an ordinary unstaged edit (index equals HEAD) is what the check ran
+    # on and what `git add` would stage, so it must not count, and staging or committing it must not either
+    r = _git(root, ["rev-parse", "-q", "--verify", "HEAD^{tree}"])
+    if r.returncode == 0:
+        r = _git(root, ["diff-index", "--cached", "-z", "--name-only", "--no-renames", "HEAD"])
+        if r.returncode != 0:
+            raise Unchecked("could not compare the index of %s with HEAD: %s" % (where, _err(r)))
+        moved = set(x for x in r.stdout.split(b"\0") if x)
+    else:
+        moved = None  # no commit yet: every staged entry is staged away from HEAD
     for e in staged:
         meta, tab, rel = e.partition(b"\t")
         if not tab:
             raise Unchecked("could not read the index of %s" % where)
         if _excluded(rel) or (not depth and _excluded(rel, walk.extra)):
             continue
-        out.append((prefix + rel, b"index", meta))
+        conflict = meta.split()[-1:] != [b"0"]
+        if not conflict and moved is not None and rel not in moved:
+            continue
+        if conflict or not _staged_matches_disk(root, rel, meta, prefix):
+            out.append((prefix + rel, b"index", meta))
     parents = set()
     for rel in listed:
         rel = rel.rstrip(b"/")
@@ -1168,6 +1216,31 @@ def check_plan(p, root, receipts, check_receipts):
             fails.append("missing heading '## %s'" % h)
         elif n > 1:
             fails.append("heading '## %s' appears %d times; keep exactly one" % (h, n))
+    # heading layout: one '# ' title, '### ' and deeper only under '## Scenarios', and no other heading that reads
+    # as Scenarios (emphasis, links, code spans, escapes or odd spaces could make a second one render as "Scenarios")
+    h1_seen, cur = False, None
+    for ln in lines:
+        if ln.state != "text" or ln.raw[:1] != "#":
+            continue
+        h = _atx(ln.head)
+        if not h:
+            continue
+        level, content = h
+        if level == 1:
+            if h1_seen:
+                fails.append("line %d: a second '# ' heading; a plan has one '# ' title and '## ' sections" % ln.no)
+            h1_seen, cur = True, None
+            continue
+        if level == 2:
+            cur = content
+            flat = re.sub(r"\]\([^)]*\)", "", unicodedata.normalize("NFKC", content)).casefold()
+            flat = "".join(c for c in flat if not c.isspace() and c not in "*_`[]()\\#~" and unicodedata.category(c) != "Cf")
+            if "scenario" in flat and content != "Scenarios":
+                fails.append("line %d: heading %r reads like Scenarios; write it exactly '## Scenarios', once" % (ln.no, content))
+            continue
+        if cur != "Scenarios":
+            fails.append("line %d: a level-%d heading outside '## Scenarios'; '### ' headings are scenarios and belong "
+                         "only there (use bold text or a list elsewhere)" % (ln.no, level))
     # every line that could render as a heading (any level) and carries a tag must be a scenario heading
     scen_ok = set(id(ln) for ln, level, _ in p["scen_heads"] if level == 3)
     for ln in p["lines"]:
@@ -1263,6 +1336,23 @@ def _walk_plans(root):
     return sorted(found), None
 
 
+def _ignored_plans(root, files):
+    """The plan files git ignores (they would be outside every receipt's fingerprint); [] outside git."""
+    if not files:
+        return []
+    rels = [os.path.relpath(f, root) for f in files]
+    try:
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.ignorecase=false", "check-ignore", "-z",
+                            "--stdin"], cwd=root, env=_git_env(), input="\0".join(rels).encode() + b"\0",
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        return []
+    if r.returncode not in (0, 1):
+        return []
+    hit = set(x for x in r.stdout.decode("utf-8", "replace").split("\0") if x)
+    return [rel for rel in rels if rel in hit]
+
+
 def cmd_plan_check(files, root_arg, check_receipts=False):
     root = os.path.abspath(root_arg) if root_arg else project_root()
     explicit = bool(files)
@@ -1278,6 +1368,12 @@ def cmd_plan_check(files, root_arg, check_receipts=False):
             print("no plans")
             return 0
         shown = [os.path.relpath(f, root) for f in files]
+        ign = _ignored_plans(root, files)
+        if ign:
+            for rel in ign:
+                say("fail %s: this plan is ignored by git, so no receipt can cover it; un-ignore it or move it out of "
+                    "docs/plans" % rel)
+            return 1
     receipts = Receipts(root)
     anyfail = anyunch = False
     for f, s in zip(files, shown):

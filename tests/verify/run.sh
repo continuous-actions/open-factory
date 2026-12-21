@@ -612,7 +612,31 @@ out=$(cd "$g" && fv receipt check --expect-cmd "bash check.sh" check); t "MEDIUM
 git -C "$g" add app.py
 out=$(cd "$g" && fv receipt check check); t "MEDIUM restaging the recorded content passes again" 0 "pass check" $? "$out"
 echo '# note' >> "$g/check.sh"; (cd "$g" && python3 -I "$V" receipt record --name check -- bash check.sh >/dev/null 2>&1); git -C "$g" add check.sh
-out=$(cd "$g" && fv receipt check check); t "MEDIUM staging after recording reads stale (stage, then record)" 1 "stale check" $? "$out"
+out=$(cd "$g" && fv receipt check check); t "G1 staging the recorded bytes after recording still passes" 0 "pass check" $? "$out"
+git -C "$g" commit -qm y
+out=$(cd "$g" && fv receipt check check); t "G1 committing the recorded bytes still passes" 0 "pass check" $? "$out"
+echo '# again' >> "$g/check.sh"
+out=$(cd "$g" && fv receipt check check); t "G1 an unstaged edit after recording is stale" 1 "stale check" $? "$out"
+
+# ---------------------------------------------------------------- round 4: second Scenarios headings, ignored plans
+r4=$(newrepo r4); mkdir -p "$r4/tests"; printf '#!/bin/sh
+# case-a
+' > "$r4/tests/t.sh"
+n=0
+for hd in '## *Scenarios*' '## [Scenarios](#scenarios)' '## `Scenarios`' "## Scenarios$(printf '\302\240')" '# Scenarios' '## Scenarios (continued)' '## \Scenarios'; do
+  n=$((n+1)); plan "$r4/docs/plans/h$n.md" built "Done @test(tests/t.sh::case-a)"
+  printf '\n%s\n\n### Refunds are idempotent\nGiven a refund\nWhen it repeats\nThen nothing happens\n' "$hd" >> "$r4/docs/plans/h$n.md"
+  out=$(cd "$r4" && fv plan-check "docs/plans/h$n.md"); t "R4 second Scenarios heading form $n fails" 1 "fail docs/plans/h$n.md" $? "$out"
+  rm -f "$r4/docs/plans/h$n.md"
+done
+plan "$r4/docs/plans/h.md" draft "x @planned"; printf '\n### Notes\nSome text\n' >> "$r4/docs/plans/h.md"
+out=$(cd "$r4" && fv plan-check docs/plans/h.md); t "R4 a ### heading outside Scenarios fails" 1 "outside '## Scenarios'" $? "$out"
+rm -f "$r4/docs/plans/h.md"
+plan "$r4/docs/plans/ok.md" draft "x @planned"; commit "$r4"
+mkdir -p "$r4/docs/plans/wip"; printf '*\n' > "$r4/docs/plans/wip/.gitignore"; plan "$r4/docs/plans/wip/bad.md" built "Not done @planned"
+out=$(cd "$r4" && fv plan-check); t "R4 a gitignored plan fails plan-check" 1 "ignored by git" $? "$out"
+rm -rf "$r4/docs/plans/wip"; mkdir -p "$r4/.git/info"; echo 'docs/plans/ex.md' >> "$r4/.git/info/exclude"; plan "$r4/docs/plans/ex.md" draft "x @planned"
+out=$(cd "$r4" && fv plan-check); t "R4 a plan in info/exclude fails plan-check" 1 "fail docs/plans/ex.md: this plan is ignored by git" $? "$out"
 g=$(newrepo ic); printf 'test:\n\ttrue\n' > "$g/Makefile"; commit "$g"; git -C "$g" config core.ignorecase true
 (cd "$g" && python3 -I "$V" receipt record --name t -- true >/dev/null 2>&1); printf 'test:\n\tfalse\n' > "$g/makefile"
 out=$(cd "$g" && fv receipt check t); t "LOW core.ignorecase=true does not hide an untracked case variant" 1 "stale t" $? "$out"

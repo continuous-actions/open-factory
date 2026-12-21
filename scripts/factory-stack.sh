@@ -54,7 +54,7 @@ bexc_validate() { # CONF LINENO VALUE -> prints the names, comma-separated; exit
     case "$low" in *test*|*panic*|*max-allow*|*require*|*clippy*|*vet*|*typecheck*|*mypy*|*compile*) bx_ok=0;; esac
     case "${low%%:*}" in
       node-typecheck|node-test|python-mypy|python-pytest|go-vet|go-test|java-maven|java-maven-compile|java-gradle|java-gradle-compile|rust-clippy|rust-test|rust-test-registration|docs-links|\
-      stack-config|stack-run|stack-detection|rust-config|cargo-missing|node-jq-missing|node-package-json|tool-missing|require-checks|max-allow|project-memory|panic-scan|cargo-fmt|cargo-clippy|cargo-test) bx_ok=0;; esac
+      stack-config|stack-run|stack-detection|rust-config|cargo-missing|node-jq-missing|node-package-json|tool-missing|require-checks|max-allow|project-memory|plans|panic-scan|cargo-fmt|cargo-clippy|cargo-test) bx_ok=0;; esac
     if [ "$bx_ok" != 1 ]; then
       echo "factory-stack: $1:$2: baseline-excusable: '$nme' can never be excused (only names that contain fmt, format, lint, style, prettier, eslint or ruff qualify, and never one that contains test, panic, max-allow, require, clippy, vet, typecheck, mypy or compile, or is a built-in non-formatter check)" >&2; exit 2
     fi
@@ -315,8 +315,8 @@ if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; the
   # keep the kit's own installed scripts out of the user's linters (exact files only: user code in scripts/ or evals/ is still checked)
   kitruff=" --extend-exclude .factory"; kitmypy=""
   if [ "$cur" = . ]; then
-    kitruff=' --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py,.factory'
-    kitmypy="--exclude '^scripts/factory-(memory|insights|skills|trace-eval)\\.py\$'"
+    kitruff=' --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py,scripts/factory-verify.py,.factory'
+    kitmypy="--exclude '^scripts/factory-(memory|insights|skills|trace-eval|verify)\\.py\$'"
   fi
   inreq() { [ -n "$reqs" ] && printf '%s\n' "$reqs" | while IFS= read -r r; do grep -qiE "^[[:space:]]*$1([[:space:]]|[<>=!~\[;#]|\$)" "$r" && echo y; done | grep -q y; }
   # uv projects (uv.lock here or in a parent up to the repo root, or [tool.uv] in pyproject.toml) run the tools through `uv run`
@@ -452,7 +452,7 @@ done
 # and .md files exist
 if [ "${#nm[@]}" -eq 0 ] && { [ "$norust" = 0 ] || [ ! -e Cargo.toml ]; } && mfok scripts/factory-docs.sh; then
   skipd='-name .git -o -name node_modules -o -name vendor -o -name target -o -name .venv -o -name dist -o -name build -o -name .claude -o -name .agents -o -name .codex -o -name .cursor -o -name .gemini -o -name .factory -o -name .open-factory -o -name .github'
-  kitx=''; for k in factory-memory.py factory-insights.py factory-skills.py factory-trace-eval.py factory-ui-capture.mjs factory-check.sh pr-guard-paths.sh risk-tier.sh audit-report.sh audit-seal.sh audit-export.sh factory-scan.sh reviewer-trust.sh factory-stack.sh factory-allowlist.sh factory-docs.sh factory-lanes.sh factory-run.sh factory-outcomes.sh safe-merge.sh factory-publish.sh; do kitx="$kitx ! -path ./scripts/$k"; done   # the kit's own files do not count as the repo's source
+  kitx=''; for k in factory-memory.py factory-insights.py factory-skills.py factory-trace-eval.py factory-verify.py factory-ui-capture.mjs factory-check.sh pr-guard-paths.sh risk-tier.sh audit-report.sh audit-seal.sh audit-export.sh factory-scan.sh reviewer-trust.sh factory-stack.sh factory-allowlist.sh factory-docs.sh factory-lanes.sh factory-run.sh factory-outcomes.sh safe-merge.sh factory-publish.sh; do kitx="$kitx ! -path ./scripts/$k"; done   # the kit's own files do not count as the repo's source
   # shellcheck disable=SC2086
   if [ -z "$(find . \( $skipd \) -prune -o -type f \( -name Cargo.toml -o -name package.json -o -name 'pyproject.toml' -o -name 'requirements*.txt' -o -name setup.py -o -name setup.cfg -o -name go.mod -o -name pom.xml -o -name 'build.gradle*' -o -name Gemfile -o -name composer.json -o -name '*.csproj' -o -name '*.sln' -o -name Makefile -o -name '*.py' -o -name '*.js' -o -name '*.ts' -o -name '*.go' -o -name '*.rs' -o -name '*.java' -o -name '*.kt' -o -name '*.rb' -o -name '*.cs' -o -name '*.c' -o -name '*.cpp' -o -name '*.php' -o -name '*.swift' -o -name '*.sh' -o -name '*.tf' -o -name '*.tsx' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.scala' -o -name '*.ex' \) $kitx -print 2>/dev/null | head -n 1)" ] \
      && [ -n "$(find . \( $skipd \) -prune -o -type f -name '*.md' \! -name AGENTS.md \! -name CLAUDE.md \! -name GEMINI.md -print 2>/dev/null | head -n 1)" ]; then

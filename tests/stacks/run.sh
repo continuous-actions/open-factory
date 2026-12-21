@@ -133,7 +133,7 @@ p=$(newproj uvroot); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]
 out=$(cd "$p" && stack --list)
 has uv-ruff "$out" "python-ruff	uv run --frozen ruff check . --extend-exclude"; has uv-mypy "$out" "python-mypy	uv run --frozen mypy . --exclude"; has uv-pytest "$out" "python-pytest	uv run --frozen pytest"
 p=$(newproj uvtool); printf '[tool.uv]\ndev-dependencies=[]\n[tool.ruff]\n' > "$p/pyproject.toml"
-eq uv-toolsec "$(cd "$p" && stack --list | cut -f3)" "uv run --frozen ruff check . --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py,.factory"
+eq uv-toolsec "$(cd "$p" && stack --list | cut -f3)" "uv run --frozen ruff check . --extend-exclude scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py,scripts/factory-verify.py,.factory"
 p=$(newproj uvws); : > "$p/uv.lock"; mkdir -p "$p/services/api" "$p/plain"; printf '[tool.ruff]\n' > "$p/services/api/pyproject.toml"
 out=$(cd "$p" && stack --list); has uv-member "$out" "python-ruff:services/api	cd services/api && uv run --frozen ruff check ."
 p=$(newproj nouv); mkdir -p "$p/svc"; printf '[tool.ruff]\n' > "$p/svc/pyproject.toml"
@@ -293,8 +293,8 @@ p=$(newproj usercode); printf '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_option
 mkdir "$p/evals" "$p/scripts"; echo 'import os' > "$p/evals/x.py"; echo 'def test_a(): pass' > "$p/scripts/test_a.py"
 out=$(cd "$p" && stack --list)
 case "$out" in *evals*|*"--ignore"*|*.claude*|*.agents*) bad "user dirs excluded: $out";; *) ok;; esac
-has kit-exact "$out" "scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py"
-has kit-mypy-anchor "$out" "^scripts/factory-(memory|insights|skills|trace-eval)\\.py\$"
+has kit-exact "$out" "scripts/factory-memory.py,scripts/factory-insights.py,scripts/factory-skills.py,scripts/factory-trace-eval.py,scripts/factory-verify.py"
+has kit-mypy-anchor "$out" "^scripts/factory-(memory|insights|skills|trace-eval|verify)\\.py\$"
 cat > "$tmp/ruffreal" <<'S'
 #!/bin/bash
 # stub ruff that reports any unexcluded evals/x.py
@@ -713,7 +713,7 @@ p=$(newproj gofmt-lane); echo 'module x' > "$p/go.mod"; echo 'package x' > "$p/a
 : > "$tmp/gl"; (cd "$p" && STUB_LOG="$tmp/gl" stack --run >/dev/null 2>&1); has gofmt-nongit "$(cat "$tmp/gl")" "gofmt -l -- ./a.go"; case "$(cat "$tmp/gl")" in *b.go*) bad "gofmt walked .factory (non-git)";; *) ok;; esac
 git -C "$p" init -q; : > "$tmp/gl"; (cd "$p" && STUB_LOG="$tmp/gl" stack --run >/dev/null 2>&1); has gofmt-git "$(cat "$tmp/gl")" "gofmt -l -- a.go"; case "$(cat "$tmp/gl")" in *b.go*) bad "gofmt walked .factory (git)";; *) ok;; esac
 p=$(newproj bexc-parse); mkdir -p "$p/.factory"
-for bn in 'foo' 'stack-config' 'tool-missing' 'panic-scan' 'project-memory' 'node-test' 'go-vet' 'my-fmt-test' 'lint-typecheck' 'my-lint,foo' 'my-test' 'a,my-panic' 'x-clippy' 'ty-vet' 'mypy-x' 'Compile-it' 'max-allow' 'require-x' 'typecheck' 'a b' '-x' ''; do printf 'baseline-excusable=%s\n' "$bn" > "$p/.factory/stack.conf"; out=$(cd "$p" && stack --list 2>&1 >/dev/null); eq "bexc-bad[$bn]" $? 2; done
+for bn in 'foo' 'stack-config' 'tool-missing' 'panic-scan' 'project-memory' 'plans' 'node-test' 'go-vet' 'my-fmt-test' 'lint-typecheck' 'my-lint,foo' 'my-test' 'a,my-panic' 'x-clippy' 'ty-vet' 'mypy-x' 'Compile-it' 'max-allow' 'require-x' 'typecheck' 'a b' '-x' ''; do printf 'baseline-excusable=%s\n' "$bn" > "$p/.factory/stack.conf"; out=$(cd "$p" && stack --list 2>&1 >/dev/null); eq "bexc-bad[$bn]" $? 2; done
 # M4: a glob is never expanded against files in the working directory
 : > "$p/lint-a"; printf 'baseline-excusable=*\n' > "$p/.factory/stack.conf"; out=$(cd "$p" && stack --print-baseline-excusable 2>&1); eq bexc-glob $? 2; rm -f "$p/lint-a"
 printf 'baseline-excusable=my-lint, fmt-x\n' > "$p/.factory/stack.conf"; (cd "$p" && stack --list >/dev/null 2>&1); eq bexc-ok-parse $? 0

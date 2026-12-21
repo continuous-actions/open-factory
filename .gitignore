@@ -5,3 +5,4 @@ __pycache__/
 .open-factory/trust/
 .open-factory/audit.enabled
 evals/results.jsonl
+.factory/receipts/

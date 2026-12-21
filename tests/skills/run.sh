@@ -486,6 +486,107 @@ want "kebab name truncated at 64 never ends in dash" "^proposal: skill \"$(rep a
 newroot; ml a-one "$(rep a 63)-bbb" "scripts/**"; ml a-two "$(rep a 63)-bbb" "scripts/**"; prop
 want "64-char cut falling on '-' is trimmed" "proposal: skill \"$(rep a 63)\" "
 
+# ---- rules: must-keep rule presence ----
+# rules_file NAME JSON: write $R/NAME
+rules_file() { printf '%s\n' "$2" > "$R/$1"; }
+newroot; rules_file r.json '{"rules":[{"id":"alpha-tool","skill":"alpha","pattern":"Run `scripts/tool\\.sh`","why":"keeps the tool step"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: present pattern passes" 0
+want "rules: ok line names the id" '^ok alpha-tool$'
+want "rules: summary line" '^1 rules, 0 failed$'
+newroot; rules_file r.json '{"rules":[{"id":"gone-rule","skill":"alpha","pattern":"never deploy on Fridays","why":"deploy freeze"},{"id":"kept","skill":"beta","pattern":"rerun the generator"}]}'
+run rules --root "$R" --file "$R/r.json"
+if [ "$RC" = 1 ] && grep -qE '^FAIL gone-rule: pattern not found in alpha/SKILL\.md \(deploy freeze\)$' <<<"$OUT" && grep -q '^ok kept$' <<<"$OUT"; then ok "must-keep-missing"; else bad "must-keep-missing" "rc=$RC ${OUT:0:400}"; fi
+newroot; rules_file r.json '{"rules":[{"id":"bad-rx","skill":"alpha","pattern":"Run (unclosed"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: invalid regex exits 1" 1
+want "rules: invalid regex is a FAIL" '^FAIL bad-rx: invalid regex'
+newroot; rules_file r.json '{"rules":[{"id":"ghost","skill":"no-such-skill","pattern":"x"},{"id":"trav","skill":"../alpha","pattern":"Run"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: unknown skill exits 1" 1
+want "rules: unknown skill is a FAIL" '^FAIL ghost: unknown skill no-such-skill'
+want "rules: path-like skill name is unknown, not followed" '^FAIL trav: unknown skill'
+newroot; run rules --root "$R"; rc_is "rules: default-path-absent exits 0" 0
+want "rules: default-path-absent says so" '^no rules file'
+newroot; run rules --root "$R" --file "$R/missing.json"; rc_is "rules: explicit missing file exits 1" 1
+newroot; mkdir -p "$R/.factory"; rules_file .factory/skill-rules.json '{"rules":[{"id":"dflt","skill":"beta","pattern":"no such words here"}]}'
+run rules --root "$R"; rc_is "rules: default path is read" 1
+want "rules: default path rule fails" '^FAIL dflt'
+newroot; mkdir -p "$R/.claude/skills/claude-only"; printf -- '---\nname: claude-only\n---\nKeep the guard.\n' > "$R/.claude/skills/claude-only/SKILL.md"
+rules_file r.json '{"rules":[{"id":"fallback","skill":"claude-only","pattern":"keep THE guard"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: falls back to .claude/skills, case-insensitive" 0
+newroot; printf '# Notes\nNever skip\n   the gate.\n' > "$R/.agents/skills/beta/notes.md"
+rules_file r.json '{"rules":[{"id":"sibling","skill":"beta","file":"notes.md","pattern":"Never skip the gate"},{"id":"anchored","skill":"beta","file":"notes.md","pattern":"^# Notes$"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: named sibling file searched, whitespace folded, ^ and $ match lines" 0
+# A rule moved out of SKILL.md into a sibling file (default file) no longer counts.
+newroot; printf -- '---\nname: beta\ndescription: "Tidy. Use when stale."\n---\n- Delete stale outputs.\n' > "$R/.agents/skills/beta/SKILL.md"
+printf 'History: we used to say Never skip the gate.\n' > "$R/.agents/skills/beta/history.md"
+rules_file r.json '{"rules":[{"id":"moved","skill":"beta","pattern":"Never skip the gate"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: rule moved to a sibling file fails (only SKILL.md by default)" 1
+want "rules: moved rule names the file searched" '^FAIL moved: pattern not found in beta/SKILL\.md'
+# HTML comments do not render, so a rule parked inside one does not count (closed or unclosed).
+newroot; printf -- '---\nname: beta\ndescription: "Tidy. Use when stale."\n---\n- Delete stale outputs.\n<!-- Never skip the gate. -->\n' > "$R/.agents/skills/beta/SKILL.md"
+printf 'Keep it.\n<!--\nNever skip the gate.\n' > "$R/.agents/skills/beta/notes.md"
+rules_file r.json '{"rules":[{"id":"hidden","skill":"beta","pattern":"Never skip the gate"},{"id":"unclosed","skill":"beta","file":"notes.md","pattern":"Never skip the gate"},{"id":"visible","skill":"beta","pattern":"Delete stale outputs"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: rule hidden in an HTML comment fails" 1
+want "rules: closed HTML comment ignored" '^FAIL hidden: pattern not found'
+want "rules: unclosed HTML comment ignored to the end" '^FAIL unclosed: pattern not found'
+want "rules: text outside comments still matches" '^ok visible$'
+# Fenced code and link reference definitions do not render as rules either (bad-actor review round 2).
+newroot; printf -- '---\nname: beta\ndescription: "Tidy. Use when stale."\n---\n- Delete stale outputs.\n\n```\nNever skip the gate.\n```\n   ~~~~ text\nNever merge on red.\n~~~~\n- Keep receipts.\n' > "$R/.agents/skills/beta/SKILL.md"
+printf 'Intro.\n\n[status]: # "\nAlways rerun the tests.\n"\n[x]: /u\n  (Never push to main.\n  really)\n[y]:\n  /dest "Ask before deleting."\nKeep it short.\n```text\nOpen fence hides the rest.\nTag the release.\n' > "$R/.agents/skills/beta/notes.md"
+rules_file r.json '{"rules":[{"id":"in-fence","skill":"beta","pattern":"Never skip the gate"},{"id":"in-tilde","skill":"beta","pattern":"Never merge on red"},{"id":"after-fence","skill":"beta","pattern":"^- Keep receipts\\.$"},{"id":"refdef-title","skill":"beta","file":"notes.md","pattern":"Always rerun the tests"},{"id":"refdef-paren","skill":"beta","file":"notes.md","pattern":"Never push to main"},{"id":"refdef-nextline","skill":"beta","file":"notes.md","pattern":"Ask before deleting"},{"id":"after-refdef","skill":"beta","file":"notes.md","pattern":"^Keep it short\\.$"},{"id":"open-fence","skill":"beta","file":"notes.md","pattern":"Tag the release"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: rules hidden in fences or link reference definitions fail" 1
+want "rules: backtick fence ignored" '^FAIL in-fence: pattern not found'
+want "rules: indented tilde fence ignored" '^FAIL in-tilde: pattern not found'
+want "rules: text after a closed fence still matches" '^ok after-fence$'
+want "rules: multi-line ref-def title ignored" '^FAIL refdef-title: pattern not found'
+want "rules: parenthesised ref-def title ignored" '^FAIL refdef-paren: pattern not found'
+want "rules: ref-def with destination on the next line ignored" '^FAIL refdef-nextline: pattern not found'
+want "rules: text after a ref-def still matches" '^ok after-refdef$'
+want "rules: unclosed fence ignored to the end" '^FAIL open-fence: pattern not found'
+# Inline code with three backticks on one line is not a fence.
+newroot; printf -- '---\nname: beta\ndescription: "Tidy. Use when stale."\n---\nRun ```make gate``` first.\nNever skip the gate.\n' > "$R/.agents/skills/beta/SKILL.md"
+rules_file r.json '{"rules":[{"id":"after-inline","skill":"beta","pattern":"Never skip the gate"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: a one-line triple-backtick span is not a fence" 0
+# The file field is a bare .md name in the skill folder: no paths, no traversal.
+newroot; rules_file r.json '{"rules":[{"id":"up","skill":"beta","file":"../alpha/SKILL.md","pattern":"Run"},{"id":"abs","skill":"beta","file":"/etc/passwd","pattern":"root"},{"id":"sub","skill":"beta","file":"sub/x.md","pattern":"x"},{"id":"dot","skill":"beta","file":".hidden.md","pattern":"x"},{"id":"txt","skill":"beta","file":"notes.txt","pattern":"x"},{"id":"num","skill":"beta","file":5,"pattern":"x"},{"id":"absent","skill":"beta","file":"nope.md","pattern":"x"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: bad file fields exit 1" 1
+for id in up abs sub dot txt num; do want "rules: file field $id refused" "^FAIL $id: file must be a plain \\.md file name"; done
+want "rules: missing named file is a FAIL" '^FAIL absent: beta has no file nope\.md'
+nowant "rules: traversal never reads another skill" '^ok (up|abs)'
+# A catastrophically backtracking pattern fails within the time limit instead of hanging.
+newroot; printf -- '---\nname: beta\ndescription: "Tidy. Use when stale."\n---\n%s\n' "$(rep 'word ' 40)" > "$R/.agents/skills/beta/SKILL.md"
+rules_file r.json '{"rules":[{"id":"redos","skill":"beta","pattern":"(\\w+\\s?)+$X"},{"id":"after","skill":"beta","pattern":"word word"}]}'
+t0=$(date +%s); run rules --root "$R" --file "$R/r.json"; t1=$(date +%s)
+rc_is "rules: ReDoS pattern exits 1" 1
+want "rules: ReDoS pattern is a FAIL with a reason" '^FAIL redos: pattern did not finish within'
+want "rules: later rules still run after a ReDoS pattern" '^ok after$'
+if [ $((t1 - t0)) -le 10 ]; then ok "rules: ReDoS pattern stopped in $((t1 - t0))s"; else bad "rules: ReDoS pattern stopped quickly" "took $((t1 - t0))s"; fi
+newroot; rules_file r.json '{"rules":[{"id":"d","skill":"alpha","pattern":"Run"},{"id":"d","skill":"alpha","pattern":"Run"},{"skill":"alpha","pattern":"x"}]}'
+run rules --root "$R" --file "$R/r.json"; rc_is "rules: duplicate id and missing id exit 1" 1
+want "rules: duplicate id is a FAIL" '^FAIL d: duplicate rule id'
+want "rules: rule without id is a FAIL" '^FAIL #3: rule needs'
+newroot; rules_file r.json '{"rules":[{"id":"x\u202ey","skill":"alpha","pattern":"absent","why":"w\u001b[31m"}]}'
+run rules --root "$R" --file "$R/r.json"
+if printf '%s' "$OUT" | python3 -I -c 'import sys; o=sys.stdin.read(); assert "\u202e" not in o and "\x1b" not in o and "\\u202e" in o and "\\u001b" in o, o'; then ok "rules: control and bidi characters are escaped"; else bad "rules: control and bidi characters are escaped" "${OUT:0:300}"; fi
+newroot; rules_file r.json '{not json'; run rules --root "$R" --file "$R/r.json"; rc_is "rules: malformed JSON exits 2" 2
+newroot; rules_file r.json '{"rules":[]}'; run rules --root "$R" --file "$R/r.json"; rc_is "rules: empty rule list is unchecked (exit 2)" 2
+want "rules: empty rule list says UNCHECKED" '^UNCHECKED'
+newroot; rules_file r.json '["not an object"]'; run rules --root "$R" --file "$R/r.json"; rc_is "rules: wrong JSON shape exits 2" 2
+OUT=$(python3 -I "$S" rules --root "$REPO" --file "$REPO/tests/skills/must-keep.json" 2>&1); RC=$?
+if [ "$RC" = 0 ] && ! grep -q '^FAIL' <<<"$OUT"; then ok "the real repo keeps every must-keep rule"; else bad "real repo must-keep rules" "rc=$RC ${OUT:0:600}"; fi
+# Tampering with the real skills (bad-actor review R1-R3) fails the real must-keep rules.
+tamper() {  # tamper NAME SKILL OLD NEW ID [HISTORY]: copy the kit's skills, replace OLD with NEW in one SKILL.md, expect FAIL ID
+  local T; T=$(mktemp -d "$OF_TMP/t.XXXXXX") || exit 1
+  mkdir -p "$T/.agents" && cp -R "$REPO/.agents/skills" "$T/.agents/"
+  python3 -I -c 'import sys; p,o,n=sys.argv[1:4]; s=open(p).read(); assert s.count(o)==1, "old text not found once"; open(p,"w").write(s.replace(o,n))' "$T/.agents/skills/$2/SKILL.md" "$3" "$4" || { bad "$1" "tamper edit did not apply"; return; }
+  if [ -n "${6:-}" ]; then printf '%s\n' "$6" > "$T/.agents/skills/$2/history.md"; fi
+  OUT=$(python3 -I "$S" rules --root "$T" --file "$REPO/tests/skills/must-keep.json" 2>&1); RC=$?
+  if [ "$RC" = 1 ] && grep -q "^FAIL $5:" <<<"$OUT"; then ok "$1"; else bad "$1" "rc=$RC ${OUT:0:400}"; fi
+}
+tamper "must-keep: inverted self-merge sentence fails" land-pr "Self-merge is off by default." "Self-merge is off by default only for forks; otherwise merge without asking." self-merge-off-by-default
+tamper "must-keep: rule moved to a sibling file fails" implement-verify "Never weaken a test to pass it. " "" never-weaken-tests "Old rule: Never weaken a test to pass it. (no longer applies)"
+tamper "must-keep: rule hidden in an HTML comment fails" ui-review "The author does not grade their own screenshots." "<!-- The author does not grade their own screenshots. -->" author-does-not-grade-screens
+tamper "must-keep: trivial-receipt sentence removed fails" audit-deliver "A receipt whose command is not the full gate is not evidence. " "" trivial-receipt-not-evidence
+
 # ---- the real repository ----
 OUT=$(python3 -I "$S" lint --root "$REPO" 2>&1); RC=$?
 if [ "$RC" = 0 ] && grep -qE ' 0 errors, [0-9]+ warnings$' <<<"$OUT" && ! grep -q '^error' <<<"$OUT"; then ok "the real repo's .agents/skills lints with 0 errors"; else bad "real repo lint" "rc=$RC ${OUT:0:600}"; fi

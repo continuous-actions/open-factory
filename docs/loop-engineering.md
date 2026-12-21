@@ -25,7 +25,7 @@ This page maps the "loop engineering" framing from Google Cloud's developer rela
 |---|---|
 | Sandboxed execution | Sandbox and egress allowlist in [unattended](unattended.md); layered security in [security](security.md). |
 | Linters, type-checkers, SAST, structural tests | `scripts/factory-check.sh` and the stack-aware `scripts/factory-stack.sh` ([stacks](stacks.md)) run fmt, lint, type-check and tests for Rust, Node, Python, Go and Java and never report a false green. End-of-turn hooks feed lint and type errors back into the loop. `secret-guard` and the panic scan are hooks because they have no exceptions. |
-| Test suites and TDD | `implement-verify` writes failing tests first, loops until green and never weakens a test. A failing check goes back to the agent, not to a human. |
+| Test suites and TDD | `implement-verify` writes failing tests first, loops until green and never weakens a test. A failing check goes back to the agent, not to a human. The gate run is recorded as a receipt tied to the working tree, so a green run on older files reads as stale, not pass ([verification](verification.md)). |
 | "Update the skill and lock in a regression test" | `learn` decides whether a failure becomes a test or eval case first, a lesson second ([memory](memory.md)). |
 
 ## Layer 3: Review (semantic and multimodal)
@@ -33,6 +33,7 @@ This page maps the "loop engineering" framing from Google Cloud's developer rela
 | Article point | Where it lives |
 |---|---|
 | Independent reviewer in a fresh context | `audit-deliver` starts read-only reviewers that never wrote the code, one concern each, routed by risk tier (T0 to T3, humans only for T3): [risk tiers](risk-tiers.md). New reviewers are tracked and red-teamed: [reviewer trust](reviewer-trust.md). |
+| Adversarial verification | The `attack-verify` skill: for T2/T3 or sensitive work, two independent attackers try to break the change, each break backed by command, exit code and output, with a catalogue of ways a green suite can be wrong ([verification](verification.md)). |
 | Review findings feed back into the loop | The orchestrator validates each finding, fixes or rejects it with a reason, re-verifies, and records the result in the run record. |
 | Multimodal UI inspection | The `ui-review` skill. `scripts/factory-ui-capture.mjs` opens the page in headless Chromium at several viewports, saves screenshots, and records console errors, failed requests and whether key elements are visible and on-screen. A reviewer agent then looks at the images. It only visits localhost unless you allow a host, and refuses `file:` URLs. See [UI review](ui-review.md). |
 

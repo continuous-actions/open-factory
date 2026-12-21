@@ -48,8 +48,12 @@ The short contract (Claude Code and Gemini CLI import it from `CLAUDE.md` and `G
 | Skill | Purpose |
 |---|---|
 | `understand-plan` | Read-only orientation of repo docs, manifests and CI; delegate broad exploration; acceptance criteria, edge cases and error states, a pseudocode plan with file ownership |
-| `implement-verify` | Implement (test-first where behavior is clear), parallelize only independent units, run fmt, clippy and tests (and the wasm check only if the repo targets WASM); report anything not run as UNVERIFIED |
-| `audit-deliver` | Spawn independent read-only reviewers, validate findings, fix real ones, write the report |
+| `write-plan` | For large, risky, cross-cutting or ambiguous work: a checked plan file in `docs/plans/` with a glossary and one tagged Given/When/Then scenario per acceptance criterion, passed by two independent reviewers in the same round. See [Verification](verification.md) |
+| `implement-verify` | Implement (test-first where behavior is clear), parallelize only independent units, run fmt, clippy and tests (and the wasm check only if the repo targets WASM); record the gate as a receipt tied to the current files, retag plan scenarios as evidence lands; report anything not run as UNVERIFIED |
+| `attack-verify` | For T2/T3, security or data-loss sensitive work, or suspiciously easy greens: two independent attackers try to break the change and must show command, exit code and output; same-round pass rule, at most 10 rounds, "not attacked" is never a pass. Ships a catalogue of ways a green suite can be wrong (`cheats.md`) |
+| `audit-deliver` | Spawn independent read-only reviewers, validate findings, fix real ones, mark the plan built, record the gate and re-record every other receipt the plan cites, then check the plan's receipts and that the `check` receipt is the full gate and current (stale is not a pass), write the report |
+| `fan-out` | Split separable work into 2 to 8 lanes in git worktrees with owned paths, then check and merge. See [Parallel lanes](parallel-lanes.md) |
+| `ui-review` | Screenshots of a frontend change in a headless browser, looked at by a reviewer that did not write it. See [UI review](ui-review.md) |
 | `debug-incident` | Diagnose from a stack trace, log or screenshot: reproduce, fix the root cause, add a regression test |
 | `learn` | After a correction, review finding or non-obvious failure: decide whether it becomes a project lesson (candidate in `.factory/memory/`, a human activates it). See [Project memory](memory.md) |
 | `address-review` | Triage and fix review comments on your own PR, push and reply. **Manual only** (`disable-model-invocation: true` on Claude Code, `allow_implicit_invocation: false` on Codex); on Cursor, Gemini CLI and Copilot this is a written instruction, not enforced |

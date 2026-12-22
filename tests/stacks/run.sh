@@ -744,6 +744,16 @@ bkit "bh2d"; cm base; printf 'src/y.js:9:9: E2 worse\nsrc/x.js:4:4: E1 bad\n' > 
 out=$(bchk); eq bh2-mask-rc $? 1; has bh2-mask "$out" "lint-b|F|src/x.js"
 bkit "bh2e"; printf 'weird\n' > "$p/b.out"; cm base; printf 'weird\n' > "$p/b.out"; printf 'x\n' > "$p/touch"; cm next   # no parsed finding in a failed check: never excused
 out=$(bchk); eq bh2-noparse-rc $? 1; has bh2-noparse "$out" "could not parse"
+# M7: skip rules are scoped: a phpcs-style table row or a bullet finding in a custom check is a finding; ruff gutters are skipped only inside a block
+bkit "bm7a"; cm base; printf 'src/x.js:1:1: E1 bad\n20 | ERROR | Missing doc comment\n' > "$p/a.out"; cm next
+out=$(bchk); eq bm7-phpcs-rc $? 1; has bm7-phpcs "$out" "ERROR | Missing doc comment"
+bkit "bm7b"; cm base; printf 'src/x.js:1:1: E1 bad\n - unused variable foo\n' > "$p/a.out"; cm next
+out=$(bchk); eq bm7-bullet-rc $? 1; has bm7-bullet "$out" "unused variable foo"
+bkit "bm7c"; printf 'src/x.js:1:1: E1 bad\n20 | ERROR | Missing doc comment\n' > "$p/a.out"; cm base; printf 'x\n' > "$p/touch"; cm next
+out=$(bchk); eq bm7-same-rc $? 0
+rkit "rb-gutter"; printf 'E402 Module level import not at top of file\n --> a.py:3:1\n  |\n3 | import os\n  | ^^^^^^^^^\n  |\nhelp: move it\n' > "$p/ruff.out"; cm base2
+printf 'E402 Module level import not at top of file\n --> a.py:8:1\n   |\n 8 | import sys\n   | ^^^^^^^^^^\n   |\nhelp: move it\n\nFound 1 error.\n' > "$p/ruff.out"; cm next
+out=$(rchk); eq rb-gutter-rc $? 0; has rb-gutter "$out" "PRE-EXISTING"
 # M1: a second identical finding in the same file is new
 bkit "bm1"; cm base; printf 'src/x.js:1:1: E1 bad\nsrc/x.js:5:2: E1 bad\n' > "$p/a.out"; cm next
 out=$(bchk); eq bm1-dup-rc $? 1; has bm1-dup "$out" "new finding(s)"
@@ -792,6 +802,46 @@ out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref H
 kit "bexc-bad"; git -C "$p" init -q; mkdir -p "$p/.factory"; printf 'my-test=exit 1\nbaseline-excusable=my-test\n' > "$p/.factory/stack.conf"
 cm base; echo x > "$p/n.txt"; cm next
 out=$(cd "$p" && PATH="$cs:$PATH" bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); eq bexc-bad-rc $? 1
+
+# R7: baseline parsing. ruff full-format source context and eslint stylish padding/summary must not confuse the comparison
+cm() { git -C "$p" add -A; git -C "$p" -c user.email=a@b -c user.name=n commit -qm "${1:-c}"; }
+r7=$tmp/r7stub; mkdir -p "$r7"
+cat > "$r7/ruff" <<'STUB'
+#!/bin/bash
+case "$*" in *"check --help"*) echo "  --output-format <FMT>  [possible values: concise, full]"; exit 0;; esac
+[ -f "$PWD/ruff.out" ] || exit 0
+sed "s#@ROOT@#$PWD#g" "$PWD/ruff.out"; exit 1
+STUB
+cat > "$r7/npm" <<'STUB'
+#!/bin/bash
+[ -f "$PWD/eslint.out" ] || exit 0
+sed "s#@ROOT@#$PWD#g" "$PWD/eslint.out"; exit 1
+STUB
+chmod +x "$r7/ruff" "$r7/npm"
+r7chk() { (cd "$p" && PATH="$r7:$PATH" bash scripts/factory-check.sh "$@" 2>&1); }
+# ruff: the builtin asks for concise output when the tool has it
+kit "r7-ruff"; git -C "$p" init -q; printf '[tool.ruff]\nline-length=88\n' > "$p/pyproject.toml"; echo 'import os' > "$p/a.py"
+has r7-ruff-concise "$(cd "$p" && PATH="$r7:$PATH" bash scripts/factory-stack.sh --list | cut -f3)" "ruff check . --output-format concise"
+# ruff full format: an edit that shifts the old finding's line and context must still be excused
+ruff_full() { printf 'F401 [*] `os` imported but unused\n --> a.py:%s:8\n  |\n%s | import os\n  |        ^^\n  |\nhelp: Remove unused import: `os`\n  |\n  - import os\n  |\n\nFound 1 error.\n[*] 1 fixable with the `--fix` option.\n' "$1" "$1"; }
+ruff_full 1 > "$p/ruff.out"; cm base; ruff_full 3 > "$p/ruff.out"; echo '# c' >> "$p/a.py"
+out=$(r7chk --baseline-ref HEAD); eq r7-ruff-full-rc $? 0; has r7-ruff-full "$out" "OK (with pre-existing failures)"
+# a genuinely new ruff finding still fails
+{ ruff_full 3; printf 'E501 Line too long\n --> b.py:1:90\n  |\n1 | x\n  |\n\nFound 2 errors.\n'; } > "$p/ruff.out"
+out=$(r7chk --baseline-ref HEAD); eq r7-ruff-new-rc $? 1
+# eslint stylish: a changed column padding and summary line is not a new finding; a duplicate of an existing finding is
+kit "r7-es"; git -C "$p" init -q; echo '{"scripts":{"lint":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"
+printf '@ROOT@/test.js\n  1:5  error  '"'old1'"' is assigned a value but never used  no-unused-vars\n\n✖ 1 problem (1 error, 0 warnings)\n' > "$p/eslint.out"; cm base
+printf '@ROOT@/test.js\n  1:5  error  '"'old1'"' is assigned a value but never used  no-unused-vars\n\n✖ 1 problem (1 error, 0 warnings)\n' > "$p/eslint.out"; echo 'x' > "$p/n.txt"
+out=$(r7chk --baseline-ref HEAD); eq r7-es-same-rc $? 0
+printf '@ROOT@/test.js\n  1:5  error  '"'old1'"' is assigned a value but never used  no-unused-vars\n  4:5  error  '"'old1'"' is assigned a value but never used  no-unused-vars\n\n✖ 2 problems (2 errors, 0 warnings)\n' > "$p/eslint.out"
+out=$(r7chk --baseline-ref HEAD); eq r7-es-dup-rc $? 1; has r7-es-dup "$out" "new finding(s)"
+printf '@ROOT@/test.js\n  1:5  error  '"'old1'"' is assigned a value but never used          no-unused-vars\n  4:5  error  a very long other message here that widens the gutter  x\n\n✖ 2 problems (2 errors, 0 warnings)\n' > "$p/eslint.out"
+out=$(r7chk --baseline-ref HEAD); has r7-es-pad "$out" "widens the gutter x"   # only the new finding is listed; the re-padded old one matches
+case "$out" in *"  node-lint|F|test.js|error 'old1'"*) bad "r7-es-pad: old finding listed as new";; *) ok;; esac
+# refusal text names the failed check and says tests cannot be excused
+kit "r7-msg"; git -C "$p" init -q; echo '{"scripts":{"test":"x"}}' > "$p/package.json"; : > "$p/package-lock.json"; cm base; echo x > "$p/n.txt"; cm next
+out=$(cd "$p" && PATH="$cs:$PATH" STUB_LOG="$tmp/cl" FAIL_TOOL=npm bash scripts/factory-check.sh --baseline-ref HEAD~1 2>&1); has r7-msg-name "$out" "baseline refused: node-test failed"; has r7-msg-tests "$out" "Tests, panic-scan"
 
 echo "stacks: $pass passed, $fails failed"
 [ "$fails" = 0 ]

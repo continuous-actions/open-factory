@@ -13,9 +13,9 @@
 # or a default picked from the project: node:22-slim for package.json, python:3.12-slim for pyproject.toml/requirements*.txt,
 # golang:1.23 for go.mod, maven:3-eclipse-temurin-21 for pom.xml, else ubuntu:24.04; it must contain the tools CMD needs).
 # Secret masking (default on): secret-looking files inside the project (.env and .env.* but not .env.example/.sample/.template,
-# *.pem, *.env, the exact SSH key names id_rsa id_dsa id_ecdsa id_ed25519, .pypirc, .netrc, the exact names credentials credentials.json credentials.db, files under .aws; .npmrc is not masked by default (use --mask .npmrc); depth <= 4, node_modules and .git skipped) are hidden by
+# *.pem, *.env, the exact SSH key names id_rsa id_dsa id_ecdsa id_ed25519, .pypirc, .netrc, the exact names credentials credentials.json credentials.db, files under .aws; .npmrc is not masked by default (use --mask .npmrc); depth <= 8 (a WARNING counts deeper ones), node_modules, .git, site-packages, .tox and .nox skipped; cacert.pem, cert.pem and ca-bundle*.pem are never masked by default) are hidden by
 # binding an empty read-only file over them, so the agent reads an empty file. --no-mask-secrets turns that off; --mask GLOB adds a pattern
-# (a name glob such as '*.p12', or a path glob such as 'config/*.key'). --dry-run lists the masked paths. See docs/sandbox.md for what this does and does not protect.
+# (a name glob such as '*.p12', or a path glob such as 'config/*.key'; searched to depth 24; exit 2 when a --mask matches nothing). --dry-run lists the masked paths. See docs/sandbox.md for what this does and does not protect.
 # --minimal-root (bwrap only; recommended): bind only /usr /bin /sbin /lib /lib64 and a short list of /etc files (not /opt) instead of the whole
 # host root, so the rest of the host filesystem (/mnt /media /srv /var, other /etc files) is not readable. Default stays --ro-bind / /.
 # Also masked: .envrc, secrets.{env,json,yaml,yml,toml}, *.key *.p12 *.pfx *.keystore, (git-tracked files are never masked, only warned about; --mask still forces), .git-credentials,
@@ -107,28 +107,63 @@ explicit_mask() { # explicit_mask <rel>: true when a user --mask glob names this
 if [ "$mask" = 1 ] && have git && [ -e "$proj/.git" ]; then
   tracked=$'\n'$(git -c safe.directory="$proj" -C "$proj" ls-files 2>/dev/null)$'\n'
 fi
+# CA bundles are public certificate material a build needs: *.pem matches them, so exempt them (like the secret-guard hook's key_guard)
+ca_bundle() { case "${1##*/}" in cacert.pem|cert.pem|ca-bundle*.pem) return 0;; esac; return 1; }
+FPRUNE=(\( -name node_modules -o -name .git -o -name site-packages -o -name .tox -o -name .nox \) -prune -o)
 if [ "$mask" = 1 ] || [ ${#masks[@]} -gt 0 ]; then
-  fargs=()
+  fargs=(); uargs=()
   if [ "$mask" = 1 ]; then
     fargs+=(-name .env -o -name '.env.*' -o -name '*.pem' -o -name id_rsa -o -name id_dsa -o -name id_ecdsa -o -name id_ed25519 -o -name '*.env' -o -name .pypirc -o -name .netrc -o -name credentials -o -name credentials.json -o -name credentials.db -o -path '*/.aws/*'
          -o -name .envrc -o -name 'secrets.env' -o -name 'secrets.json' -o -name 'secrets.yaml' -o -name 'secrets.yml' -o -name 'secrets.toml'
          -o -name '*.key' -o -name '*.p12' -o -name '*.pfx' -o -name '*.keystore' -o -name .git-credentials -o -path '*/.docker/config.json')
   fi
   for m in ${masks[@]+"${masks[@]}"}; do
-    [ ${#fargs[@]} -gt 0 ] && fargs+=(-o)
-    case "$m" in */*) fargs+=(-path "$proj/${m#./}");; *) fargs+=(-name "$m");; esac
+    [ ${#uargs[@]} -gt 0 ] && uargs+=(-o)
+    case "$m" in */*) uargs+=(-path "$proj/${m#./}");; *) uargs+=(-name "$m");; esac
   done
-  while IFS= read -r -d '' mf; do
+  add_mask() { # add_mask <abs file> <explicit 0|1>
+    local mf=$1 ex=$2 mrel
     mrel=${mf#"$proj"/}
-    case "$mrel" in *.example|*.sample|*.template) continue;; esac
-    # git-tracked files are source, not local secrets: never hidden by a default pattern (an explicit --mask still wins); warned instead
-    if [ -n "${tracked:-}" ] && ! explicit_mask "$mrel" && case "$tracked" in *$'\n'"$mrel"$'\n'*) true;; *) false;; esac; then tracked_skip+=("$mrel"); continue; fi
+    case " ${mpaths[*]-} " in *" $mrel "*) return 0;; esac
+    if [ "$ex" = 0 ]; then
+      case "$mrel" in *.example|*.sample|*.template) return 0;; esac
+      ca_bundle "$mrel" && return 0
+      # git-tracked files are source, not local secrets: never hidden by a default pattern (an explicit --mask still wins); warned instead
+      if [ -n "${tracked:-}" ] && ! explicit_mask "$mrel" && case "$tracked" in *$'\n'"$mrel"$'\n'*) true;; *) false;; esac; then tracked_skip+=("$mrel"); return 0; fi
+    fi
     if [ "$engine" = docker ]; then
       case "$mrel" in *[[:space:]]*|*:*|*,*) die "cannot mask $mrel: docker mount paths must not contain spaces, colons or commas (rename it or use --engine bwrap)";; esac
     fi
     case "$mrel" in *$'\n'*) die "cannot mask a path with a newline in it";; esac
     mpaths+=("$mrel")
-  done < <(PATH=/usr/bin:/bin find "$proj" -maxdepth 4 \( -name node_modules -o -name .git \) -prune -o -type f \( "${fargs[@]}" \) -print0 2>/dev/null | PATH=/usr/bin:/bin LC_ALL=C sort -z)
+  }
+  if [ ${#fargs[@]} -gt 0 ]; then
+    while IFS= read -r -d '' mf; do add_mask "$mf" 0
+    done < <(PATH=/usr/bin:/bin find "$proj" -maxdepth 8 "${FPRUNE[@]}" -type f \( "${fargs[@]}" \) -print0 2>/dev/null | PATH=/usr/bin:/bin LC_ALL=C sort -z)
+  fi
+  # user --mask globs are searched deeper (depth 24) and each one must match something, so a typo or a wrong path is not silently ignored
+  for m in ${masks[@]+"${masks[@]}"}; do
+    case "$m" in */*) one=(-path "$proj/${m#./}");; *) one=(-name "$m");; esac
+    nm=0
+    while IFS= read -r -d '' mf; do add_mask "$mf" 1; nm=$((nm+1))
+    done < <(PATH=/usr/bin:/bin find "$proj" -maxdepth 24 \( -name node_modules -o -name .git \) -prune -o -type f \( "${one[@]}" \) -print0 2>/dev/null | PATH=/usr/bin:/bin LC_ALL=C sort -z)
+    [ "$nm" -gt 0 ] || die "--mask '$m' matches no regular file in the project (depth <= 24, .git and node_modules skipped): fix the glob or drop it"
+  done
+fi
+
+# WARNING: secret files deeper than the mask depth (8) are not masked: count them (bounded search down to depth 16) and say so
+if [ "$mask" = 1 ] && [ ${#fargs[@]} -gt 0 ]; then
+  deepn=0
+  while IFS= read -r -d '' df; do
+    case "${df##*/}" in *.example|*.sample|*.template) continue;; esac
+    ca_bundle "$df" && continue
+    drel=${df#"$proj"/}; case " ${mpaths[*]-} " in *" $drel "*) continue;; esac; dslash=${drel//[!\/]/}
+    [ "${#dslash}" -ge 8 ] || continue   # 8 slashes = depth 9 or deeper (-mindepth would stop find pruning node_modules/.venv at the top)
+    deepn=$((deepn+1))
+  done < <(PATH=/usr/bin:/bin find "$proj" -maxdepth 16 "${FPRUNE[@]}" -type f \( "${fargs[@]}" \) -print0 2>/dev/null)
+  if [ "$deepn" -gt 0 ]; then
+    printf 'factory-sandbox: WARNING: %s secret-looking file(s) deeper than 8 directory levels are NOT masked and stay readable in the sandbox (the mask scan stops at depth 8). Move them up, or add --mask PATH_GLOB for each (--mask searches down to depth 24).\n' "$deepn" >&2
+  fi
 fi
 
 # WARNING: secret-looking config files that are NOT masked (name says secret/token/password/credential/apikey + a config extension)
@@ -140,12 +175,53 @@ if [ "$mask" = 1 ]; then
     case " ${mpaths[*]-} " in *" $crel "*) continue;; esac
     case " ${cands[*]-} " in *" $crel "*) continue;; esac
     cands+=("$crel")
-  done < <(find "$proj" -maxdepth 4 \( -name node_modules -o -name .git \) -prune -o -type f \( -iname '*secret*' -o -iname '*token*' -o -iname '*password*' -o -iname '*credential*' -o -iname '*apikey*' -o -iname '*api_key*' -o -iname '*api-key*' \) \( -iname '*.env' -o -iname '*.json' -o -iname '*.yaml' -o -iname '*.yml' -o -iname '*.toml' -o -iname '*.ini' -o -iname '*.cfg' -o -iname '*.conf' -o -iname '*.properties' -o -iname '*.txt' -o -iname '*.xml' \) -print0 2>/dev/null | LC_ALL=C sort -z)
+  done < <(find "$proj" -maxdepth 8 "${FPRUNE[@]}" -type f \( -iname '*secret*' -o -iname '*token*' -o -iname '*password*' -o -iname '*credential*' -o -iname '*apikey*' -o -iname '*api_key*' -o -iname '*api-key*' \) \( -iname '*.env' -o -iname '*.json' -o -iname '*.yaml' -o -iname '*.yml' -o -iname '*.toml' -o -iname '*.ini' -o -iname '*.cfg' -o -iname '*.conf' -o -iname '*.properties' -o -iname '*.txt' -o -iname '*.xml' \) -print0 2>/dev/null | LC_ALL=C sort -z)
   if [ ${#cands[@]} -gt 0 ]; then
     printf 'factory-sandbox: WARNING: %s secret-looking file(s) are NOT masked and stay readable in the sandbox:' "${#cands[@]}" >&2
     for g in "${cands[@]}"; do printf ' %q' "$g" >&2; done
     printf '\nfactory-sandbox: add --mask NAME_OR_PATH for any that hold real secrets (repeatable).\n' >&2
   fi
+fi
+
+# preflight: mixed ownership. The sandbox runs as one uid (the invoking user; as root on a foreign-owned project, the project owner;
+# Docker: the invoking user, or 1000 for root). A project dir or a .git that uid cannot write makes every write (and git add/commit)
+# fail inside with a bare "Permission denied", so say so up front and give the fix.
+runuid=$(id -u 2>/dev/null || echo 1000)
+if [ "$engine" = bwrap ] && [ "$runuid" = 0 ]; then
+  pu=$(stat -c '%u' "$proj" 2>/dev/null || stat -f '%u' "$proj" 2>/dev/null || echo 0); case "$pu" in ''|*[!0-9]*) pu=0;; esac
+  runuid=$pu
+elif [ "$engine" = docker ] && [ "$runuid" = 0 ]; then runuid=1000; fi
+can_write() { # can_write <dir> <uid>: would uid be able to create files in dir (owner or other write bit; group is not modelled)
+  local d=$1 u=$2 ou mode
+  [ "$u" = 0 ] && return 0
+  if [ "$u" = "$(id -u 2>/dev/null)" ]; then [ -w "$d" ]; return; fi
+  ou=$(stat -c '%u' "$d" 2>/dev/null || stat -f '%u' "$d" 2>/dev/null) || return 0
+  mode=$(stat -c '%a' "$d" 2>/dev/null || stat -f '%Lp' "$d" 2>/dev/null) || return 0
+  if [ "$ou" = "$u" ]; then case "$mode" in [2367]??|?[2367]??) return 0;; esac; return 1; fi
+  case "$mode" in *[2367]) return 0;; esac
+  return 1
+}
+badw=()
+gitd="$proj/.git"
+if [ -f "$proj/.git" ]; then # a worktree or submodule: .git is a file "gitdir: PATH"
+  gl=$(sed -n 's/^gitdir: *//p' "$proj/.git" 2>/dev/null | head -n1)
+  case "$gl" in '') gitd="";; /*) gitd=$gl;; *) gitd="$proj/$gl";; esac
+fi
+for pd in "$proj" ${gitd:+"$gitd" "$gitd/objects" "$gitd/refs"}; do
+  [ -d "$pd" ] && [ ! -L "$pd" ] || continue
+  can_write "$pd" "$runuid" || badw+=("$pd")
+done
+# nested entries (loose objects, ref files) owned by someone else are the usual leftover of a sudo git run: sample up to 5
+if [ "$runuid" != 0 ] && [ -n "$gitd" ] && [ -d "$gitd" ] && [ ! -L "$gitd" ]; then
+  for pd in $(find "$gitd/objects" "$gitd/refs" -maxdepth 3 ! -user "$runuid" 2>/dev/null | head -n 5); do
+    case " ${badw[*]-} " in *" $pd "*) continue;; esac
+    badw+=("$pd")
+  done
+fi
+if [ ${#badw[@]} -gt 0 ]; then
+  printf 'factory-sandbox: WARNING: the sandbox runs as uid %s, which cannot write to:' "$runuid" >&2
+  for pd in "${badw[@]}"; do printf ' %q (owner uid %s)' "$pd" "$(stat -c '%u' "$pd" 2>/dev/null || stat -f '%u' "$pd" 2>/dev/null || echo '?')" >&2; done
+  printf '\nfactory-sandbox: writes there (and git add/commit/checkout) will fail inside the sandbox with "Permission denied". Fix the ownership first, e.g.: sudo chown -R %s %q\n' "$runuid" "$proj" >&2
 fi
 
 # guard paths (read-only inside the project unless --guards rw). A guard that is a symlink, or that resolves outside the project,

@@ -325,7 +325,10 @@ if mfok pyproject.toml || [ -n "$reqs" ] || mfok setup.cfg || mfok setup.py; the
   # uv projects (uv.lock here or in a parent up to the repo root, or [tool.uv] in pyproject.toml) run the tools through `uv run`
   # --frozen: use uv.lock as it is, never resolve or rewrite it (uv run still creates .venv and installs the locked packages and the project)
   uvr=""; if upfind hasuvlock >/dev/null || has pyproject.toml '^\[tool\.uv'; then uvr="uv run --frozen "; fi
-  if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then add python python-ruff "${uvr}ruff check .$kitruff"; fi
+  if [ -f ruff.toml ] || [ -f .ruff.toml ] || has pyproject.toml '^\[tool\.ruff' || inreq ruff; then
+    # concise output (one line per finding, no source-context gutters) when the plain ruff supports it, so --baseline-ref can parse it
+    rfmt=""; if [ -z "$uvr" ] && command -v ruff >/dev/null 2>&1 && ruff check --help 2>/dev/null | grep -q -- '--output-format'; then ruff check --help 2>/dev/null | grep -q concise && rfmt=" --output-format concise"; fi
+    add python python-ruff "${uvr}ruff check .$rfmt$kitruff"; fi
   # mypy runs only when the project configures it: a bare `mypy .` fails on ordinary projects (duplicate modules under build/, files found twice)
   if [ -f mypy.ini ] || [ -f .mypy.ini ] || has pyproject.toml '^\[tool\.mypy' || has setup.cfg '^\[mypy'; then
     # when the config sets `files`, plain `mypy` honours it; `mypy .` would check directories the project never checks

@@ -180,8 +180,31 @@ fi
 # cmd, printenv PATH, set -e, set -euo pipefail, declare -a/-f, kubectl config view (redacted by default).
 # npm run env is blocked: npm's built-in env script prints the whole environment (a project script named env is rare;
 # run it by its own name, or under another script name).
+env_filter_ok() { # env_filter_ok <command>: 0 for the narrow filtered-dump forms
+  local c=$1 fp up tail names
+  case "$c" in *$'\n'*|*$'\r'*) return 1;; esac
+  tail="([[:space:]]*\|[[:space:]]*(sort|head|tail|wc|uniq)([[:space:]]+-[A-Za-z0-9]+)*)*[[:space:]]*\$"
+  names="^[[:space:]]*(env|printenv)[[:space:]]*\|[[:space:]]*cut[[:space:]]+-d[[:space:]]*['\"]?=['\"]?[[:space:]]+-f[[:space:]]*1[[:space:]]*(\|[[:space:]]*(grep|egrep)([[:space:]]+-[iwxcqnvE]+)*[[:space:]]+['\"]?[A-Za-z0-9_^\$.*]+['\"]?)?"
+  if printf '%s\n' "$c" | grep -Eq "${names}${tail}"; then return 0; fi
+  fp=$(printf '%s\n' "$c" | sed -nE "s/^[[:space:]]*(env|printenv)[[:space:]]*\|[[:space:]]*(grep|egrep)([[:space:]]+-[iwxcqnE]+)*[[:space:]]+['\"]?(\^[A-Za-z0-9_]+=|[A-Za-z0-9_]+)['\"]?${tail}/\4/p")
+  [ -n "$fp" ] || return 1
+  up=$(printf '%s' "$fp" | tr '[:lower:]' '[:upper:]')
+  case "$up" in
+    \^*) up=${up#^}; up=${up%=}
+      printf '%s\n' "$up" | grep -Eq 'TOKEN|SECRET|PASSW|KEY|CREDENTIAL|AUTH|PRIVATE|COOKIE|SESSION|(^|_)PAT($|_)|DSN|API' && return 1
+      return 0;;
+    PATH|HOME|SHELL|LANG|LC_ALL|PWD|USER|TERM|EDITOR|TZ|NODE_ENV|GOPATH|VIRTUAL_ENV) return 0;;
+  esac
+  return 1
+}
 env_dump() {
-  local seg w a only_dash args rest
+  local seg w a only_dash args rest fp
+  # Filtered dumps that stay allowed (round 7b), only when the WHOLE command is one line holding just the pipe (optionally | sort|head|tail|wc|uniq):
+  #  - names only: `env | cut -d= -f1 | grep NAME` (the values are cut off, so any name pattern is fine);
+  #  - `env | grep -i PATH`, `printenv | grep ^HOME=`: grep flags only -i -w -x -c -q -n -E, and ONE pattern that is either an anchored
+  #    ^NAME= (NAME not secret-ish) or a plain word from a short allowlist of non-secret names (PATH HOME SHELL LANG LC_ALL PWD USER TERM
+  #    EDITOR TZ NODE_ENV GOPATH VIRTUAL_ENV). No `|` in the pattern, no other word: `env | grep -i aws` and `grep -E 'A|E|O'` print values.
+  env_filter_ok "$1" && return 0
   while IFS= read -r seg; do
     set -f; set -- $seg; set +f
     while [ $# -gt 0 ]; do   # skip assignments and wrappers: FOO=1 sudo command env
@@ -215,7 +238,7 @@ env_dump() {
           printf '%s\n' "$@" | tr '[:lower:]' '[:upper:]' | grep -Eq 'TOKEN|SECRET|PASSW|KEY|CREDENTIAL|AUTH|PRIVATE|COOKIE|SESSION|_PAT($|_)|DSN' || continue
         fi;;
     esac
-    rule=env-dump; echo "Blocked: this prints environment variables ($w), which can hold tokens and keys, into the transcript. Print only the non-secret variable you need by name (printenv PATH), or check that a secret is set without printing it ([ -n \"\$GITHUB_TOKEN\" ] && echo set). If the command only mentions env in text (a PR body or commit message), write the text to a file and pass it with gh pr create --body-file or git commit -F." >&2; exit 2
+    rule=env-dump; echo "Blocked: this prints environment variables ($w), which can hold tokens and keys, into the transcript. Print only the non-secret variable you need by name (printenv PATH), list the variable NAMES only with env | cut -d= -f1 | grep NAME, or check that a secret is set without printing it ([ -n \"\$GITHUB_TOKEN\" ] && echo set). If the command only mentions env in text (a PR body or commit message), write the text to a file and pass it with gh pr create --body-file or git commit -F." >&2; exit 2
   done <<EOF
 $(printf '%s\n' "$1" | tr ';&|()<>`' '\n\n\n\n\n\n\n\n')
 EOF
@@ -356,6 +379,61 @@ build_guard() {
         set +f
       done < <(printf '%s\n' "$1" | grep -oE '(^|[;&|(`[:space:]])for[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]+in[[:space:]]+[^;&|)]*' | sed -E 's/^[;&|(`[:space:]]?for[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]+in[[:space:]]+/\1\t/')
     fi
+  fi
+}
+# secret_exists: 0 when a .env-like file (not .example/.sample/.template) exists within depth 3 of the payload cwd, the hook cwd or CLAUDE_PROJECT_DIR
+secret_exists() {
+  local d f
+  for d in "$(printf '%s' "$in" | jq -r '.cwd // empty' 2>/dev/null)" "$PWD" "${CLAUDE_PROJECT_DIR:-}"; do
+    [ -n "$d" ] && [ -d "$d" ] || continue
+    f=$(find "$d" -maxdepth 3 \( -name node_modules -o -name .git \) -prune -o -type f \( -name .env -o -name '.env.*' -o -name '*.env' -o -name .envrc \) ! -name '*.example' ! -name '*.sample' ! -name '*.template' -print -quit 2>/dev/null)
+    [ -n "$f" ] && return 0
+  done
+  return 1
+}
+# expand_guard <command>: two more default-mode gaps next to build_guard.
+#  - brace expansion: in a command with a reading verb, every unquoted word like .e{n,n}v or .{e,x}nv is expanded here (bounded, only
+#    words of [A-Za-z0-9_.,{}/~*?-], so nothing is evaluated that could run code) and each result judged as a file name; one that is a
+#    secret name (.env, .env.local, .envrc, a key file) denies. cat file{1,2}.txt expands to ordinary names and passes.
+#  - cat $(ls -a | grep ^.env), cat `ls -A`, cat $(git ls-files -o): a reading verb fed by a substitution of ls -a/-A, ls with a dot
+#    glob, or git ls-files -o/-i/--others/--ignored lists hidden or ignored names, so it is denied when a .env-like file exists in
+#    the project (find depth <= 3). Plain ls, ls *.txt and git ls-files (tracked names) pass; find substitutions are judged by exfil_guard.
+expand_guard() {
+  local w w2 v reads=0 x b n e verbs=" cat tac less more head tail nl od xxd hexdump strings base64 grep egrep fgrep rg ag cp mv source . bat sort uniq cut paste awk sed diff jq tar zip " cnt=0 ng
+  local -a ex
+  local lsw='(command[[:space:]]+|builtin[[:space:]]+|exec[[:space:]]+|env[[:space:]]+|sudo[[:space:]]+|\\)*(/[A-Za-z/]*/)?'
+  set -f
+  for w in $(printf '%s\n' "$1" | tr ';&|()`<>' '          '); do v=${w##*/}; case "$verbs" in *" $v "*) reads=1; break;; esac; done
+  if [ "$reads" = 1 ]; then
+    for w in $(printf '%s\n' "$1" | tr ';&|()`<>' '          '); do
+      case "$w" in *\{*\}*) ;; *) continue;; esac
+      case "$w" in *[!A-Za-z0-9_.,{}/~*?-]*) continue;; esac
+      case "$w" in *,*|*..*) ;; *) continue;; esac
+      cnt=$((cnt+1))
+      if [ "$cnt" -gt 20 ]; then set +f; rule=env-brace-expansion; echo "Blocked: too many brace expansions in one command to judge (over 20); .env files are off-limits (the user must handle .env themselves). Split the command or name the files literally." >&2; exit 2; fi
+      # a {a..b} range is never evaluated (it can be huge): it becomes * and the word is judged as a glob (.e{n..n}v -> .e*v, which can be .env)
+      w2=$(printf '%s' "$w" | sed -E 's/\{[^{},]*\.\.[^{},]*\}/*/g')
+      case "$w2" in *\{*\}*) ;; *) w2=${w2//\{/}; w2=${w2//\}/}
+          b=$(printf '%s' "${w2##*/}" | tr '[:upper:]' '[:lower:]')
+          if secret_path "$w2"; then set +f; rule=env-brace-expansion; echo "Blocked: the brace expansion $w produces $(san "$w2"), a secret file name; .env files are off-limits (the user must handle .env themselves). Name the file you need literally." >&2; exit 2; fi
+          case "$b" in .*[\*\?\[]*) for n in .env .env.local .envrc; do case "$n" in $b) set +f; rule=env-brace-expansion; echo "Blocked: the brace expansion $w can expand to $n; .env files are off-limits (the user must handle .env themselves). Name the file you need literally." >&2; exit 2;; esac; done;; esac
+          continue;; esac
+      ng=${w2//[!\{]/}
+      if [ "${#ng}" -gt 4 ] || [ "${#w2}" -gt 120 ]; then set +f; rule=env-brace-expansion; echo "Blocked: the brace expansion $w has too many groups or is too long to judge (over 4 groups or 120 characters); .env files are off-limits (the user must handle .env themselves). Name the files you need literally." >&2; exit 2; fi
+      ex=(); while IFS= read -r x; do ex+=("$x"); done < <(eval "printf '%s\n' $w2" 2>/dev/null | head -n 257)
+      if [ "${#ex[@]}" -gt 256 ]; then set +f; rule=env-brace-expansion; echo "Blocked: the brace expansion $w expands to more than 256 words, too many to judge; .env files are off-limits (the user must handle .env themselves). Name the files you need literally." >&2; exit 2; fi
+      for x in ${ex[@]+"${ex[@]}"}; do
+        b=$(printf '%s' "${x##*/}" | tr '[:upper:]' '[:lower:]')
+        if secret_path "$x"; then
+          set +f; rule=env-brace-expansion; echo "Blocked: the brace expansion $w produces $(san "$x"), a secret file name; .env files are off-limits (the user must handle .env themselves). Name the file you need literally." >&2; exit 2
+        fi
+        case "$b" in .*[\*\?\[]*) for n in .env .env.local .envrc; do case "$n" in $b) set +f; rule=env-brace-expansion; echo "Blocked: the brace expansion $w can expand to $n; .env files are off-limits (the user must handle .env themselves). Name the file you need literally." >&2; exit 2;; esac; done;; esac
+      done
+    done
+  fi
+  set +f
+  if [ "$reads" = 1 ] && printf '%s\n' "$1" | grep -Eq "(\\\$\\(|\`)[[:space:]]*(${lsw}ls([[:space:]]+-[A-Za-z0-9]+)*[[:space:]]+(-[A-Za-z0-9]*[aA][A-Za-z0-9]*|--all|--almost-all)([[:space:]]|[)\`|;&]|\$)|${lsw}ls[^|;&)\`]*[[:space:]]\\.[*?[]|(command[[:space:]]+)?git([[:space:]]+-C[[:space:]]+[^[:space:]]+)*[[:space:]]+ls-files[^|;&)\`]*([[:space:]]-[A-Za-z]*[oi][A-Za-z]*([[:space:]]|[)\`]|\$)|--others|--ignored))" && secret_exists; then
+    rule=env-list-substitution; echo "Blocked: a command substitution lists hidden or ignored file names (ls -a, git ls-files -o) and feeds a reader while a .env-like file exists in the project; .env files are off-limits (the user must handle .env themselves). Name the files you need literally, or list with plain ls / git ls-files (tracked files)." >&2; exit 2
   fi
 }
 # secret_path <path>: 0 when the path names a secret file by the same matchers as the file tools: .env* (not
@@ -874,9 +952,12 @@ strict_shell() {
 # and -t/--type narrow the search); ag --ignore GLOB (both) / --ignore-dir (directories); ack --ignore-dir / --ignore-file is:NAME;
 # git grep pathspecs ':!GLOB' ':^GLOB' ':(exclude)GLOB' which match the path relative to the directory git runs in (':!.env*' keeps
 # off the top-level .env only; use ':(exclude,glob)**/.env*' for every depth); or a path argument that is a specific directory
-# holding no secret file. Listing modes (rg --files, ag -g, ack -f/-g) read no contents and pass. Conservative on purpose: rg and
-# ag skip hidden files by default and git grep reads tracked files only, but a flag (--hidden, -uu, --no-ignore, --untracked) or a
-# tracked .env changes that, so they are judged like grep -r. A segment piped into (cat x | rg y) searches stdin and passes. Not
+# holding no secret file. Listing modes (rg --files, ag -g, ack -f/-g) read no contents and pass. rg, ag and git grep get a NARROWED
+# scan only when every option is on the known-safe list (sg_safe_opts): rg/ag then skip secret files that are hidden (a dot-prefixed
+# path component: .env, sub/.envrc) or gitignored (git check-ignore), so only a visible, unignored one (prod.env, config/app.env) is a
+# hit; git grep without --untracked reads tracked files only. ANY other flag (--hidden, -u, -., a positive glob, --iglob, an
+# abbreviation such as git grep --untrack), a `$` word, RIPGREP_CONFIG_PATH (unless --no-config), or an ignore file whitelisting a
+# secret name (`!.env`) keeps the full scan, judged like grep -r. A segment piped into (cat x | rg y) searches stdin and passes. Not
 # covered: variables and substitutions that hide the command or the path (a path word holding a dollar sign is treated as `.`),
 # scripts, find -exec grep, aliases, shell functions, interpreters.
 sg_match() { case "$1" in $2) return 0;; esac; return 1; }   # sg_match <name> <glob>: case matching, no pathname expansion
@@ -935,7 +1016,7 @@ sg_excluded() { # sg_excluded <relative path of the file>: 0 when this command's
 sg_deny() { # sg_deny <hit name> <searched dir>
   [ -z "${EX_WHAT:-}" ] || ex_deny "$1" "$2"
   rule=recursive-search-secret
-  echo "Blocked: this recursive search ($SG_VERB) would read $(san "$1"), a secret file in the searched tree ($(san "$2")); .env files are off-limits (the user must handle .env themselves). Exclude it and run again: grep -r --exclude='.env*' ...; rg -g '!.env*' ...; ag --ignore '.env*' ...; ack --ignore-file=match:/^\\.env/ ...; git grep ... -- ':(exclude,glob)**/.env*' (a plain ':!.env*' only matches the top-level file); or search a specific source directory (src/) that holds no .env file. This check only sees a plain command line: a variable, a script or an interpreter can still read the file, so the real boundary for secret files is the sandbox mask (docs/sandbox.md)." >&2
+  echo "Blocked: this recursive search ($SG_VERB) would read $(san "$1"), a secret file in the searched tree ($(san "$2")); .env files are off-limits (the user must handle .env themselves). Safe alternatives: use plain rg (it skips hidden and ignored files) or git grep, or add --exclude='.env*' to grep -r. Exclude it and run again: grep -r --exclude='.env*' ...; rg -g '!.env*' ...; ag --ignore '.env*' ...; ack --ignore-file=match:/^\\.env/ ...; git grep ... -- ':(exclude,glob)**/.env*' (a plain ':!.env*' only matches the top-level file); or search a specific source directory (src/) that holds no .env file. This check only sees a plain command line: a variable, a script or an interpreter can still read the file, so the real boundary for secret files is the sandbox mask (docs/sandbox.md)." >&2
   exit 2
 }
 ex_deny() { # ex_deny <hit name> <dir>: a whole-tree copy or a find that would read a secret file
@@ -945,9 +1026,13 @@ ex_deny() { # ex_deny <hit name> <dir>: a whole-tree copy or a find that would r
 }
 sg_scan() { # sg_scan <absolute dir>: exits 2 when a secret file under it is not excluded
   local d=$1 f rel hit="" cnt=0
+  local -a negs=()
+  [ "${SG_PLAIN:-0}" = 1 ] && sg_negations "$d"
   while IFS= read -r -d '' f; do
     cnt=$((cnt+1)); [ "$cnt" -le 300 ] || break
     secret_path "$f" || continue
+    [ "${SG_TRKONLY:-0}" = 1 ] && ! is_tracked "$f" && continue   # git grep without --untracked never opens an untracked file
+    [ "${SG_PLAIN:-0}" = 1 ] && sg_plain_skips "$f" "$d" && continue   # plain rg/ag skip hidden and gitignored files
     rel=${f#"$d"/}
     sg_excluded "$rel" && continue
     hit=$rel; break
@@ -1005,6 +1090,15 @@ ex_seg_tool() { # ex_seg_tool <segment>: prints tar, zip, rsync, find or gitx (g
     return 0
   done
 }
+ex_find_listing() { # ex_find_listing <whole command>: 0 when it is ONE find that only lists (no pipe ; & backtick $( newline redirect, no -delete/-exec*/-ok*/-fprint*/-fls)
+  local c=$1
+  case "$c" in *$'\n'*|*$'\r'*|*'`'*|*'$('*|*'|'*|*';'*|*'<'*) return 1;; esac
+  c=${c//2>\/dev\/null/}; c=${c//2>&1/}
+  case "$c" in *'&'*|*'>'*) return 1;; esac
+  printf '%s\n' "$c" | grep -Eq '^[[:space:]]*find[[:space:]]' || return 1
+  printf '%s\n' "$c" | grep -Eq -- '-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)([^A-Za-z0-9]|$)' && return 1
+  return 0
+}
 sg_strip_excl() {
   local seg out="" op='[^[:space:];&|<>()`$]+' tool
   while IFS= read -r seg; do
@@ -1014,7 +1108,8 @@ sg_strip_excl() {
         tar) seg=$(printf '%s\n' "$seg" | sed -E -e "s/--exclude(-from)?(=| )$op/--exclude X/g" -e "s/(^|[[:space:]])-X[[:space:]]$op/\1-X X/g");;   # -X is tar's exclude-from only (rsync -X is xattrs)
         rsync) seg=$(printf '%s\n' "$seg" | sed -E -e "s/--(exclude|include)(-from)?(=| )$op/--exclude X/g" -e "s/(--filter(=| )|(^|[[:space:]])-f[[:space:]])[\"'][-+][[:space:]]?[^\"']+[\"']?/\1X/g");;
         zip) seg=$(printf '%s\n' "$seg" | sed -E -e "s/(^|[[:space:]])(-x|--exclude)([[:space:]]+[^-[:space:];&|<>()\`\$][^[:space:];&|<>()\`\$]*)+/\1-x X/g");;
-        find) seg=$(printf '%s\n' "$seg" | sed -E -e "s/(-not|!)[[:space:]]+-(i?name|i?path|i?wholename)[[:space:]]+$op/\1 -name X/g" -e "s/-(i?name|i?path)[[:space:]]+$op[[:space:]]+-prune/-name X -prune/g");;
+        find) if ex_find_listing "$1"; then seg=$(printf '%s\n' "$seg" | sed -E -e "s/-(i?name|i?path|i?wholename|regex)[[:space:]]+$op/-name X/g"); fi   # a name test alone reads nothing (find . -name '.env*' -print): only when the WHOLE command is that one find
+          seg=$(printf '%s\n' "$seg" | sed -E -e "s/(-not|!)[[:space:]]+-(i?name|i?path|i?wholename)[[:space:]]+$op/\1 -name X/g" -e "s/-(i?name|i?path)[[:space:]]+$op[[:space:]]+-prune/-name X -prune/g");;
         gitx) seg=$(printf '%s\n' "$seg" | sed -E -e "s/:\([^)]*exclude[^)]*\)$op/:X/g" -e "s/:[!^]$op/:X/g");;
       esac
     elif sg_is_search_seg "$seg"; then
@@ -1026,8 +1121,84 @@ $(printf '%s\n' "$1" | tr ';&|`' '\n\n\n\n')
 SEGEOF
   printf '%s' "$out"
 }
+# sg_negations <dir>: fills negs (caller's local array) with the negated patterns (`!PATTERN`) of the ignore files (.gitignore .ignore
+# .rgignore .agignore) in <dir>, up to depth 3 below it and in every directory above it: a whitelist can bring a hidden or ignored .env back.
+sg_negations() {
+  local x nf l up
+  while IFS= read -r nf; do
+    while IFS= read -r l || [ -n "$l" ]; do
+      l=${l%$'\r'}; l=${l%"${l##*[![:space:]]}"}
+      case "$l" in '!'*) negs+=("${l#!}");; esac
+    done < "$nf" 2>/dev/null
+  done < <(
+    find "$1" -maxdepth 3 \( -name node_modules -o -name .git \) -prune -o -type f \( -name .gitignore -o -name .ignore -o -name .rgignore -o -name .agignore \) -print 2>/dev/null
+    up=$1; while [ "$up" != / ] && [ -n "$up" ]; do up=${up%/*}; for x in .gitignore .ignore .rgignore .agignore; do [ -f "${up:-/}/$x" ] && echo "${up:-/}/$x"; done; done
+  )
+}
+# sg_plain_skips <abs file> <searched dir>: 0 when plain rg/ag would not open this secret file: a dot-prefixed path component (hidden) or
+# git-ignored, and no ignore file whitelists a name that matches it. prod.env, config/app.env (not hidden) are read unless ignored.
+sg_plain_skips() {
+  local f=$1 d=$2 rel g base
+  rel=${f#"$d"/}; base=${rel##*/}
+  for g in ${negs[@]+"${negs[@]}"}; do
+    g=${g#/}; g=${g#\*\*/}; g=${g%/}
+    [ -n "$g" ] || continue
+    sg_match "$base" "$g" && return 1
+    sg_match "$rel" "$g" && return 1
+  done
+  case "/$rel" in */.*) return 0;; esac
+  git -C "${f%/*}" check-ignore --no-index -q -- "$f" 2>/dev/null && return 0
+  return 1
+}
+# sg_safe_opts <rg|ag|"git grep"> <words after the command word...>: 0 when EVERY option is on the known-safe list (display, counting, case,
+# context, -e PATTERN as a separate word, -t/-T TYPE, a NEGATIVE -g/--glob), so that the tool keeps skipping hidden/ignored (rg, ag) or
+# untracked (git grep) files. Anything else (an unknown or abbreviated flag, -. --hidden -u, a positive glob, --iglob, a word with a
+# `$` expansion or backtick, an attached cluster such as -eDB that swallows what follows) returns 1: the full scan applies.
+sg_safe_opts() {
+  local verb=$1 t v zl al longs arglongs eo=0 re
+  shift
+  case "$verb" in
+    rg) zl='nilwFHcSsvxoNIq'; al='ABCmtT'
+      longs=' --line-number --no-line-number --ignore-case --case-sensitive --smart-case --word-regexp --line-regexp --fixed-strings --files-with-matches --files-without-match --count --count-matches --with-filename --no-filename --invert-match --only-matching --no-heading --heading --no-messages --quiet --no-config --stats --column --no-column '
+      arglongs=' --max-count --after-context --before-context --context --type --type-not --regexp ';;
+    ag) zl='iwQlLcSsv'; al='ABCm'
+      longs=' --ignore-case --case-sensitive --smart-case --word-regexp --literal --files-with-matches --files-without-matches --count --nocolor --nogroup --noheading --heading --numbers --nonumbers --stats --silent '
+      arglongs=' --ignore --ignore-dir --after --before --context --max-count ';;
+    *) zl='nivwFEGPlLcaHhopqW'; al='ABCm'
+      longs=' --line-number --ignore-case --invert-match --word-regexp --fixed-strings --extended-regexp --basic-regexp --perl-regexp --files-with-matches --files-without-match --count --text --full-name --no-color --heading --break --show-function --function-context --only-matching --quiet --cached --column --and --or --not '
+      arglongs=' --max-count --after-context --before-context --context --regexp ';;
+  esac
+  while [ $# -gt 0 ]; do
+    t=$1; shift
+    case "$t" in *'$'[A-Za-z_\{\(@*#?!0-9\'-]*|*$'\003'*|*'`'*|'$'|'"$') return 1;; esac
+    [ "$eo" = 1 ] && continue
+    case "$t" in --) eo=1; continue;; -|[!-]*|'') continue;; esac
+    case "$t" in
+      --color=*) continue;;
+      --color) [ $# -gt 0 ] && case "$1" in never|auto|always|ansi) shift;; esac; continue;;
+      --glob=*) [ "$verb" = rg ] && case "${t#*=}" in '!'*) continue;; esac; return 1;;
+      --glob) [ "$verb" = rg ] && [ $# -gt 0 ] && case "$1" in '!'*) shift; continue;; esac; return 1;;
+      --*=*) v=${t%%=*}; case "$arglongs" in *" $v "*) continue;; esac; return 1;;
+      --*) case "$longs" in *" $t "*) continue;; esac
+        case "$arglongs" in *" $t "*) [ $# -gt 0 ] && shift; continue;; esac
+        return 1;;
+      -g) [ "$verb" = rg ] && [ $# -gt 0 ] && case "$1" in '!'*) shift; continue;; esac; return 1;;
+      -g?*) [ "$verb" = rg ] && case "${t#-g}" in '!'*) continue;; esac; return 1;;
+    esac
+    re="^-[$zl]+\$"; [[ $t =~ $re ]] && continue
+    re="^-[$zl]*[$al]\$"; if [[ $t =~ $re ]]; then [ $# -gt 0 ] && shift; continue; fi
+    re="^-[$zl]*[ABCm][0-9]+\$"; [[ $t =~ $re ]] && continue
+    if [ "$verb" = rg ]; then re="^-[$zl]*[tT][A-Za-z0-9_+-]+\$"; [[ $t =~ $re ]] && continue; fi
+    if [ "$verb" != ag ]; then
+      re="^-[$zl]*e\$"; if [[ $t =~ $re ]]; then [ $# -gt 0 ] && shift; continue; fi
+      re="^-[$zl]*e."; [[ $t =~ $re ]] && continue   # the rest of the word is the pattern
+    fi
+    return 1
+  done
+  return 0
+}
 search_guard() {
-  local flat uq seg piped w t i n verb nxt pat_given end_opts rec base dirp rx nosearch b m rel cur arg k
+  local flat uq seg piped w t i n verb nxt pat_given end_opts rec base dirp rx nosearch b m rel cur arg k cl cc
   local -a tk pos paths tgts sb cargs cands
   flat=${1//[\"\'\\]/}
   printf '%s\n' "$flat" | grep -Eiq '(^|[^A-Za-z0-9_.-])(grep|egrep|fgrep|rg|ag|ack|git)([^A-Za-z0-9_-]|$)' || return 0
@@ -1067,7 +1238,19 @@ search_guard() {
     done
     [ -n "$verb" ] || continue
     pos=(); SG_XF=(); SG_XD=(); SG_XP=(); SG_FOPT=(); SG_INCL=(); SG_ACKRE=(); rec=0; pat_given=0; end_opts=0; nosearch=0
-    case "$verb" in grep|egrep|fgrep) ;; *) rec=1;; esac
+    SG_TRKONLY=0; SG_PLAIN=0
+    # rg/ag/git grep: a full scan (rec=1) unless EVERY option is on a known-safe list (sg_safe_opts); then the narrowed scan applies:
+    # rg/ag skip hidden and gitignored files, git grep reads tracked files only. Any unknown flag, `$` word, positive glob, `-.`
+    # or a RIPGREP_CONFIG_PATH keeps the full scan.
+    case "$verb" in
+      grep|egrep|fgrep) ;;
+      rg|ag) rec=1; sg_safe_opts "$verb" "${tk[@]:i}" && SG_PLAIN=1
+        if [ "$verb" = rg ] && [ "$SG_PLAIN" = 1 ]; then
+          case " ${tk[*]:i} " in *" --no-config "*) ;; *) { case "$1" in *RIPGREP_CONFIG_PATH*) true;; *) [ -n "${RIPGREP_CONFIG_PATH:-}" ];; esac; } && SG_PLAIN=0;; esac
+        fi;;
+      "git grep") rec=1; sg_safe_opts "git grep" "${tk[@]:i}" && SG_TRKONLY=1;;
+      *) rec=1;;
+    esac
     while [ "$i" -lt "$n" ]; do
       t=${tk[i]}; i=$((i+1)); nxt=${tk[i]:-}
       if [ "$end_opts" = 1 ]; then
@@ -1086,8 +1269,10 @@ search_guard() {
         --exclude-dir) SG_XD+=("$nxt"); i=$((i+1));;
         --include=*) SG_FOPT+=("i:${t#*=}");;
         --include) SG_FOPT+=("i:$nxt"); i=$((i+1));;
-        --glob=*|--iglob=*) sg_glob "${t#*=}";;
-        --glob|--iglob) sg_glob "$nxt"; i=$((i+1));;
+        --glob=*) sg_glob "${t#*=}";;
+        --glob) sg_glob "$nxt"; i=$((i+1));;
+        --iglob=*) case "${t#*=}" in '!'*) sg_glob "${t#*=}";; esac;;   # case-insensitive: only a negative one counts (under-excludes, so conservative); a positive one may whitelist hidden files and is not modelled (sg_safe_opts rejects it: full scan)
+        --iglob) case "$nxt" in '!'*) sg_glob "$nxt";; esac; i=$((i+1));;
         --ignore=*) SG_XF+=("${t#*=}"); SG_XD+=("${t#*=}");;
         --ignore) SG_XF+=("$nxt"); SG_XD+=("$nxt"); i=$((i+1));;
         --ignore-dir=*) SG_XD+=("${t#*=}");;
@@ -1111,18 +1296,34 @@ search_guard() {
           case "$verb" in
             grep|egrep|fgrep) case "${t#-}" in *[rR]*) rec=1;; esac
               case "${t#-}" in *e|*f) pat_given=1; i=$((i+1));; *d) [ "$nxt" = recurse ] && rec=1; i=$((i+1));; *[mABCD]) i=$((i+1));; esac;;
-            rg) case "${t#-}" in *[mABCjMEdTr]) i=$((i+1));; esac;;
-            ag) case "${t#-}" in *[GmABCp]) i=$((i+1));; esac;;
+            rg|ag) cl=${t#-}   # the first letter that takes an argument ends the cluster: the rest of the word is its value, or the next word when nothing follows
+              while [ -n "$cl" ]; do
+                cc=${cl:0:1}; cl=${cl:1}
+                case "$verb:$cc" in
+                  rg:[mABCjMEdTrefgt]|ag:[GmABCp])
+                    case "$cc" in e|f) pat_given=1;; esac
+                    if [ -z "$cl" ]; then
+                      [ "$cc" = g ] && [ "$verb" = rg ] && sg_glob "$nxt"
+                      [ "$cc" = t ] && [ "$verb" = rg ] && SG_INCL+=("*.__type_filter__")
+                      i=$((i+1))
+                    else
+                      [ "$cc" = g ] && [ "$verb" = rg ] && sg_glob "$cl"
+                      [ "$cc" = t ] && [ "$verb" = rg ] && SG_INCL+=("*.__type_filter__")
+                    fi
+                    break;;
+                esac
+              done;;
             ack) case "${t#-}" in *[ABCm]) i=$((i+1));; esac;;
-            "git grep") case "${t#-}" in *e) pat_given=1; i=$((i+1));; *[mAB]) i=$((i+1));; esac;;
+            "git grep") case "${t#-}" in *e) pat_given=1; i=$((i+1));; *[mABC]) i=$((i+1));; esac;;
           esac;;
         :*) if [ "$verb" = "git grep" ]; then sg_pathspec "$t"; else pos+=("$t"); fi;;
         *[\<\>]*) ;;   # a stray redirect word
+        -?*) ;;   # any other option word (-. -@ ...): not a path
         *) pos+=("$t");;
       esac
     done
     [ "$rec" = 1 ] && [ "$nosearch" = 0 ] || continue
-    if [ "$pat_given" = 0 ] && [ ${#pos[@]} -gt 0 ]; then pos=("${pos[@]:1}"); fi
+    if [ "$pat_given" = 0 ] && [ ${#pos[@]} -gt 0 ]; then case "${pos[0]}" in *'$'*|*$'\003'*) ;; *) pos=("${pos[@]:1}");; esac; fi   # a `$` word may be a flag or the pattern: kept as a (searched) path
     if [ "$SG_UNION" = 1 ]; then sb=("${cands[@]}"); else sb=("$cur"); fi
     if [ ${#cargs[@]} -gt 0 ]; then   # git -C DIR (relative DIRs compound)
       local -a nb=(); for b in "${sb[@]}"; do for t in "${cargs[@]}"; do dirp=$(cg_resolve "$b" "$t") && b=$dirp; done; nb+=("$b"); done
@@ -1154,6 +1355,7 @@ search_guard() {
   done <<SGEOF
 $(sg_split "$uq")
 SGEOF
+  SG_TRKONLY=0; SG_PLAIN=0   # the narrowed scans belong to one search segment only (exfil_guard resets them too)
 }
 # exfil_guard <command>: deny whole-tree copies and finds that would read a secret file that exists in the tree, by the same
 # discovery as search_guard (sg_scan: .env, .env.*, *.env, .envrc; depth <= 3; node_modules and .git skipped) and the same exclusion lists:
@@ -1167,7 +1369,7 @@ SGEOF
 # covered, cpio, pax, rclone, scp -r), interpreters, a find that is only listed (find . -name x -print) or fed to a non-listed verb.
 EX_READERS=" cat tac less more head tail nl od xxd hexdump strings base64 grep egrep fgrep rg ag ack cp mv tar bsdtar zip rsync scp curl sed awk bat sort "
 ex_reader() { case "$EX_READERS" in *" ${1##*/} "*) return 0;; esac; return 1; }
-ex_clear() { SG_XF=(); SG_XD=(); SG_XP=(); SG_FOPT=(); SG_INCL=(); SG_ACKRE=(); SG_RS=(); SG_ZX=(); EX_PFX=""; }
+ex_clear() { SG_XF=(); SG_XD=(); SG_XP=(); SG_FOPT=(); SG_INCL=(); SG_ACKRE=(); SG_RS=(); SG_ZX=(); EX_PFX=""; SG_TRKONLY=0; SG_PLAIN=0; }
 ex_cmd() { # sets EX_V (command word) and EX_I (index after it) from the array tk: assignments and wrappers are skipped
   local i=0 n=${#tk[@]} t w=0
   EX_V=""
@@ -1471,6 +1673,7 @@ ex_git() { # words after git
 exfil_guard() {
   local flat uq seg piped base arg dirp t
   local -a tk
+  SG_TRKONLY=0; SG_PLAIN=0   # a git grep / rg segment of search_guard must not leak its narrowed scan into the tree-copy checks
   flat=${1//[\"\'\\]/}
   printf '%s\n' "$flat" | grep -Eq '(^|[^A-Za-z0-9_.-])(tar|bsdtar|zip|cp|rsync|git|find|xargs)([^A-Za-z0-9_-]|$)' || return 0
   cg_unquote "$(printf '%s' "$1" | sed -E "s/:\\(([^)]*)\\)/:"$'\006'"\\1"$'\006'"/g")"; uq=$(sg_redir "$UQ")
@@ -1541,6 +1744,7 @@ if [ -n "$cmd" ]; then
   exfil_guard "$cmd"
   kit_bash_guard "$cmd"
   strict_shell "$cmd"
+  expand_guard "$cmd"
   env_dump "$cmd"
   push_guard "$cmd"
   commit_guard "$cmd"

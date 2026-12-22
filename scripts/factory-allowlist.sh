@@ -58,6 +58,8 @@ gofmt_ref() {
   case "$p" in factory-stack.sh|*/factory-stack.sh) ;; *) return 1;; esac
   # a %q-quoted path: plain path characters, plus backslash escapes for spaces and the like; no quotes, ;, &, |, $, ` or newlines
   case "$p" in *[!A-Za-z0-9._/\\\ +@%,=~-]*) return 1;; esac
+  # one word: every space must be %q-escaped (no `bash -c x/...` or `bash evil.sh x/...`), and no leading option
+  case "$p" in -*|\ *|*[!\\]\ *) return 1;; esac
   return 0
 }
 

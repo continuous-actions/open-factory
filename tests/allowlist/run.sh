@@ -26,7 +26,8 @@ eq gofmt-flag-relative "$(row go-fmt 'bash scripts/factory-stack.sh --gofmt-chec
 # lookalikes drop out: another script, extra words, shell metacharacters in the path
 eq gofmt-flag-bad "$( { row go-fmt 'bash /x/other.sh --gofmt-check'; row go-fmt 'bash /x/factory-stack.sh --gofmt-check --run'
   row go-fmt 'bash /x;y/factory-stack.sh --gofmt-check'; row go-fmt "bash \$'a\\nb'/factory-stack.sh --gofmt-check"; row go-fmt 'bash $(x)/factory-stack.sh --gofmt-check'
-  row go-fmt 'sh /x/factory-stack.sh --gofmt-check'; } | al 2>/dev/null)" ""
+  row go-fmt 'sh /x/factory-stack.sh --gofmt-check'; row go-fmt 'bash /tmp/evil.sh x/factory-stack.sh --gofmt-check'
+  row go-fmt 'bash -c x/factory-stack.sh --gofmt-check'; row go-fmt 'bash  /x/factory-stack.sh --gofmt-check'; } | al 2>/dev/null)" ""
 # the real factory-stack.sh output for a go.mod maps to gofmt -l .
 gp="$tmp/goproj"; mkdir -p "$gp"; echo 'module x' > "$gp/go.mod"
 eq gofmt-real "$(cd "$gp" && bash "$repo/scripts/factory-stack.sh" --list --no-root 2>/dev/null | awk -F'\t' '$2=="go-fmt"' | al 2>/dev/null)" "gofmt -l ."

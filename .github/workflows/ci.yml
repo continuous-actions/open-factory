@@ -8,7 +8,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # the suites take about 20 minutes serially (lanes and hooks alone ~11); 15 would time out
+    timeout-minutes: 40
     steps:
       # actions/checkout cannot fetch by SHA in this SHA-256 repository, so fetch by ref name.
       - name: Checkout
@@ -56,6 +57,11 @@ jobs:
       - run: bash tests/reviewer-trust/run.sh
       - run: bash evals/redteam/selftest.sh
       - run: bash tests/factory-workflow/run.sh
+      # suites that existed but never ran in CI (the allow list one would have caught round 6 dropping gofmt)
+      - run: bash tests/allowlist/run.sh
+      - run: bash tests/sandbox/run.sh
+      - run: bash tests/demo/run.sh
+      - run: bash evals/selftest.sh
       - name: Validate JSON, agent and skill frontmatter, hook references
         run: python3 -I .github/scripts/validate-kit.py
       - name: Install into a temp Rust workspace and verify

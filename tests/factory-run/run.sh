@@ -308,7 +308,7 @@ mkpoly() { # real stack script + a polyglot project + a sub-project, committed o
   git -C "$T/repo" add -A; git -C "$T/repo" commit -qm stack; }
 newrepo; mkpoly
 ( cd "$T/repo" && bash scripts/factory-stack.sh --list --no-rust ) > "$T/real.list"
-grep -q 'ruff check \. --extend-exclude' "$T/real.list" && grep -q 'cd web' "$T/real.list"; check $? "fixture really produces the extra-flag and sub-project forms"
+grep -qE 'ruff check \. (--output-format concise )?--extend-exclude' "$T/real.list" && grep -q 'cd web' "$T/real.list" && grep -q -- '--gofmt-check' "$T/real.list"; check $? "fixture really produces the extra-flag, sub-project and gofmt-flag forms"
 out=$(run "x" --tool claude --dry-run 2>&1)
 for want in 'Bash(npm run lint)' 'Bash(npm run test)' 'Bash(ruff check .)' 'Bash(mypy .)' 'Bash(pytest)' 'Bash(go vet ./...)' 'Bash(go test ./...)' 'Bash(gofmt -l .)' 'Bash(mvn -q verify)'; do
   echo "$out" | grep -qF -- "$want"; check $? "stack allow list has exactly $want"

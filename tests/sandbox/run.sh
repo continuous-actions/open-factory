@@ -316,7 +316,9 @@ if [ "$(id -u)" = 0 ] && command -v setpriv >/dev/null 2>&1; then
   out=$(cd "$fo" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
   chk "R6: root on a foreign-owned project drops to the owner (setpriv)" 0 "setpriv --reuid 1234 --regid 1234"
   # R6b M6: host-side git as root on a foreign-owned repo must still list tracked files (dubious ownership), so a tracked .env is not masked
-  echo K=1 > "$fo/.env"; (cd "$fo" && git add -f .env && git -c user.email=a@b -c user.name=t commit -qm e) >/dev/null 2>&1; chown -R 1234:1234 "$fo"
+  # the repo is already foreign-owned here, so the fixture's own git needs safe.directory too (else the commit fails and .env stays untracked)
+  echo K=1 > "$fo/.env"; (cd "$fo" && git -c safe.directory="$fo" add -f .env && git -c safe.directory="$fo" -c user.email=a@b -c user.name=t commit -qm e) >/dev/null 2>&1; chown -R 1234:1234 "$fo"
+  [ "$(git -c safe.directory="$fo" -C "$fo" ls-files .env 2>/dev/null)" = .env ] && ok "fixture: .env is tracked in the foreign-owned repo" || bad "foreign-owned fixture" ".env was not committed, so the test below proves nothing"
   out=$(cd "$fo" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
   chk "R6b: root + foreign-owned repo: tracked .env is seen as tracked (safe.directory), not masked" 0 "!--ro-bind /tmp/factory-sandbox-mask.DRYRUN $fo/.env" "!masked secret files (1"
   # R6b L: owner 1000:0 (gid root) must still drop privileges

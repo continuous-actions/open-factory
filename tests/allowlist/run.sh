@@ -19,6 +19,17 @@ out=$( { row node-lint 'pnpm run lint'; row node-format-check 'npm run format:ch
 eq root "$out" "$(printf '%s\n' 'pnpm run lint' 'npm run format:check' 'ruff check .' 'mypy .' 'mypy' 'pytest' 'gofmt -l .' 'go vet ./...' 'go test ./...' 'mvn -q verify' 'mvn -q compile' './gradlew check' './gradlew -q compileJava')"
 eq uv-root "$( { row python-ruff 'uv run --frozen ruff check . --extend-exclude a'; row python-mypy 'uv run --frozen mypy .'; row python-pytest 'uv run --frozen pytest'; } | al)" \
   "$(printf '%s\n' 'uv run --frozen ruff check .' 'uv run --frozen mypy .' 'uv run --frozen mypy' 'uv run --frozen pytest')"
+# go-fmt as factory-stack.sh lists it now (body behind --gofmt-check), root and sub-project, paths with %q escapes
+eq gofmt-flag "$( { row go-fmt 'bash /opt/kit/scripts/factory-stack.sh --gofmt-check'; row go-fmt:svc/go 'cd svc/go && bash /a\ b/scripts/factory-stack.sh --gofmt-check'; } | al)" \
+  "$(printf '%s\n' 'gofmt -l .' 'gofmt -l svc/go')"
+eq gofmt-flag-relative "$(row go-fmt 'bash scripts/factory-stack.sh --gofmt-check' | al)" "gofmt -l ."
+# lookalikes drop out: another script, extra words, shell metacharacters in the path
+eq gofmt-flag-bad "$( { row go-fmt 'bash /x/other.sh --gofmt-check'; row go-fmt 'bash /x/factory-stack.sh --gofmt-check --run'
+  row go-fmt 'bash /x;y/factory-stack.sh --gofmt-check'; row go-fmt "bash \$'a\\nb'/factory-stack.sh --gofmt-check"; row go-fmt 'bash $(x)/factory-stack.sh --gofmt-check'
+  row go-fmt 'sh /x/factory-stack.sh --gofmt-check'; } | al 2>/dev/null)" ""
+# the real factory-stack.sh output for a go.mod maps to gofmt -l .
+gp="$tmp/goproj"; mkdir -p "$gp"; echo 'module x' > "$gp/go.mod"
+eq gofmt-real "$(cd "$gp" && bash "$repo/scripts/factory-stack.sh" --list --no-root 2>/dev/null | awk -F'\t' '$2=="go-fmt"' | al 2>/dev/null)" "gofmt -l ."
 eq docs-root "$(row docs-links 'bash scripts/factory-docs.sh' | al)" "bash scripts/factory-docs.sh"
 eq docs-other "$(row docs-links 'bash other.sh' | al 2>/dev/null)" ""
 # uv without --frozen (could resolve and rewrite uv.lock) has no exact form

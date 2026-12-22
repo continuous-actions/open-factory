@@ -20,7 +20,8 @@
 #   python-mypy          mypy .[ flags] / mypy[ flags] (config sets `files`) / uv run --frozen mypy[ .]   mypy . and mypy (both)   mypy DIR / uv run --frozen --directory DIR mypy . and mypy
 #   python-pytest        pytest[ flags] / uv run --frozen pytest  same, without flags        pytest DIR / uv run --frozen --directory DIR pytest
 #   (uv: --frozen never resolves or rewrites uv.lock; uv run still creates .venv and installs the locked packages and the project)
-#   go-fmt               (built-in gofmt -l . snippet)      gofmt -l .                    gofmt -l DIR
+#   go-fmt               bash .../factory-stack.sh --gofmt-check (or the older inline gofmt -l snippet)
+#                                                           gofmt -l .                    gofmt -l DIR
 #   go-vet               go vet ./...                       go vet ./...                  go -C DIR vet ./...
 #   go-test              go test ./...                      go test ./...                 go -C DIR test ./...
 #   java-maven           mvn -q verify                      mvn -q verify, mvn -q compile mvn -q -f DIR/pom.xml verify, ... compile
@@ -47,8 +48,18 @@ done
 OUT=()
 emit() { local e; for e in ${OUT[@]+"${OUT[@]}"}; do [ "$e" = "$1" ] && return 0; done; OUT[${#OUT[@]}]=$1; }
 
-# the built-in go-fmt command exactly as factory-stack.sh lists it
+# the inline go-fmt body that older factory-stack.sh copies list (still accepted)
 GOFMT='l=$(mktemp) || exit 1; f=$(mktemp) || exit 1; trap "rm -f $l $f" EXIT; if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -z --cached --others --exclude-standard -- "*.go" > "$l" || exit 1; else find . \( -name .factory -o -name .git -o -name vendor \) -prune -o -type f -name "*.go" -print0 > "$l" || exit 1; fi; : > "$f"; while IFS= read -r -d "" p; do case "$p" in .factory/*|./.factory/*) continue;; esac; if [ -f "$p" ]; then printf "%s\0" "$p" >> "$f"; fi; done < "$l"; out=""; if [ -s "$f" ]; then out=$(xargs -0 gofmt -l -- < "$f") || exit 1; fi; [ -z "$out" ] || { printf "%s\n" "$out"; echo "gofmt: files above are not formatted" >&2; exit 1; }'
+# the go-fmt form factory-stack.sh lists since the body moved behind a flag:
+# bash <printf %q of an absolute or relative path ending in /factory-stack.sh> --gofmt-check
+gofmt_ref() {
+  local p
+  case "$1" in "bash "*" --gofmt-check") p=${1#bash }; p=${p% --gofmt-check};; *) return 1;; esac
+  case "$p" in factory-stack.sh|*/factory-stack.sh) ;; *) return 1;; esac
+  # a %q-quoted path: plain path characters, plus backslash escapes for spaces and the like; no quotes, ;, &, |, $, ` or newlines
+  case "$p" in *[!A-Za-z0-9._/\\\ +@%,=~-]*) return 1;; esac
+  return 0
+}
 
 okdir() {
   case "$1" in ''|/*|-*|*..*|*[!A-Za-z0-9._/-]*) return 1;; esac
@@ -91,7 +102,7 @@ map() {
         "uv run --frozen pytest"|"uv run --frozen pytest "*) if [ -z "$d" ]; then emit "uv run --frozen pytest"; else emit "uv run --frozen --directory $d pytest"; fi; return 0;;
       esac;;
     docs-links) if [ "$c" = "bash scripts/factory-docs.sh" ] && [ -z "$d" ]; then emit "bash scripts/factory-docs.sh"; return 0; fi;;
-    go-fmt) if [ "$c" = "$GOFMT" ]; then if [ -z "$d" ]; then emit "gofmt -l ."; else emit "gofmt -l $d"; fi; return 0; fi;;
+    go-fmt) if [ "$c" = "$GOFMT" ] || gofmt_ref "$c"; then if [ -z "$d" ]; then emit "gofmt -l ."; else emit "gofmt -l $d"; fi; return 0; fi;;
     go-vet) if [ "$c" = "go vet ./..." ]; then if [ -z "$d" ]; then emit "go vet ./..."; else emit "go -C $d vet ./..."; fi; return 0; fi;;
     go-test) if [ "$c" = "go test ./..." ]; then if [ -z "$d" ]; then emit "go test ./..."; else emit "go -C $d test ./..."; fi; return 0; fi;;
     java-maven|java-maven-compile)

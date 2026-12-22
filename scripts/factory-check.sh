@@ -296,14 +296,16 @@ bfind() {
       else nm = ""
       next }
     nm == "" { next }
-    /^[ \t]*$/ { next }
+    /^[ \t]*$/ { inblk = 0; next }
     /^(FAIL|HINT|NOTE): / || /^factory-(check|stack):/ || /^::(end)?group::/ { next }
-    # tool summary lines and source-context gutters (ruff full format, eslint/ruff totals) carry no finding and change with every edit
-    /^[ \t]*[0-9]*[ \t]*\|([ \t]|$)/ || /^[ \t]*help: / || /^[ \t]*= (help|note): / || /^[ \t]+[0-9]*[ \t]*[-+] / { next }
-    /^Found [0-9]+ errors?\.?$/ || /^\[\*\] [0-9]+ fixable/ || /^No fixes available/ || /^[0-9]+ fixable with/ { next }
-    /^[ \t]*✖ [0-9]+ problems? / || /^[ \t]*[0-9]+ errors? and [0-9]+ warnings? potentially fixable/ { next }
-    /^[A-Z]+[0-9]+ / { flush(); hdr = $0; next }
-    /^[ \t]*--> / && hdr != "" { q = $0; sub(/^[ \t]*--> /, "", q); sub(/:[0-9]+(:[0-9]+)?$/, "", q); emitF(q, hdr); hdr = ""; next }
+    # Skips are scoped. Ruff full-format gutters/help/diff lines are dropped only for python-ruff and only inside a block opened by " --> ";
+    # tool summary lines only for node-lint and python-ruff. Every other check (custom baseline-excusable=, phpcs tables, bullet lists) skips nothing,
+    # so a new "20 | ERROR | msg" row or "- finding" line stays a finding.
+    { ck = nm; sub(/:.*$/, "", ck) }
+    ck == "python-ruff" && inblk && (/^[ \t]*[0-9]*[ \t]*\|([ \t]|$)/ || /^[ \t]*help: / || /^[ \t]*= (help|note): / || /^[ \t]+[0-9]*[ \t]*[-+] /) { next }
+    (ck == "python-ruff" || ck == "node-lint") && (/^Found [0-9]+ errors?\.?$/ || /^\[\*\] [0-9]+ fixable/ || /^No fixes available/ || /^[0-9]+ fixable with/ || /^[ \t]*✖ [0-9]+ problems? / || /^[ \t]*[0-9]+ errors? and [0-9]+ warnings? potentially fixable/) { next }
+    /^[A-Z]+[0-9]+ / { flush(); inblk = 0; hdr = $0; next }
+    /^[ \t]*--> / && hdr != "" { q = $0; sub(/^[ \t]*--> /, "", q); sub(/:[0-9]+(:[0-9]+)?$/, "", q); emitF(q, hdr); hdr = ""; inblk = 1; next }
     { flush() }
     /^Diff in / { q = $0; sub(/^Diff in /, "", q); sub(/:[0-9]+:?$/, "", q); emitF(q, "fmt-diff"); next }
     /^\[warn\] [^ ]+$/ { q = $0; sub(/^\[warn\] /, "", q); emitF(q, "prettier"); next }

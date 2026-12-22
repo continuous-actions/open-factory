@@ -725,6 +725,32 @@ R=$(newrepo i7); echo 1 > "$R/scripts/factory-lanes.sh"; echo 1 > "$R/scripts/fa
 git -C "$R" add -A; git -C "$R" commit -qm kitonly
 expect_ok "init kit-only scripts/" lc "$R" init "$T/i7.lanes"
 ! grep -v '^#' "$T/i7.lanes" | grep -q 'scripts' && ok "init proposes no lane for a kit-only scripts/" || bad "init kit-only scripts" "$(cat "$T/i7.lanes")"
+# round 7: M8 manifest-changing lane + --setup is refused without --allow-manifest-setup
+R=$(newrepo m8); git -C "$R" commit -q --allow-empty -m e
+expect_ok "start m8" lc "$R" start "$(m m8 $'p: a/\nq: b/')"
+echo 'x' > "$R/.factory/lanes/p/a/requirements.txt"; echo 2 > "$R/.factory/lanes/p/a/x.txt"; git -C "$R/.factory/lanes/p" add -A; git -C "$R/.factory/lanes/p" commit -qm p
+echo 2 > "$R/.factory/lanes/q/b/y.txt"; git -C "$R/.factory/lanes/q" commit -qam q
+expect_fail "M8: --setup after a lane changed a Python manifest is refused" 'allow-manifest-setup' lc "$R" merge --setup 'true' p
+grep -q 'WARNING: --setup runs on the host over lane-written Python build files' "$T/out" && ok "M8: the refusal prints a loud WARNING naming the file" || bad "M8 warning" "$(cat "$T/out")"
+expect_ok "M8: --allow-manifest-setup lets it through (still warns)" lc "$R" merge --allow-manifest-setup --setup 'true' p
+expect_ok "clean --force m8" lc "$R" clean --force
+# M9/L1/L2: lanes-setup.sh is never written through a symlink; extras tried separately; a failed FILE removes the script
+R=$(newrepo m9); printf '[project]\nname="x"\n' > "$R/pyproject.toml"; git -C "$R" add -A; git -C "$R" commit -qm py
+mkdir -p "$T/m9-target"; ln -s "$T/m9-target" "$R/.factory"
+expect_fail "M9: .factory symlink refused" 'is a symlink' lc "$R" init "$T/m9a.lanes"
+[ ! -e "$T/m9-target/lanes-setup.sh" ] && ok "M9: nothing written through the .factory link" || bad "M9 wrote through link"
+rm "$R/.factory"; mkdir "$R/.factory"; ln -s "$T/m9-never" "$R/.factory/lanes-setup.sh"
+expect_fail "M9: dangling lanes-setup.sh symlink refused" 'is a symlink' lc "$R" init "$T/m9b.lanes"
+[ ! -e "$T/m9-never" ] && ok "M9: nothing written through the dangling script link" || bad "M9 wrote through dangling link"
+rm "$R/.factory/lanes-setup.sh"
+expect_ok "init writes lanes-setup.sh" lc "$R" init "$T/m9c.lanes"
+grep -q "tried separately\|did not install (no such extra" "$R/.factory/lanes-setup.sh" && ! grep -q "'.\[test\]' || " "$R/.factory/lanes-setup.sh" && ok "L1: extras are tried one by one with a message" || bad "L1 extras" "$(cat "$R/.factory/lanes-setup.sh")"
+rm -f "$R/.factory/lanes-setup.sh"
+expect_fail "L2: init FILE failing after the script was written removes the script" 'cannot create' lc "$R" init "$T/no-such-dir/x.lanes"
+[ ! -e "$R/.factory/lanes-setup.sh" ] && ok "L2: lanes-setup.sh removed again" || bad "L2 script kept"
+# L4: the flat example says how many entries it cut
+R="$T/l4"; mkdir -p "$R"; git -C "$R" init -q; git -C "$R" symbolic-ref HEAD refs/heads/main; for k in $(seq 1 15); do echo 1 > "$R/f$k.c"; done; git -C "$R" add -A; git -C "$R" commit -qm many
+lc "$R" init "$T/l4.lanes" >"$T/out" 2>&1; grep -q '\.\.\. and [0-9]* more' "$T/out" && ok "L4: flat example reports '... and N more'" || bad "L4" "$(cat "$T/out")"
 # many top-level dirs: capped at MAXLANES, still valid, no overlap
 R=$(newrepo i2); for k in 1 2 3 4 5 6 7 8 9 10 11 12; do mkdir -p "$R/d$k"; echo 1 > "$R/d$k/f"; done
 mkdir -p "$R/Foo_Bar" "$R/foo-bar"; echo 1 > "$R/Foo_Bar/f"; echo 1 > "$R/foo-bar/f"

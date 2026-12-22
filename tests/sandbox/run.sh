@@ -344,7 +344,21 @@ dp="$tmp/dp"; mkdir -p "$dp/deep/a/b/c/d/e/f/g" "$dp/x1/x2/x3/x4/x5/x6/x7/x8/x9"
 : > "$dp/.venv/lib/a/b/c/.env"; : > "$dp/node_modules/n/a/b/c/d/e/f/g/h/i/.env"
 out=$(cd "$dp" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
 chk "R7: depth 7 secret is masked" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $dp/deep/a/b/c/d/e/.env"
-chk "R7: deeper secrets (depth 9 and 10) are not masked and the WARNING names the count 2 (.env.example, .venv and node_modules files are not counted)" 0 "WARNING: 2 secret-looking file(s) deeper than 8" "--mask" "!DRYRUN $dp/x1/x2/x3/x4/x5/x6/x7/x8/x9/.env" "!.venv/lib"
+chk "R7: deeper secrets (depth 9 and 10) are not masked and the WARNING names the count 2 (.env.example, .venv and node_modules files are not counted)" 0 "WARNING: 2 secret-looking file(s) deeper than 8" "--mask" "!DRYRUN $dp/x1/x2/x3/x4/x5/x6/x7/x8/x9/.env"
+chk "L6: a secret inside .venv (depth <= 8) is still masked" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $dp/.venv/lib/a/b/c/.env"
+# M5: user --mask reaches depth 24, silences the deep warning, and an unmatched --mask is an error
+out=$(cd "$dp" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run --mask 'x1/x2/x3/x4/x5/x6/x7/x8/x9/.env' -- true 2>&1); rc=$?
+chk "M5: an explicit --mask on a depth-10 path masks it and the warning count drops" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $dp/x1/x2/x3/x4/x5/x6/x7/x8/x9/.env" "WARNING: 1 secret-looking file(s) deeper than 8" 
+out=$(cd "$dp" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run --mask 'nonexistent.file' -- true 2>&1); rc=$?
+chk "M5: an explicit --mask matching nothing exits 2" 2 "matches no regular file"
+dq="$tmp/dq"; mkdir -p "$dq/a/b/c/d/e/f/g/h/i/j/k"; : > "$dq/a/b/c/d/e/f/g/h/i/j/k/prod.cfg"
+out=$(cd "$dq" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run --mask 'prod.cfg' -- true 2>&1); rc=$?
+chk "M5: a name --mask finds a file at depth 12" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $dq/a/b/c/d/e/f/g/h/i/j/k/prod.cfg"
+# M6: CA bundles in a venv are not blanked
+dc="$tmp/dc"; mkdir -p "$dc/venv/lib/python3.12/site-packages/certifi" "$dc/certs" "$dc/env/lib"
+: > "$dc/venv/lib/python3.12/site-packages/certifi/cacert.pem"; : > "$dc/certs/cacert.pem"; : > "$dc/certs/cert.pem"; : > "$dc/certs/ca-bundle.crt.pem"; : > "$dc/certs/server.pem"; : > "$dc/env/lib/cacert.pem"
+out=$(cd "$dc" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+chk "M6: cacert.pem, cert.pem, ca-bundle*.pem and site-packages files are not masked; server.pem is" 0 "--ro-bind /tmp/factory-sandbox-mask.DRYRUN $dc/certs/server.pem" "!DRYRUN $dc/venv" "!DRYRUN $dc/certs/cacert.pem" "!DRYRUN $dc/certs/cert.pem" "!DRYRUN $dc/certs/ca-bundle.crt.pem" "!DRYRUN $dc/env/lib/cacert.pem"
 mv "$dp/deep/a/b/c/d/e/f/g/.env" "$dp/x1/g.env"
 out=$(cd "$dp" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
 chk "R7: depth 9 secret alone: still 1 warned" 0 "WARNING: 1 secret-looking file(s) deeper than 8"
@@ -355,6 +369,12 @@ if [ "$(id -u)" = 0 ] && command -v setpriv >/dev/null 2>&1; then
   mo="$tmp/mo"; mkdir -p "$mo/.git/objects" "$mo/.git/refs"; chown 1234:1234 "$mo"; chmod 755 "$mo/.git"
   out=$(cd "$mo" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
   chk "R7: project owned by 1234, .git owned by root: preflight WARNING with the chown fix" 0 "WARNING: the sandbox runs as uid 1234, which cannot write to:" "$mo/.git (owner uid 0)" "sudo chown -R 1234 $mo"
+  mon="$tmp/mon"; mkdir -p "$mon/.git/objects/ab" "$mon/.git/refs/heads"; chown -R 1234:1234 "$mon"; : > "$mon/.git/objects/ab/cdef"; chown 0:0 "$mon/.git/objects/ab/cdef"
+  out=$(cd "$mon" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  chk "L5: a root-owned loose object under .git/objects is reported" 0 "cannot write to:" ".git/objects/ab/cdef (owner uid 0)"
+  mow="$tmp/mow"; mkdir -p "$mow/proj" "$mow/real/objects" "$mow/real/refs"; echo "gitdir: $mow/real" > "$mow/proj/.git"; chown -R 1234:1234 "$mow/proj"; chmod 755 "$mow/real"
+  out=$(cd "$mow/proj" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
+  chk "L5: a worktree .git file pointing at a root-owned git dir is checked" 0 "cannot write to:" "$mow/real (owner uid 0)"
   mo2="$tmp/mo2"; mkdir -p "$mo2/.git/objects" "$mo2/.git/refs"; chown -R 1234:1234 "$mo2"
   out=$(cd "$mo2" && HOME="$fh" PATH=/usr/bin:/bin "$BASH_BIN" "$S" --engine bwrap --dry-run -- true 2>&1); rc=$?
   chk "R7: consistent ownership: no preflight warning" 0 "!cannot write to"

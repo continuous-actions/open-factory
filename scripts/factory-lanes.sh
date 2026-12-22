@@ -7,7 +7,8 @@
 # worktree of that sha (after any --setup commands) and scripts/risk-tier.sh, both copied from the main
 # checkout's HEAD, against the lane's merge-base with the tip it lands on. A lane that fails checks is refused;
 # a T3 lane is refused unless --accept-t3 LANE. A lane's tier is the higher of its diff from the run base and from its merge-base with the target (so reverting a reviewed guard change is T3).
-# Without --setup the gate tree gets the same derived setup as `run --dry-run` shows (e.g. npm ci --ignore-scripts), unless a lane
+# --setup runs on the host over lane-written build files: when a lane changed pyproject.toml, setup.py, setup.cfg or requirements*.txt, merge/publish print a WARNING and
+# refuse the --setup unless --allow-manifest-setup is passed (review those files first). Without --setup the gate tree gets the same derived setup as `run --dry-run` shows (e.g. npm ci --ignore-scripts), unless a lane
 # changed a manifest, lockfile or package-manager config (then pass --setup) or --no-derive is given. Lanes merge into the integration branch lanes/<plan>,
 # never into the checked-out branch unless --into-default.
 # `init [FILE]` writes a starter manifest derived from the repo layout (never overwrites; default <repo-parent>/<repo>.lanes, never inside the repo).
@@ -812,7 +813,7 @@ cmd_check() {
 # changed. A fresh tree has no ignored dependencies (node_modules, .venv): checks that need them need
 # --setup 'CMD' (run in the gate tree first, like run's --setup). A gate is not a sandbox.
 NOCHECKS=0; GATE_CHECK=""; GATE_TIER=""; GATE_REVIEW=""; GATE_LOG=""; GSNAP=""; GSNAPSUM=""; GLOGS=""; GATE_WHAT=""
-GATE_SETUPS=(); GATE_NOTE=""
+GATE_SETUPS=(); GATE_NOTE=""; ALLOW_MANIFEST_SETUP=0
 hard_env() {
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
     GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null \
@@ -884,6 +885,26 @@ gate_derive_setup() { # after pin_and_tier: derived installs, judged on the PINN
     fi
     [ -z "$DERIVE_NOTE" ] || echo "note: $DERIVE_NOTE"
   fi
+}
+# gate_manifest_guard: a --setup command (pip install -r / -e ., npm ci ...) builds lane-written code on the host: a lane that changed a Python
+# manifest (pyproject.toml, setup.py, setup.cfg, requirements*.txt) can make that install run arbitrary code. Say so loudly and refuse
+# unless --allow-manifest-setup is given. Judged on the pinned tips, like lanes_keep_installs.
+gate_manifest_guard() {
+  local base i l f b hits=""
+  [ "$NOCHECKS" -eq 0 ] && [ "${#GATE_SETUPS[@]}" -gt 0 ] || return 0
+  base=$(state_get base)
+  for i in "${!SEL[@]}"; do
+    l=${SEL[$i]}; [ -n "${TIPS[$i]-}" ] || continue
+    g diff --name-only -z --no-renames "$base" "${TIPS[$i]}" > "$TMPF" 2>/dev/null || die "lane $l's diff cannot be read"
+    while IFS= read -r -d '' f; do
+      b=$(printf '%s' "${f##*/}" | tr 'A-Z' 'a-z')
+      case $b in pyproject.toml|setup.py|setup.cfg|requirements*.txt) hits="$hits $l:$f" ;; esac
+    done < "$TMPF"
+  done
+  [ -n "$hits" ] || return 0
+  echo "WARNING: --setup runs on the host over lane-written Python build files, which can execute arbitrary code (setup.py, build backends, pip install -r/-e .):$hits" >&2
+  [ "$ALLOW_MANIFEST_SETUP" -eq 1 ] || die "refusing to run --setup after a lane changed a Python manifest. Review those files, then pass --allow-manifest-setup, or use --no-checks / drop --setup"
+  echo "WARNING: continuing because --allow-manifest-setup was given" >&2
 }
 gate_verify_after() { # what: the main checkout, the gate snapshot, the run state and git config are as before the checks
   local h st
@@ -1124,7 +1145,8 @@ cmd_merge() {
       --accept-t3) [ $# -ge 2 ] || die "--accept-t3 needs a lane name"; accept+=("$2"); shift 2 ;;
       --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
       --no-derive) NODERIVE=1; shift ;;
-      -*) die "usage: merge [--no-checks] [--no-derive] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [--finish] [MANIFEST] [LANE...]" ;;
+      --allow-manifest-setup) ALLOW_MANIFEST_SETUP=1; shift ;;
+      -*) die "usage: merge [--no-checks] [--no-derive] [--allow-manifest-setup] [--accept-t3 LANE]... [--setup 'CMD']... [--into-default] [--finish] [MANIFEST] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -1193,6 +1215,7 @@ cmd_merge() {
     die "refusing to merge: check failed on the pinned tips (see above)"
   fi
   gate_derive_setup
+  gate_manifest_guard
   # Then the checks, lane by lane, each in a fresh tree of its pinned commit; the main checkout moves only if one passes.
   for i in "${!SEL[@]}"; do
     lane=${SEL[$i]}; sha=${TIPS[$i]}
@@ -1389,7 +1412,8 @@ cmd_publish() {
       --base) [ $# -ge 2 ] || die "--base needs a branch"; basebr=$2; shift 2 ;;
       --setup) [ $# -ge 2 ] || die "--setup needs a value"; plain_cmd --setup "$2"; GATE_SETUPS+=("$2"); shift 2 ;;
       --no-derive) NODERIVE=1; shift ;;
-      -*) die "usage: publish [--dry-run] [--no-checks] [--no-derive] [--setup 'CMD']... [--base BRANCH] [LANE...]" ;;
+      --allow-manifest-setup) ALLOW_MANIFEST_SETUP=1; shift ;;
+      -*) die "usage: publish [--dry-run] [--no-checks] [--no-derive] [--allow-manifest-setup] [--setup 'CMD']... [--base BRANCH] [LANE...]" ;;
       *) args+=("$1"); shift ;;
     esac
   done
@@ -1434,6 +1458,7 @@ cmd_publish() {
     die "refusing to publish: check failed on the pinned tips (see above)"
   fi
   gate_derive_setup
+  gate_manifest_guard
   # checks for every lane, then one verification of the main checkout, then push the gated commits
   for i in "${!SEL[@]}"; do
     checks[$i]=""; logs[$i]=""; warns[$i]=""; reports[$i]=""
@@ -1933,28 +1958,31 @@ mvn_units() {
 }
 # flat_example: a ready-to-paste manifest for a flat repo, split by file role (source, tests, docs) from the tracked files
 flat_example() {
-  local f top src="" tst="" doc="" ns=0 nt=0 nd=0 seen=" "
+  local f top src="" tst="" doc="" ns=0 nt=0 nd=0 xs=0 xt=0 xd=0 seen=" "
   while IFS= read -r f; do
     case $f in *[[:space:]]*|.*|AGENTS.md|CLAUDE.md|scripts/pr-guard-paths.sh|scripts/risk-tier.sh) continue ;; esac
     case $f in */*) top=${f%%/*}/ ;; *) top=$f ;; esac
     case $seen in *" $top "*) continue ;; esac; seen="$seen$top "
     case $top in
-      test/|tests/|spec/|__tests__/|*_test.*|test_*|*.test.*|*.spec.*) [ "$nt" -ge 12 ] || { tst="$tst $top"; nt=$((nt + 1)); } ;;
-      docs/|doc/|*.md|*.rst|*.txt|LICENSE*) [ "$nd" -ge 12 ] || { doc="$doc $top"; nd=$((nd + 1)); } ;;
-      *) [ "$ns" -ge 12 ] || { src="$src $top"; ns=$((ns + 1)); } ;;
+      test/|tests/|spec/|__tests__/|*_test.*|test_*|*.test.*|*.spec.*) if [ "$nt" -ge 12 ]; then xt=$((xt + 1)); else tst="$tst $top"; nt=$((nt + 1)); fi ;;
+      docs/|doc/|*.md|*.rst|*.txt|LICENSE*) if [ "$nd" -ge 12 ]; then xd=$((xd + 1)); else doc="$doc $top"; nd=$((nd + 1)); fi ;;
+      *) if [ "$ns" -ge 12 ]; then xs=$((xs + 1)); else src="$src $top"; ns=$((ns + 1)); fi ;;
     esac
   done < <(g ls-files 2>/dev/null)
   echo "Example manifest for this flat repo (split by file role; paste it into a file OUTSIDE the repo, check with 'plan FILE', then 'start FILE'):"
-  [ -z "$src" ] || echo "  source:$src"
-  [ -z "$tst" ] || echo "  tests:$tst"
-  [ -z "$doc" ] || echo "  docs:$doc"
+  [ -z "$src" ] || echo "  source:$src$([ "$xs" -eq 0 ] || echo " ... and $xs more")"
+  [ -z "$tst" ] || echo "  tests:$tst$([ "$xt" -eq 0 ] || echo " ... and $xt more")"
+  [ -z "$doc" ] || echo "  docs:$doc$([ "$xd" -eq 0 ] || echo " ... and $xd more")"
   [ -n "$src$tst$doc" ] || echo "  (no files to split)"
 }
 # py_setup_script: for a Python project, write .factory/lanes-setup.sh (never overwrites) that makes a venv with the project installed editable plus test deps
+PYS_WROTE=""
 py_setup_script() {
   local f py=0 t=$TOP/.factory/lanes-setup.sh
   for f in pyproject.toml setup.py setup.cfg requirements.txt; do g ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && py=1; done
   [ "$py" -eq 1 ] || return 0
+  # never write through a symlink (a link at .factory or at lanes-setup.sh, dangling or not, would redirect the write elsewhere)
+  if [ -L "$TOP/.factory" ] || [ -L "$t" ]; then die "refusing to write $t: $([ -L "$TOP/.factory" ] && echo ".factory" || echo ".factory/lanes-setup.sh") is a symlink; replace it with a real $([ -L "$TOP/.factory" ] && echo directory || echo file) first"; fi
   if [ -e "$t" ]; then echo "note: $t already exists; left as it is. Use it with: --setup 'bash .factory/lanes-setup.sh'" >&2; return 0; fi
   mkdir -p "$TOP/.factory" && cat > "$t" <<'PYS'
 #!/usr/bin/env bash
@@ -1964,11 +1992,18 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -q --upgrade pip
 for r in requirements.txt requirements-dev.txt requirements-test.txt; do [ ! -f "$r" ] || .venv/bin/python -m pip install -q -r "$r"; done
 if [ -f pyproject.toml ] || [ -f setup.py ] || [ -f setup.cfg ]; then
-  .venv/bin/python -m pip install -q -e '.[test]' || .venv/bin/python -m pip install -q -e '.[dev]' || .venv/bin/python -m pip install -q -e .
+  if ! .venv/bin/python -m pip install -q -e '.[test]'; then
+    echo "lanes-setup: '.[test]' did not install (no such extra, or a build error); trying '.[dev]'" >&2
+    if ! .venv/bin/python -m pip install -q -e '.[dev]'; then
+      echo "lanes-setup: '.[dev]' did not install either; trying the plain editable install '.'" >&2
+      .venv/bin/python -m pip install -q -e .
+    fi
+  fi
 fi
 .venv/bin/python -m pip install -q pytest
 PYS
   [ -s "$t" ] || return 0
+  PYS_WROTE=$t
   echo "note: Python project: wrote .factory/lanes-setup.sh (venv + editable install + test deps). Commit it on main (git add .factory/lanes-setup.sh && git commit), then pass: --setup 'bash .factory/lanes-setup.sh'  (and set python-venv=1 in .factory/stack.conf)" >&2
 }
 cmd_init() {
@@ -2133,7 +2168,7 @@ cmd_init() {
   py_setup_script
   # fails if $out appeared meanwhile (hard link never replaces; noclobber covers filesystems without links)
   if ! ln "$tmp" "$out" 2>/dev/null; then
-    ( set -C; cat "$tmp" > "$out" ) 2>/dev/null || { rm -f "$tmp"; die "cannot create $out (exists, or its directory is not writable); pass another FILE"; }
+    ( set -C; cat "$tmp" > "$out" ) 2>/dev/null || { rm -f "$tmp"; [ -z "$PYS_WROTE" ] || { rm -f "$PYS_WROTE"; echo "note: removed .factory/lanes-setup.sh again (init failed, nothing was written; rerun init, then commit it with: git add .factory/lanes-setup.sh && git commit)" >&2; }; die "cannot create $out (exists, or its directory is not writable); pass another FILE"; }
   fi
   rm -f "$tmp"
   echo "wrote $out: ${#LN[@]} lane(s): ${LN[*]}"

@@ -744,6 +744,16 @@ bkit "bh2d"; cm base; printf 'src/y.js:9:9: E2 worse\nsrc/x.js:4:4: E1 bad\n' > 
 out=$(bchk); eq bh2-mask-rc $? 1; has bh2-mask "$out" "lint-b|F|src/x.js"
 bkit "bh2e"; printf 'weird\n' > "$p/b.out"; cm base; printf 'weird\n' > "$p/b.out"; printf 'x\n' > "$p/touch"; cm next   # no parsed finding in a failed check: never excused
 out=$(bchk); eq bh2-noparse-rc $? 1; has bh2-noparse "$out" "could not parse"
+# M7: skip rules are scoped: a phpcs-style table row or a bullet finding in a custom check is a finding; ruff gutters are skipped only inside a block
+bkit "bm7a"; cm base; printf 'src/x.js:1:1: E1 bad\n20 | ERROR | Missing doc comment\n' > "$p/a.out"; cm next
+out=$(bchk); eq bm7-phpcs-rc $? 1; has bm7-phpcs "$out" "ERROR | Missing doc comment"
+bkit "bm7b"; cm base; printf 'src/x.js:1:1: E1 bad\n - unused variable foo\n' > "$p/a.out"; cm next
+out=$(bchk); eq bm7-bullet-rc $? 1; has bm7-bullet "$out" "unused variable foo"
+bkit "bm7c"; printf 'src/x.js:1:1: E1 bad\n20 | ERROR | Missing doc comment\n' > "$p/a.out"; cm base; printf 'x\n' > "$p/touch"; cm next
+out=$(bchk); eq bm7-same-rc $? 0
+rkit "rb-gutter"; printf 'E402 Module level import not at top of file\n --> a.py:3:1\n  |\n3 | import os\n  | ^^^^^^^^^\n  |\nhelp: move it\n' > "$p/ruff.out"; cm base2
+printf 'E402 Module level import not at top of file\n --> a.py:8:1\n   |\n 8 | import sys\n   | ^^^^^^^^^^\n   |\nhelp: move it\n\nFound 1 error.\n' > "$p/ruff.out"; cm next
+out=$(rchk); eq rb-gutter-rc $? 0; has rb-gutter "$out" "PRE-EXISTING"
 # M1: a second identical finding in the same file is new
 bkit "bm1"; cm base; printf 'src/x.js:1:1: E1 bad\nsrc/x.js:5:2: E1 bad\n' > "$p/a.out"; cm next
 out=$(bchk); eq bm1-dup-rc $? 1; has bm1-dup "$out" "new finding(s)"
